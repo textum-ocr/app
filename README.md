@@ -1,1 +1,144 @@
-Hier wird bald was stehen
+# Textum
+
+handwritten and printed text recognition application using PySide6 and transformers.
+
+## what it does
+- processes single images, PDFs, or folders of images
+- recognizes printed text using Kosmos2.5
+- recognizes handwritten text using TrOCR (after segmenting with YOLO)
+- supports German, English, Dutch languages for unkown words highlighting 
+- provides interactive side-by-side review interface for corrections
+- exports results as plain text, DOCX, PDF
+
+## system requirements
+- python to run app in dev environment. 3.13 should be fine on linux. on windows prefer 3.12.x (like 3.12.10). python 3.14 is untested.
+- CUDA-capable GPU strongly recommended for heavy use (CUDA 12.8 is bundled in compiled executable)
+- minimum 8GB RAM, 16 recommended
+- ~20GB disk space for dependencies and models
+- linux or windows 10/11
+- for building for windows, more than 16GB of RAM is strongly recommended! past builds have failed because 16 GB was not enough.
+
+## setup environment
+
+### linux
+- create a new venv: `python -m venv .venv-linux`
+- activate venv: `source .venv-linux/bin/activate`
+- install deps: `pip install -r requirements.txt`
+- run app: `python textum.py` in dev env
+
+### windows
+for windows a script is provided that handles setup:
+- `.\build_and_run.ps1 -Install` to setup venv and install dependencies
+- `.\build_and_run.ps1 -Run` to run in dev env
+
+## models
+
+pretrained models are required and must be placed in `resources/models/`:
+
+### kosmos-2.5
+- https://huggingface.co/microsoft/kosmos-2.5
+- location: `resources/models/kosmos-2.5/`
+- size: ~5GB
+- used for: multimodal printed document understanding
+
+### TrOCR
+- custom model finetuned on 105 diary pages from concentration camps
+- location: `resources/models/trocr/`
+- size: ~1.5GB
+- used for: in-domain handwritten text recognition
+
+### YOLO
+- custom trained yolov9 models for line and region segmentation. trained by swedish national archives
+- https://huggingface.co/Riksarkivet/yolov9-regions-1
+- https://huggingface.co/Riksarkivet/yolov9-lines-within-regions-1
+- location: `resources/models/yolo/`
+- files: `yolov9-lines.pt`, `yolov9-regions.pt`
+- size: ~120MB each
+
+download the models from huggingface using git-lfs or the huggingface hub API. 
+
+## building
+
+building takes a long time due to complex dependency trees and large packages (torch, transformers). nuitka compiles python to C then to native machine code.
+
+installing ccache can help with build time. consider using the cluster build scripts if available.
+
+### linux build
+- run `bash build.sh`
+- uses nuitka to compile python to standalone executable
+- requires torch_shm_manager binary from torch package
+- excludes unused transformers models via `--nofollow-import-to` flags
+- generates `dist/textum.dist/` folder with executable and dependencies
+- creates `dist/textum-dist-linux.tar.gz` archive
+
+### windows build
+- install python 3.12.10 via powershell:
+    - `Invoke-WebRequest -Uri "https://www.python.org/ftp/python/3.12.10/python-3.12.10-amd64.exe" -OutFile "python-installer.exe"`
+    - `Start-Process -FilePath .\python-installer.exe -ArgumentList "/quiet InstallAllUsers=1 PrependPath=1" -NoNewWindow -Wait`
+- install microsoft's cpp runtime:
+    - `Invoke-WebRequest "https://aka.ms/vs/16/release/vc_redist.x64.exe" -OutFile "vc_redist.x64.exe"; Start-Process .\vc_redist.x64.exe "/install /quiet /norestart" -Wait`
+- run `.\build_and_run.ps1 -Install` to setup venv
+- run `.\build_and_run.ps1 -Build` to build executable
+- uses nuitka with mingw64 compiler (gcc for windows)
+- prompts for version confirmation before build
+- generates `dist/textum.dist/` folder
+- creates versioned zip archive: `dist/textum-dist-windows-<VERSION>.zip`
+
+### build scripts
+- `build.sh`: linux build script using nuitka with gcc
+- `build_and_run.ps1`: windows all-in-one script for install/build/run operations
+- `build.slurm`: slurm batch script for building on university cluster
+- `exec_build.sh`: syncs code to cluster via rsync and submits slurm job
+- `get_results.sh`: downloads built binaries from cluster via rsync
+
+### a note on uv
+using a regular `python -m venv venv` is recommended because the build tool nuitka works best with it. there were some issues with nuitka + uv in the past.
+
+## project structure
+
+### app/
+- `controller/`: business logic for jobs and exports
+- `models/`: database models (jobs, settings)
+- `modules/`: text recognition pipeline components
+  - `kosmos.py`: kosmos-2.5 multimodal model
+  - `trocr.py`: TrOCR handwriting recognition model
+  - `yolo_segmentation.py`: YOLO-based line and region detection
+  - `preprocessing.py`: image preprocessing and stroke enhancement
+  - `postprocessing.py`: text postprocessing and spell checking. bounding box fixups
+- `utils/`: helper utilities (resource path resolution)
+- `views/`: PySide6 UI components
+  - `home_view.py`: main landing page
+  - `job_control_view.py`: job queue and execution view
+  - `review.py`: results review and correction interface
+  - `settings_view.py`: app settings configuration
+  - `export_dialog.py`: export format selection
+  - `preview_widget.py`: image preview component
+
+### scripts/
+development and debugging utilities:
+- `block-imports.py`: runs python scripts with blocked module imports for dependency testing (used to evaluate which nuitka python module excludes work)
+- `blocklist.conf`: configuration file for module import blocklist
+- `debug_htr.py`: debug full HTR pipeline with visualization and detailed logging
+- `seed_jobs.py`: populates database with test jobs for UI dev
+- `test_stroke_enhancement.py`: tests stroke enhancement preprocessing
+- `txt2pickle.py`: converts text wordlists to pickle format for spell checking
+
+### resources/
+- `models/`: pretrained model weights
+  - `kosmos-2.5/`: layout detection model
+  - `trocr/`: handwriting recognition model
+  - `yolo/`: line and region segmentation models
+- `words/`: spell check wordlist pickles (DE, EN, NL)
+- `branding/`: application icons and splash screen
+- `sfx/`: notification sound effects
+- `TEST_HTR/`: sample test images for development
+
+## running
+- development: `python textum.py` (linux) or `.\build_and_run.ps1 -Run` (windows)
+- production: run the compiled executable from `dist/textum.dist/`
+
+## notes
+- multiple instances running at the same time are untested, you may lose all data!
+- if building on linux and you get "no space left on device" errors, your tmpfs partition might be too small. nuitka uses /tmp extensively during compilation.
+- if building on windows and you get errors like `...\AppData\Local\Temp\1` file not found etc., this might be due to windows defender deleting the assembly files produced by Scons during build
+

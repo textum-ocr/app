@@ -1,0 +1,632 @@
+param(
+  [switch]$Install,
+  [switch]$Build,
+  [switch]$Run
+)
+$ErrorActionPreference = 'Stop'
+
+# helper function to write timestamped log messages
+function Write-Log {
+  param([string]$Message, [string]$Color = "White")
+  $timestamp = Get-Date -Format "yyyy-MM-dd HH:mm:ss"
+  if ($Color -eq "White") {
+    Write-Host "[$timestamp] $Message"
+  } else {
+    Write-Host "[$timestamp] $Message" -ForegroundColor $Color
+  }
+}
+
+########################################################
+# VERSION used for metadata and artifact naming
+$VERSION = '0.3.0'
+########################################################
+
+$root = Split-Path -Parent $MyInvocation.MyCommand.Path
+$venvPath = Join-Path $root '.venv-windows'
+$venvPython = Join-Path $venvPath 'Scripts/python.exe'
+$requirements = Join-Path $root 'requirements.txt'
+$main = Join-Path $root 'textum.py'
+
+if ($Run) {
+  if (-not (Test-Path $main)) {
+    throw "textum.py not found at $main"
+  }
+  & $venvPython $main
+  exit 0
+}
+
+if ($Install) {
+  if (-not (Test-Path $venvPath)) {
+    Write-Log "creating venv at $venvPath"
+    $py = Get-Command py -ErrorAction SilentlyContinue
+    if ($py) {
+      & $py.Path -3 -m venv $venvPath
+    } else {
+      & python -m venv $venvPath
+    }
+  } else {
+    Write-Log "venv already exists, skipping creation"
+  }
+
+  if (-not (Test-Path $venvPython)) {
+    throw "python executable not found in venv: $venvPython"
+  }
+
+  Write-Log "installing pip 25.0.1"
+  & $venvPython -m pip install pip==25.0.1
+  
+  # sync venv to match requirements.txt exactly (installs all packages and removes unwanted ones)
+  if (-not (Test-Path $requirements)) {
+    Write-Warning "requirements.txt not found at $requirements"
+    exit 1
+  }
+  
+  Write-Log "installing pip-tools"
+  & $venvPython -m pip install -q pip-tools
+  
+  Write-Log "syncing venv to requirements.txt..."
+  & $venvPython -m piptools sync $requirements
+  Write-Log "venv synced"
+  
+  # install windows-specific torch/torchvision from cuda index
+  Write-Log "installing pytorch with cuda 12.8 support for windows"
+  & $venvPython -m pip install torch==2.8.0 torchvision==0.23.0 --index-url https://download.pytorch.org/whl/cu128
+  
+  Write-Log "dependencies installed successfully" -Color Green
+  exit 0
+}
+
+# gpu support verification
+function Test-GPUSupport {
+  Write-Log "checking gpu support..."
+  & $venvPython -c @"
+import torch
+print(f'PyTorch version: {torch.__version__}')
+print(f'CUDA available: {torch.cuda.is_available()}')
+if torch.cuda.is_available():
+    print(f'CUDA version: {torch.version.cuda}')
+    print(f'GPU count: {torch.cuda.device_count()}')
+    print(f'GPU name: {torch.cuda.get_device_name(0)}')
+else:
+    print('no gpu detected')
+"@
+}
+
+if ($Build) {
+  # confirm version before proceeding
+  Write-Log "Current VERSION: $VERSION" -Color Yellow
+  $confirm = Read-Host "Is this version correct? (y/N)"
+  if ($confirm -ne 'y' -and $confirm -ne 'Y') {
+      Write-Log "Please update the VERSION variable and run the script again." -Color Red
+      exit 1
+  }
+
+  $buildStart = Get-Date
+  Write-Log "build started at $buildStart"
+  if (-not (Test-Path $venvPython)) {
+    throw "venv not found. run with -Install first: $venvPython"
+  }
+  
+  # test gpu support before building
+  Test-GPUSupport
+
+  # check for required files before building
+  Write-Log "checking for PIL python files..."
+  $pilPath = Join-Path "$venvPath/Lib/site-packages/" "PIL"
+  if (-not (Test-Path $pilPath)) {
+    throw "PIL path not found at $pilPath"
+  }
+  Write-Log "Found PIL path at: $pilPath"
+
+  Write-Log "checking for Pillow distinfo metadata..."
+  $pillowMetadata = Get-ChildItem -Path "$venvPath/Lib/site-packages/" -Name "*pillow*.dist-info" -Directory -ErrorAction SilentlyContinue | Select-Object -First 1
+  if (-not $pillowMetadata) {
+    throw "Pillow metadata not found in site-packages"
+  }
+  $pillowMetadataPath = Join-Path "$venvPath/Lib/site-packages/" $pillowMetadata
+  Write-Log "Found Pillow metadata at: $pillowMetadataPath"
+
+  $distDir = Join-Path $root 'dist'
+  $reportPath = Join-Path $root 'nuitka-report.xml'
+  $verbosePath = Join-Path $root 'nuitka-verbose.txt'
+
+# torchvision is still bundled in the executable,
+# just not compiled to C code, it stays as Python bytecode
+#     '--low-memory', # try this if build fails with memory error
+
+  $nuitkaArgs = @(
+    'textum.py',
+    '--mingw64',
+    "--jobs=$([System.Environment]::ProcessorCount)",
+    '--file-description="Textum: handwritten and printed text recognition"',
+    '--standalone',
+    '--assume-yes-for-downloads',
+    '--windows-console-mode=attach',
+    '--windows-icon-from-ico=resources/branding/textum-T-icon.png',
+    '--company-name=Textum',
+    '--product-name=Textum',
+    "--file-version=$VERSION",
+    "--product-version=$VERSION",
+    '--enable-plugin=pyside6',
+    "--output-dir=$distDir",
+    '--follow-imports',
+    '--include-package=transformers.models.kosmos2_5',
+    '--include-package=transformers.models.trocr',
+    '--include-module=PIL.Image',
+    '--include-package-data=ultralytics',
+    '--include-distribution-metadata=pillow',
+    '--include-distribution-metadata=matplotlib',
+    '--include-data-dir=./resources/=./resources/',
+    '--assume-yes-for-downloads',
+    "--report=$reportPath",
+    "--verbose-output=$verbosePath",
+    '--module-parameter=torch-disable-jit=yes'
+  )
+
+  # add basic exclusions
+  $basicExclusions = @(
+    'colorthief',
+    'diffusers',
+    'distutils',
+    'evaluate',
+    'fitz.annot',
+    'fitz.font',
+    'fitz.geometry',
+    'fitz.link',
+    'fitz.outline',
+    'fitz.story',
+    'fitz.table',
+    'fitz.textpage',
+    'fitz.textsearch',
+    'fitz.tools',
+    'fitz.utils',
+    'fitz.widget',
+    'fitz.xml2text',
+    'huggingface_hub.inference',
+    'huggingface_hub.tools',
+    'IPython',
+    'IPython.*',
+    'jupyter',
+    'jupyter.*',
+    'nbformat',
+    'notebook',
+    'numpy.distutils',
+    'numpy.matlib',
+    'pkg_resources',
+    'pymupdf.font',
+    'PySide6.Qt3DCore',
+    'PySide6.QtBluetooth',
+    'PySide6.QtCharts',
+    'PySide6.QtDataVisualization',
+    'PySide6.QtLocation',
+    'PySide6.QtPositioning',
+    'PySide6.QtQml',
+    'PySide6.QtQuick',
+    'PySide6.QtSensors',
+    'PySide6.QtSql',
+    'PySide6.QtWebEngine',
+    'PySide6.QtWebEngineWidgets',
+    'setuptools',
+    'torch.utils.benchmark',
+    'torch.utils.cpp_extension',
+    'torch.utils.mobile_optimizer',
+    'torch.utils.tensorboard',
+    'torchvision',
+    'tqdm.notebook'
+  )
+
+  foreach ($exclusion in $basicExclusions) {
+    $nuitkaArgs += "--nofollow-import-to=$exclusion"
+  }
+
+  # add all transformers model exclusions
+  $transformersExclusions = @(
+    'transformers.agents',
+    'transformers.benchmark',
+    'transformers.benchmark.benchmark',
+    'transformers.benchmark.benchmark_args',
+    'transformers.benchmark.benchmark_utils',
+    'transformers.commands',
+    'transformers.convert_graph_to_onnx',
+    'transformers.convert_pytorch_checkpoint_to_tf2',
+    'transformers.data',
+    'transformers.debug_utils',
+    'transformers.models.aimv2',
+    'transformers.models.albert',
+    'transformers.models.align',
+    'transformers.models.altclip',
+    'transformers.models.apertus',
+    'transformers.models.arcee',
+    'transformers.models.aria',
+    'transformers.models.audio_spectrogram_transformer',
+    'transformers.models.aya_vision',
+    'transformers.models.bamba',
+    'transformers.models.bark',
+    'transformers.models.bart',
+    'transformers.models.barthez',
+    'transformers.models.bartpho',
+    'transformers.models.beit',
+    'transformers.models.bert',
+    'transformers.models.bert_generation',
+    'transformers.models.bert_japanese',
+    'transformers.models.bertweet',
+    'transformers.models.big_bird',
+    'transformers.models.bigbird_pegasus',
+    'transformers.models.biogpt',
+    'transformers.models.bit',
+    'transformers.models.bitnet',
+    'transformers.models.blenderbot',
+    'transformers.models.blenderbot_small',
+    'transformers.models.blip',
+    'transformers.models.blip_2',
+    'transformers.models.bloom',
+    'transformers.models.bros',
+    'transformers.models.byt5',
+    'transformers.models.camembert',
+    'transformers.models.canine',
+    'transformers.models.chameleon',
+    'transformers.models.chinese_clip',
+    'transformers.models.clip',
+    'transformers.models.clvp',
+    'transformers.models.code_llama',
+    'transformers.models.codegen',
+    'transformers.models.cohere',
+    'transformers.models.cohere2',
+    'transformers.models.cohere2_vision',
+    'transformers.models.colpali',
+    'transformers.models.colqwen2',
+    'transformers.models.conditional_detr',
+    'transformers.models.convbert',
+    'transformers.models.convnext',
+    'transformers.models.convnextv2',
+    'transformers.models.cpm',
+    'transformers.models.cpmant',
+    'transformers.models.csm',
+    'transformers.models.ctrl',
+    'transformers.models.cvt',
+    'transformers.models.d_fine',
+    'transformers.models.dab_detr',
+    'transformers.models.dac',
+    'transformers.models.dbrx',
+    'transformers.models.deberta',
+    'transformers.models.deberta_v2',
+    'transformers.models.decision_transformer',
+    'transformers.models.deepseek_v2',
+    'transformers.models.deepseek_v3',
+    'transformers.models.deepseek_vl',
+    'transformers.models.deepseek_vl_hybrid',
+    'transformers.models.deformable_detr',
+    'transformers.models.deit',
+    'transformers.models.depth_anything',
+    'transformers.models.depth_pro',
+    'transformers.models.detr',
+    'transformers.models.dia',
+    'transformers.models.dialogpt',
+    'transformers.models.diffllama',
+    'transformers.models.dinov2',
+    'transformers.models.dinov2_with_registers',
+    'transformers.models.dinov3_convnext',
+    'transformers.models.dinov3_vit',
+    'transformers.models.distilbert',
+    'transformers.models.dit',
+    'transformers.models.doge',
+    'transformers.models.donut',
+    'transformers.models.dots1',
+    'transformers.models.dpr',
+    'transformers.models.dpt',
+    'transformers.models.efficientloftr',
+    'transformers.models.efficientnet',
+    'transformers.models.electra',
+    'transformers.models.emu3',
+    'transformers.models.eomt',
+    'transformers.models.ernie',
+    'transformers.models.ernie4_5',
+    'transformers.models.ernie4_5_moe',
+    'transformers.models.esm',
+    'transformers.models.evolla',
+    'transformers.models.exaone4',
+    'transformers.models.falcon',
+    'transformers.models.falcon_h1',
+    'transformers.models.falcon_mamba',
+    'transformers.models.fastspeech2_conformer',
+    'transformers.models.flaubert',
+    'transformers.models.flava',
+    'transformers.models.florence2',
+    'transformers.models.fnet',
+    'transformers.models.focalnet',
+    'transformers.models.fsmt',
+    'transformers.models.funnel',
+    'transformers.models.fuyu',
+    'transformers.models.gemma',
+    'transformers.models.gemma2',
+    'transformers.models.gemma3',
+    'transformers.models.gemma3n',
+    'transformers.models.git',
+    'transformers.models.glm',
+    'transformers.models.glm4',
+    'transformers.models.glm4_moe',
+    'transformers.models.glm4v',
+    'transformers.models.glm4v_moe',
+    'transformers.models.glpn',
+    'transformers.models.got_ocr2',
+    'transformers.models.gpt_bigcode',
+    'transformers.models.gpt_neo',
+    'transformers.models.gpt_neox',
+    'transformers.models.gpt_neox_japanese',
+    'transformers.models.gpt_oss',
+    'transformers.models.gpt_sw3',
+    'transformers.models.gpt2',
+    'transformers.models.gptj',
+    'transformers.models.granite',
+    'transformers.models.granite_speech',
+    'transformers.models.granitemoe',
+    'transformers.models.granitemoehybrid',
+    'transformers.models.granitemoeshared',
+    'transformers.models.grounding_dino',
+    'transformers.models.groupvit',
+    'transformers.models.helium',
+    'transformers.models.herbert',
+    'transformers.models.hgnet_v2',
+    'transformers.models.hiera',
+    'transformers.models.hubert',
+    'transformers.models.hunyuan_v1_dense',
+    'transformers.models.hunyuan_v1_moe',
+    'transformers.models.idefics',
+    'transformers.models.idefics2',
+    'transformers.models.idefics3',
+    'transformers.models.imagegpt',
+    'transformers.models.informer',
+    'transformers.models.instructblip',
+    'transformers.models.instructblipvideo',
+    'transformers.models.internvl',
+    'transformers.models.jamba',
+    'transformers.models.janus',
+    'transformers.models.jetmoe',
+    'transformers.models.kosmos2',
+    'transformers.models.kyutai_speech_to_text',
+    'transformers.models.layoutlm',
+    'transformers.models.layoutlmv2',
+    'transformers.models.layoutlmv3',
+    'transformers.models.layoutxlm',
+    'transformers.models.led',
+    'transformers.models.levit',
+    'transformers.models.lfm2',
+    'transformers.models.lightglue',
+    'transformers.models.lilt',
+    'transformers.models.llama',
+    'transformers.models.llama4',
+    'transformers.models.llava',
+    'transformers.models.llava_next',
+    'transformers.models.llava_next_video',
+    'transformers.models.llava_onevision',
+    'transformers.models.longformer',
+    'transformers.models.longt5',
+    'transformers.models.luke',
+    'transformers.models.lxmert',
+    'transformers.models.m2m_100',
+    'transformers.models.mamba',
+    'transformers.models.mamba2',
+    'transformers.models.marian',
+    'transformers.models.markuplm',
+    'transformers.models.mask2former',
+    'transformers.models.maskformer',
+    'transformers.models.mbart',
+    'transformers.models.mbart50',
+    'transformers.models.megatron_bert',
+    'transformers.models.megatron_gpt2',
+    'transformers.models.metaclip_2',
+    'transformers.models.mimi',
+    'transformers.models.minimax',
+    'transformers.models.mistral',
+    'transformers.models.mistral3',
+    'transformers.models.mixtral',
+    'transformers.models.mlcd',
+    'transformers.models.mllama',
+    'transformers.models.mluke',
+    'transformers.models.mm_grounding_dino',
+    'transformers.models.mobilebert',
+    'transformers.models.mobilenet_v1',
+    'transformers.models.mobilenet_v2',
+    'transformers.models.mobilevit',
+    'transformers.models.mobilevitv2',
+    'transformers.models.modernbert',
+    'transformers.models.modernbert_decoder',
+    'transformers.models.moonshine',
+    'transformers.models.moshi',
+    'transformers.models.mpnet',
+    'transformers.models.mpt',
+    'transformers.models.mt5',
+    'transformers.models.musicgen',
+    'transformers.models.musicgen_melody',
+    'transformers.models.mvp',
+    'transformers.models.myt5',
+    'transformers.models.nemotron',
+    'transformers.models.nllb',
+    'transformers.models.nllb_moe',
+    'transformers.models.nougat',
+    'transformers.models.nystromformer',
+    'transformers.models.olmo',
+    'transformers.models.olmo2',
+    'transformers.models.olmoe',
+    'transformers.models.omdet_turbo',
+    'transformers.models.oneformer',
+    'transformers.models.openai',
+    'transformers.models.opt',
+    'transformers.models.ovis2',
+    'transformers.models.owlv2',
+    'transformers.models.owlvit',
+    'transformers.models.paligemma',
+    'transformers.models.patchtsmixer',
+    'transformers.models.patchtst',
+    'transformers.models.pegasus',
+    'transformers.models.pegasus_x',
+    'transformers.models.perceiver',
+    'transformers.models.perception_lm',
+    'transformers.models.persimmon',
+    'transformers.models.phi',
+    'transformers.models.phi3',
+    'transformers.models.phi4_multimodal',
+    'transformers.models.phimoe',
+    'transformers.models.phobert',
+    'transformers.models.pix2struct',
+    'transformers.models.pixtral',
+    'transformers.models.plbart',
+    'transformers.models.poolformer',
+    'transformers.models.pop2piano',
+    'transformers.models.prompt_depth_anything',
+    'transformers.models.prophetnet',
+    'transformers.models.pvt',
+    'transformers.models.pvt_v2',
+    'transformers.models.qwen2',
+    'transformers.models.qwen2_5_omni',
+    'transformers.models.qwen2_5_vl',
+    'transformers.models.qwen2_audio',
+    'transformers.models.qwen2_moe',
+    'transformers.models.qwen2_vl',
+    'transformers.models.qwen3',
+    'transformers.models.qwen3_moe',
+    'transformers.models.rag',
+    'transformers.models.recurrent_gemma',
+    'transformers.models.reformer',
+    'transformers.models.regnet',
+    'transformers.models.rembert',
+    'transformers.models.resnet',
+    'transformers.models.roberta_prelayernorm',
+    'transformers.models.roc_bert',
+    'transformers.models.roformer',
+    'transformers.models.rt_detr',
+    'transformers.models.rt_detr_v2',
+    'transformers.models.rwkv',
+    'transformers.models.sam',
+    'transformers.models.sam_hq',
+    'transformers.models.sam2',
+    'transformers.models.sam2_video',
+    'transformers.models.seamless_m4t',
+    'transformers.models.seamless_m4t_v2',
+    'transformers.models.seed_oss',
+    'transformers.models.segformer',
+    'transformers.models.seggpt',
+    'transformers.models.sew',
+    'transformers.models.sew_d',
+    'transformers.models.shieldgemma2',
+    'transformers.models.siglip',
+    'transformers.models.siglip2',
+    'transformers.models.smollm3',
+    'transformers.models.smolvlm',
+    'transformers.models.speech_encoder_decoder',
+    'transformers.models.speech_to_text',
+    'transformers.models.speecht5',
+    'transformers.models.splinter',
+    'transformers.models.squeezebert',
+    'transformers.models.stablelm',
+    'transformers.models.starcoder2',
+    'transformers.models.superglue',
+    'transformers.models.superpoint',
+    'transformers.models.swin2sr',
+    'transformers.models.switch_transformers',
+    'transformers.models.t5',
+    'transformers.models.t5gemma',
+    'transformers.models.table_transformer',
+    'transformers.models.tapas',
+    'transformers.models.textnet',
+    'transformers.models.time_series_transformer',
+    'transformers.models.timesfm',
+    'transformers.models.timesformer',
+    'transformers.models.timm_backbone',
+    'transformers.models.timm_wrapper',
+    'transformers.models.tvp',
+    'transformers.models.udop',
+    'transformers.models.umt5',
+    'transformers.models.unispeech',
+    'transformers.models.unispeech_sat',
+    'transformers.models.univnet',
+    'transformers.models.upernet',
+    'transformers.models.video_llava',
+    'transformers.models.videomae',
+    'transformers.models.vilt',
+    'transformers.models.vipllava',
+    'transformers.models.vision_text_dual_encoder',
+    'transformers.models.visual_bert',
+    'transformers.models.vit_mae',
+    'transformers.models.vit_msn',
+    'transformers.models.vitdet',
+    'transformers.models.vitmatte',
+    'transformers.models.vitpose',
+    'transformers.models.vitpose_backbone',
+    'transformers.models.vits',
+    'transformers.models.vivit',
+    'transformers.models.vjepa2',
+    'transformers.models.voxtral',
+    'transformers.models.wav2vec2',
+    'transformers.models.wav2vec2_bert',
+    'transformers.models.wav2vec2_conformer',
+    'transformers.models.wav2vec2_phoneme',
+    'transformers.models.wav2vec2_with_lm',
+    'transformers.models.wavlm',
+    'transformers.models.whisper',
+    'transformers.models.x_clip',
+    'transformers.models.xcodec',
+    'transformers.models.xglm',
+    'transformers.models.xlm',
+    'transformers.models.xlm_roberta',
+    'transformers.models.xlm_roberta_xl',
+    'transformers.models.xlnet',
+    'transformers.models.xlstm',
+    'transformers.models.xmod',
+    'transformers.models.yolos',
+    'transformers.models.yoso',
+    'transformers.models.zamba',
+    'transformers.models.zamba2',
+    'transformers.models.zoedepth',
+    'transformers.optimization',
+    'transformers.pipelines',
+    'transformers.testing_utils',
+    'transformers.tools',
+    'transformers.trainer',
+    'transformers.trainer_utils',
+    'transformers.training_args'
+  )
+
+  foreach ($exclusion in $transformersExclusions) {
+    $nuitkaArgs += "--nofollow-import-to=$exclusion"
+  }
+  & $venvPython -m nuitka @nuitkaArgs
+  
+  # create archive of the dist folder
+  $distFolder = Join-Path $distDir 'textum.dist'
+  if (Test-Path $distFolder) {
+    $platformName = "windows"
+    $zipPath = Join-Path $distDir "textum-dist-$platformName-$VERSION.zip"
+    
+    # add timestamp suffix if file already exists
+    if (Test-Path $zipPath) {
+      $timestamp = Get-Date -Format "yyyyMMdd-HHmmss"
+      $zipPath = Join-Path $distDir "textum-dist-$platformName-$VERSION-$timestamp.zip"
+      Write-Log "zip file exists, using timestamped name: $zipPath" -Color Yellow
+    }
+    
+    Write-Log "creating zip archive: $zipPath"
+
+    # Use .NET compression for reliable large file support
+    Add-Type -AssemblyName System.IO.Compression.FileSystem
+    [System.IO.Compression.ZipFile]::CreateFromDirectory($distFolder, $zipPath)
+    Write-Log "zip archive created successfully: $zipPath" -Color Green
+  } else {
+    Write-Warning "dist folder not found at: $distFolder"
+  }
+  
+  $buildEnd = Get-Date
+  $elapsed = $buildEnd - $buildStart
+  Write-Log "build finished at $buildEnd" -Color Green
+  Write-Log ("total build time: {0:hh\:mm\:ss\.fff}" -f $elapsed) -Color Cyan
+}
+
+# handle no flags - do nothing, just show usage
+if (-not $Install -and -not $Build -and -not $Run) {
+  Write-Log "Textum build script"
+  Write-Log ""
+  Write-Log "usage:"
+  Write-Log "  .\build_and_run.ps1 -Install    # install python dependencies"
+  Write-Log "  .\build_and_run.ps1 -Build      # build executable file under dist/"
+  Write-Log "  .\build_and_run.ps1 -Run        # run textum.py in dev env"
+}

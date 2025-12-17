@@ -1,0 +1,418 @@
+from os import environ, getpid
+from typing import List, Dict, Any
+from torch.cuda import is_available as cuda_is_available, empty_cache as cuda_empty_cache
+from torch import float16, float32, no_grad
+from PIL import Image as PIL_Image
+import logging
+from threading import Lock
+from app.utils.resource_path import get_resource_path
+
+logger = logging.getLogger("Kosmos")
+
+# global lock to prevent concurrent model loading (prevents meta tensor race condition)
+_model_load_lock = Lock()
+
+# disable pytorch jit to prevent source code introspection issues in nuitka builds
+environ.setdefault('PYTORCH_JIT', '0')
+
+## BEGIN patches
+# patch for nuitka compiled binary - transformers tries to access source code which isn't available
+import inspect
+_original_getsource = inspect.getsource
+_original_getsourcelines = inspect.getsourcelines
+_original_findsource = inspect.findsource
+
+def _patched_getsource(obj):
+    try:
+        return _original_getsource(obj)
+    except OSError:
+        # return minimal valid function source when source code isn't available (e.g., in compiled binaries)
+        # this needs to be a proper function definition to avoid IndexError in transformers doc.py
+        if hasattr(obj, '__name__'):
+            return f'def {obj.__name__}():\n    """Compiled function - source not available"""\n    pass'
+        else:
+            return 'def unknown_function():\n    """Compiled function - source not available"""\n    pass'
+
+def _patched_getsourcelines(obj):
+    try:
+        return _original_getsourcelines(obj)
+    except OSError:
+        # return minimal valid function source lines when source code isn't available
+        if hasattr(obj, '__name__'):
+            lines = [
+                f'def {obj.__name__}():\n',
+                '    """Compiled function - source not available"""\n',
+                '    pass\n'
+            ]
+        else:
+            lines = [
+                'def unknown_function():\n',
+                '    """Compiled function - source not available"""\n', 
+                '    pass\n'
+            ]
+        return (lines, 1)
+
+def _patched_findsource(obj):
+    try:
+        return _original_findsource(obj)
+    except OSError:
+        # return minimal valid function source lines when source code isn't available
+        if hasattr(obj, '__name__'):
+            lines = [
+                f'def {obj.__name__}():\n',
+                '    """Compiled function - source not available"""\n',
+                '    pass\n'
+            ]
+        else:
+            lines = [
+                'def unknown_function():\n',
+                '    """Compiled function - source not available"""\n', 
+                '    pass\n'
+            ]
+        return (lines, 1)
+
+# apply patches
+inspect.getsource = _patched_getsource
+inspect.getsourcelines = _patched_getsourcelines
+inspect.findsource = _patched_findsource
+
+# patch torch._sources to prevent jit source parsing issues
+try:
+    import torch._sources
+    _original_parse_def = torch._sources.parse_def
+    
+    def _patched_parse_def(src):
+        try:
+            return _original_parse_def(src)
+        except (RuntimeError, OSError, SyntaxError) as e:
+            # return a minimal ast that won't break jit - just return None to skip
+            logger.debug(f"torch._sources.parse_def failed (expected in nuitka build): {e}")
+            return None
+    
+    torch._sources.parse_def = _patched_parse_def
+except Exception as e:
+    logger.debug(f"could not patch torch._sources: {e}")
+
+## END patches
+
+from transformers import AutoProcessor, Kosmos2_5ForConditionalGeneration
+from .postprocessing import post_process_kosmos, apply_language_processing
+from .preprocessing import preprocess_single_image, preprocess_image_folder, preprocess_pdf_file, add_page_identifiers
+
+def _load_kosmos_model_and_processor():
+    """load kosmos model fresh for each job"""
+    # reduce noisy progress bars during local shard loading
+    environ.setdefault("HF_HUB_DISABLE_PROGRESS_BARS", "1")
+
+    has_cuda = cuda_is_available()
+    device = "cuda" if has_cuda else "cpu"
+    dtype = float16 if has_cuda else float32
+    logger.info(f"using device: {device} with dtype: {dtype}")
+
+    repo = get_resource_path("resources/models/kosmos-2.5/")
+    
+    # use lock to prevent concurrent model loading (prevents meta tensor race condition)
+    with _model_load_lock:
+        logger.info("acquiring model load lock...")
+        model = Kosmos2_5ForConditionalGeneration.from_pretrained(
+            repo, device_map=device, dtype=dtype, local_files_only=True
+        )
+        model.eval()  # set to evaluation mode to prevent training-related memory accumulation
+        processor = AutoProcessor.from_pretrained(repo, local_files_only=True, use_fast=False)
+        
+        logger.info("kosmos model loaded successfully")
+    
+    return model, processor, device, dtype
+
+
+def _run_ocr_on_image_path(image_path: str, model, processor, device: str, dtype, language: str = "Unset") -> Dict[str, Any]:
+    image = None
+    try:
+        image = PIL_Image.open(image_path).convert("RGB")
+        result = _run_ocr_on_pil_image(image, model, processor, device, dtype, language)
+        return result
+    except Exception as e:
+        logger.error(f"Failed to process image {image_path}: {e}")
+        return {
+            "text": [f"Could not extract text. {str(e)}"],
+            "with_regions": [],
+            "image_path": image_path,
+            "error": str(e)
+        }
+    finally:
+        # cleanup pil image to prevent memory leak
+        if image is not None:
+            image.close()
+            del image
+            logger.debug("_run_ocr_on_image_path: closed and deleted PIL image")
+
+
+def _run_ocr_on_pil_image(image: PIL_Image.Image, model, processor, device: str, dtype, language: str = "Unset") -> Dict[str, Any]:
+    inputs = None
+    generated_ids = None
+    generated_text = None
+    try:
+        image = image.convert("RGB")
+        prompt = "<ocr>"
+        inputs = processor(text=prompt, images=image, return_tensors="pt")
+        height, width = inputs.pop("height"), inputs.pop("width")
+        raw_width, raw_height = image.size
+        scale_height = raw_height / height
+        scale_width = raw_width / width
+        inputs = {k: v.to(device) if v is not None else None for k, v in inputs.items()}
+        inputs["flattened_patches"] = inputs["flattened_patches"].to(dtype)
+        
+        # disable gradient computation to prevent memory accumulation
+        with no_grad():
+            generated_ids = model.generate(**inputs, max_new_tokens=4096)
+        
+        generated_text = processor.batch_decode(generated_ids, skip_special_tokens=True)
+        output = post_process_kosmos(generated_text[0], scale_height, scale_width)
+        # Apply language-specific processing (unknown word marking)
+        output = apply_language_processing(output, language)
+        return output
+    except Exception as e:
+        logger.error(f"Failed to run OCR on image: {e}")
+        # Return a minimal result structure that matches what post_process_kosmos would return
+        return {
+            "text": [f"Could not extract text. {str(e)}"],
+            "with_regions": [],
+            "image_path": None,  # Will be set to correct path by calling function
+            "error": str(e)
+        }
+    finally:
+        # aggressive cleanup of all tensors and intermediate variables
+        if inputs is not None:
+            for k, v in list(inputs.items()):
+                if v is not None:
+                    if hasattr(v, 'cpu'):
+                        del v
+                    inputs[k] = None
+            del inputs
+        
+        if generated_ids is not None:
+            del generated_ids
+        
+        if generated_text is not None:
+            del generated_text
+        
+        # force garbage collection to free memory immediately
+        import gc
+        gc.collect()
+        logger.debug("_run_ocr_on_pil_image: performed garbage collection")
+        
+        # clear cuda cache if available
+        if cuda_is_available():
+            cuda_empty_cache()
+            logger.debug("_run_ocr_on_pil_image: cleared cuda cache")
+
+
+def run_kosmos_single_image(image_path: str, output_dir: str, page_num: int = 1, language: str = "Unset", double_pages: bool = False, selected_rotation: int = 0) -> List[Dict[str, Any]]:
+    model, processor, device, dtype = _load_kosmos_model_and_processor()
+    
+    try:
+        # preprocess the image (split if double pages)
+        processed_paths = preprocess_single_image(image_path, output_dir, page_num, double_pages, selected_rotation)
+        
+        # add page identifiers
+        page_info = add_page_identifiers(processed_paths, double_pages)
+        
+        # run ocr on all processed images (1-2 images if double_pages)
+        results = []
+        for info in page_info:
+            result = _run_ocr_on_image_path(info["image_path"], model, processor, device, dtype, language)
+            result["page_id"] = info["page_id"]
+            result["image_path"] = info["image_path"]
+            results.append(result)
+        
+        return results
+    finally:
+        # always cleanup model
+        cleanup_kosmos_model(model, processor)
+
+
+def run_kosmos_image_folder(folder_path: str, output_dir: str, language: str = "Unset", double_pages: bool = False, selected_rotation: int = 0) -> List[Dict[str, Any]]:
+    model, processor, device, dtype = _load_kosmos_model_and_processor()
+    
+    try:
+        # preprocess all images (split if double pages)
+        processed_paths = preprocess_image_folder(folder_path, output_dir, double_pages, selected_rotation)
+        
+        # add page identifiers
+        page_info = add_page_identifiers(processed_paths, double_pages)
+        
+        # run ocr on all processed images
+        results = []
+        import gc
+        import psutil
+        process = psutil.Process(getpid())
+        
+        # track object counts to detect leaks
+        initial_obj_count = len(gc.get_objects())
+        logger.info(f"run_kosmos_image_folder: starting with {initial_obj_count} python objects")
+        
+        for i, info in enumerate(page_info, start=1):
+            mem_before = process.memory_info().rss / 1024 / 1024  # MB
+            logger.info(f"run_kosmos_image_folder: running ocr on image {i}/{len(page_info)}: {info['image_path']} (RAM: {mem_before:.1f}MB)")
+            
+            result = _run_ocr_on_image_path(info["image_path"], model, processor, device, dtype, language)
+            result["page_id"] = info["page_id"]
+            result["image_path"] = info["image_path"]
+            results.append(result)
+            
+            mem_after = process.memory_info().rss / 1024 / 1024  # MB
+            logger.info(f"run_kosmos_image_folder: completed image {i}, RAM: {mem_after:.1f}MB (delta: +{mem_after-mem_before:.1f}MB)")
+            
+            # light cleanup after every image
+            gc.collect()
+            
+            # aggressive cleanup every 5 images to prevent memory buildup
+            if i % 5 == 0:
+                mem_before_cleanup = process.memory_info().rss / 1024 / 1024
+                obj_count = len(gc.get_objects())
+                logger.info(f"run_kosmos_image_folder: cleaning up memory after processing {i} images (RAM: {mem_before_cleanup:.1f}MB, objects: {obj_count})")
+                
+                # clear model caches if they exist
+                if hasattr(model, 'clear_cache'):
+                    model.clear_cache()
+                
+                # force model to release any cached computations
+                import torch
+                if hasattr(torch.cuda, 'empty_cache'):
+                    torch.cuda.empty_cache()
+                
+                gc.collect()
+                
+                if cuda_is_available():
+                    cuda_empty_cache()
+                
+                mem_after_cleanup = process.memory_info().rss / 1024 / 1024
+                obj_count_after = len(gc.get_objects())
+                logger.info(f"run_kosmos_image_folder: cleanup freed {mem_before_cleanup - mem_after_cleanup:.1f}MB, now at {mem_after_cleanup:.1f}MB, objects: {obj_count_after} (+{obj_count_after - initial_obj_count})")
+        
+        final_obj_count = len(gc.get_objects())
+        final_mem = process.memory_info().rss / 1024 / 1024
+        logger.info(f"run_kosmos_image_folder: finished, RAM: {final_mem:.1f}MB, objects: {final_obj_count} (+{final_obj_count - initial_obj_count} from start)")
+        
+        return results
+    finally:
+        # always cleanup model
+        cleanup_kosmos_model(model, processor)
+
+
+def run_kosmos_pdf(pdf_path: str, output_dir: str, language: str = "Unset", double_pages: bool = False, selected_rotation: int = 0) -> List[Dict[str, Any]]:
+    model, processor, device, dtype = _load_kosmos_model_and_processor()
+    
+    try:
+        # preprocess pdf file (extract and split if double pages)
+        processed_paths = preprocess_pdf_file(
+            pdf_path,
+            output_dir,
+            double_pages=double_pages,
+            selected_rotation=selected_rotation,
+        )
+        
+        # add page identifiers
+        page_info = add_page_identifiers(processed_paths, double_pages)
+        
+        # run ocr on all processed images
+        results = []
+        import gc
+        import psutil
+        import os
+        process = psutil.Process(getpid())
+        
+        # track object counts to detect leaks
+        initial_obj_count = len(gc.get_objects())
+        logger.info(f"run_kosmos_pdf: starting with {initial_obj_count} python objects")
+        
+        for i, info in enumerate(page_info, start=1):
+            mem_before = process.memory_info().rss / 1024 / 1024  # MB
+            logger.info(f"run_kosmos_pdf: running ocr on image {i}/{len(page_info)}: {info['image_path']} (RAM: {mem_before:.1f}MB)")
+            result = _run_ocr_on_image_path(info["image_path"], model, processor, device, dtype, language)
+            result["page_id"] = info["page_id"]
+            result["image_path"] = info["image_path"]
+            results.append(result)
+        
+            mem_after = process.memory_info().rss / 1024 / 1024  # MB
+            logger.info(f"run_kosmos_pdf: completed image {i}, RAM: {mem_after:.1f}MB (delta: +{mem_after-mem_before:.1f}MB)")
+            
+            # light cleanup after every image - clear model internal state
+            if hasattr(model, 'clear_cache'):
+                model.clear_cache()
+            # clear past_key_values cache if model keeps them
+            if hasattr(model, 'past_key_values'):
+                model.past_key_values = None
+            
+            gc.collect()
+            
+            # aggressive cleanup every 5 images to prevent memory buildup
+            if i % 5 == 0:
+                mem_before_cleanup = process.memory_info().rss / 1024 / 1024
+                obj_count = len(gc.get_objects())
+                logger.info(f"run_kosmos_pdf: cleaning up memory after processing {i} images (RAM: {mem_before_cleanup:.1f}MB, objects: {obj_count})")
+                
+                # force model to release any cached computations
+                import torch
+                if hasattr(torch.cuda, 'empty_cache'):
+                    torch.cuda.empty_cache()
+                
+                gc.collect()
+                
+                if cuda_is_available():
+                    cuda_empty_cache()
+                
+                mem_after_cleanup = process.memory_info().rss / 1024 / 1024
+                obj_count_after = len(gc.get_objects())
+                logger.info(f"run_kosmos_pdf: cleanup freed {mem_before_cleanup - mem_after_cleanup:.1f}MB, now at {mem_after_cleanup:.1f}MB, objects: {obj_count_after} (+{obj_count_after - initial_obj_count})")
+        
+        final_obj_count = len(gc.get_objects())
+        final_mem = process.memory_info().rss / 1024 / 1024
+        logger.info(f"run_kosmos_pdf: finished, RAM: {final_mem:.1f}MB, objects: {final_obj_count} (+{final_obj_count - initial_obj_count} from start)")
+        
+        return results
+    finally:
+        # always cleanup model
+        cleanup_kosmos_model(model, processor)
+
+def cleanup_kosmos_model(model, processor) -> None:
+    """completely cleanup model and processor from memory"""
+    logger.info("cleaning up kosmos model...")
+    
+    # aggressively delete model
+    if model is not None:
+        try:
+            # clear model internal state first
+            if hasattr(model, 'past_key_values'):
+                model.past_key_values = None
+            if hasattr(model, '_past'):
+                model._past = None
+            
+            # move to CPU only if on CUDA to free GPU memory
+            if cuda_is_available():
+                model.to('cpu')
+            
+            # delete all model parameters to free memory
+            for param in model.parameters():
+                del param
+            
+            del model
+        except Exception as e:
+            logger.warning(f"error during model cleanup: {e}")
+    
+    # delete processor
+    if processor is not None:
+        try:
+            del processor
+        except Exception as e:
+            logger.warning(f"error during processor cleanup: {e}")
+    
+    # aggressive garbage collection
+    import gc
+    gc.collect()
+    
+    # clear cuda cache if available
+    if cuda_is_available():
+        cuda_empty_cache()
+        
+    logger.info("kosmos model cleaned up successfully")

@@ -1,0 +1,270 @@
+import logging
+from PySide6.QtCore import QObject, QThread, Signal, QUrl
+from PySide6.QtMultimedia import QSoundEffect
+from app.models.job_db import JobDB
+from app.models.settings import Settings
+from app.modules.kosmos import run_kosmos_single_image, run_kosmos_image_folder, run_kosmos_pdf
+from app.modules.trocr import run_trocr_single_image, run_trocr_image_folder, run_trocr_pdf
+from app.utils.resource_path import get_resource_path
+import os
+import json
+from datetime import datetime
+
+logger = logging.getLogger("JobController")
+
+class JobWorker(QThread):
+    """Worker thread for processing a job"""
+    finished = Signal(str)
+    failed = Signal(str, str)
+
+    def __init__(self, job_id, input_type, input_path, cache_dir, images_out_dir, main_language="Unset", double_pages=False, selected_rotation=0, job_type="printed"):
+        super().__init__()
+        self.job_id = job_id
+        self.input_type = input_type
+        self.input_path = input_path
+        self.cache_dir = cache_dir
+        self.images_out_dir = images_out_dir
+        self.main_language = main_language
+        self.double_pages = double_pages
+        self.selected_rotation = selected_rotation
+        self.job_type = job_type
+        self._should_stop = False
+
+    def stop(self):
+        self._should_stop = True
+
+    def run(self):
+        logger.info(f"[JobWorker] Starting job {self.job_id} (type: {self.job_type}) on input path {self.input_path}")
+        try:
+            if self._should_stop:
+                logger.info(f"[JobWorker] Job {self.job_id} was cancelled before start.")
+                self.finished.emit(self.job_id)
+                return
+            
+            os.makedirs(self.images_out_dir, exist_ok=True)
+            
+            # route to appropriate engine based on job type
+            if self.job_type == "handwritten":
+                # TrOCR with YOLO segmentation for handwritten text
+                logger.info(f"[JobWorker] Using TrOCR for handwritten text recognition")
+                if self.input_type == "single_image":
+                    result = run_trocr_single_image(
+                        self.input_path, 
+                        self.images_out_dir, 
+                        page_num=1, 
+                        language=self.main_language, 
+                        double_pages=self.double_pages, 
+                        selected_rotation=self.selected_rotation,
+                        enhance_contrast="auto"
+                    )
+                elif self.input_type == "folder":
+                    result = run_trocr_image_folder(
+                        self.input_path, 
+                        self.images_out_dir, 
+                        language=self.main_language, 
+                        double_pages=self.double_pages, 
+                        selected_rotation=self.selected_rotation,
+                        enhance_contrast="auto"
+                    )
+                elif self.input_type == "pdf":
+                    result = run_trocr_pdf(
+                        self.input_path, 
+                        self.images_out_dir, 
+                        language=self.main_language, 
+                        double_pages=self.double_pages, 
+                        selected_rotation=self.selected_rotation,
+                        enhance_contrast="auto"
+                    )
+                else:
+                    raise RuntimeError(f"unknown input_type: {self.input_type}")
+            else:
+                # Kosmos for printed text
+                logger.info(f"[JobWorker] Using Kosmos for printed text recognition")
+                if self.input_type == "single_image":
+                    result = run_kosmos_single_image(
+                        self.input_path, 
+                        self.images_out_dir, 
+                        page_num=1, 
+                        language=self.main_language, 
+                        double_pages=self.double_pages, 
+                        selected_rotation=self.selected_rotation
+                    )
+                elif self.input_type == "folder":
+                    result = run_kosmos_image_folder(
+                        self.input_path, 
+                        self.images_out_dir, 
+                        language=self.main_language, 
+                        double_pages=self.double_pages, 
+                        selected_rotation=self.selected_rotation
+                    )
+                elif self.input_type == "pdf":
+                    result = run_kosmos_pdf(
+                        self.input_path, 
+                        self.images_out_dir, 
+                        language=self.main_language, 
+                        double_pages=self.double_pages, 
+                        selected_rotation=self.selected_rotation
+                    )
+                else:
+                    raise RuntimeError(f"unknown input_type: {self.input_type}")
+            
+            if self._should_stop:
+                logger.info(f"[JobWorker] Job {self.job_id} was cancelled after processing.")
+                self.finished.emit(self.job_id)
+                return
+            
+            os.makedirs(self.cache_dir, exist_ok=True)
+            result_path = os.path.join(self.cache_dir, f"{self.job_id}.json")
+            
+            import psutil
+            process = psutil.Process(os.getpid())
+            mem_before_write = process.memory_info().rss / 1024 / 1024  # MB
+            logger.info(f"[JobWorker] Job {self.job_id} writing results to disk (RAM: {mem_before_write:.1f}MB)")
+            
+            with open(result_path, "w") as f:
+                json.dump(result, f, indent=4)
+            
+            # free result data from memory after writing
+            del result
+            import gc
+            gc.collect()
+            
+            mem_after_result_free = process.memory_info().rss / 1024 / 1024  # MB
+            logger.info(f"[JobWorker] Job {self.job_id} freed results from memory, freed {mem_before_write - mem_after_result_free:.1f}MB, now at {mem_after_result_free:.1f}MB")
+            
+            
+            logger.info(f"[JobWorker] Job {self.job_id} completed successfully. Result written to {result_path}")
+            self.finished.emit(self.job_id)
+        except Exception as e:
+            # valuable for debugging
+            import traceback
+            logger.error(f"[JobWorker] Job {self.job_id} failed: {e}\n" + traceback.format_exc())
+            self.failed.emit(self.job_id, str(e))
+
+class JobController(QObject):
+    """Controller for managing job workers"""
+    def __init__(self, settings=None):
+        super().__init__()
+        self.settings = settings or Settings()
+        self.job_db = JobDB(self.settings)
+        self.workers = {}  # job_id: worker
+        self._notification_sound = None
+        logger.info("job controller initialized")
+
+    def start_job(self, job_id) -> bool:
+        logger.info(f"[JobController] Request to start job {job_id}")
+        job = self.job_db.get_job(job_id)
+        if not job:
+            logger.error(f"[JobController] Job {job_id} not found in DB.")
+            return False
+        # enforce max concurrent jobs
+        # reload settings to pick up changes made from settings view
+        try:
+            self.settings.reload()
+        except Exception:
+            pass
+        running_count = sum(1 for j in self.job_db.list_jobs() if getattr(j, 'status', None) == 'running')
+        max_allowed = self.settings.max_concurrent_jobs
+        if running_count >= max_allowed:
+            logger.info(f"[JobController] Concurrency limit reached ({running_count}/{max_allowed}). Not starting job {job_id}.")
+            return False
+        self.job_db.update_job(job_id, {"status": "running", "start_time": datetime.now().isoformat()})
+        cache_dir = os.path.join(self.settings.working_directory, "jobs")
+        images_out_dir = os.path.join(self.settings.working_directory, "processed_images", job_id)
+        main_language = getattr(job, 'main_language', 'Unset') or 'Unset'
+        double_pages = getattr(job, 'double_pages', False) or False
+        selected_rotation = int(getattr(job, 'selected_rotation', 0) or 0)
+        job_type = getattr(job, 'job_type', 'printed') or 'printed'
+        worker = JobWorker(job_id, job.input_type, job.input_path, cache_dir, images_out_dir, main_language, double_pages, selected_rotation, job_type)
+        self.workers[job_id] = worker
+        worker.finished.connect(lambda jid: self._on_job_finished(jid))
+        worker.failed.connect(lambda jid, err: self._on_job_failed(jid, err))
+        logger.info(f"[JobController] Starting worker thread for job {job_id}")
+        worker.start()
+        return True
+
+    def stop_job(self, job_id):
+        worker = self.workers.get(job_id)
+        if worker is not None:
+            # do not remove worker from self.workers here; cleanup is handled in _on_job_finished
+            logger.info(f"[JobController] Sending stop signal to worker for job {job_id} and setting status=cancelled.")
+            self.job_db.update_job(job_id, {"status": "cancelled", "end_time": datetime.now().isoformat()})
+            worker.stop()
+            logger.info(f"[JobController] Job {job_id} was stopped. QThread returned.")
+        else:
+            self.job_db.update_job(job_id, {"status": "cancelled", "end_time": datetime.now().isoformat()})
+            logger.warning(f"[JobController] No running worker found for job {job_id} to stop. set status=cancelled anyways.")
+
+    def _on_job_finished(self, job_id):
+        logger.info(f"[JobController] Job {job_id} marked as complete.")
+        job = self.job_db.get_job(job_id)
+        # if job was cancelled or already marked error, don't overwrite
+        if job and getattr(job, 'status', None) in {"cancelled", "error"}:
+            worker = self.workers.pop(job_id, None)
+            try:
+                if worker is not None:
+                    worker.wait()
+            except Exception:
+                pass
+            return
+        # set json_path as well
+        cache_dir = os.path.join(self.settings.working_directory, "jobs")
+        result_path = os.path.join(cache_dir, f"{job_id}.json")
+        self.job_db.update_job(job_id, {"status": "complete", "end_time": datetime.now().isoformat(), "json_path": result_path})
+        worker = self.workers.pop(job_id, None)
+        try:
+            if worker is not None:
+                worker.wait()
+        except Exception:
+            pass
+        
+        # play notification sound if enabled
+        self._play_notification_sound()
+
+    def _on_job_failed(self, job_id, error):
+        logger.error(f"[JobController] Job {job_id} failed with error: {error}")
+        job = self.job_db.get_job(job_id)
+        if job and getattr(job, 'status', None) == "cancelled":
+            worker = self.workers.pop(job_id, None)
+            try:
+                if worker is not None:
+                    worker.wait()
+            except Exception:
+                pass
+            return
+        
+        # provide user-friendly error message for common issues
+        user_error = error
+        if "index out of range in self" in error:
+            user_error = "The input pages are too large, please crop them into separate regions and try again. (index out of range in self)"
+        
+        self.job_db.update_job(job_id, {"status": "error", "error_message": user_error, "end_time": datetime.now().isoformat()})
+        worker = self.workers.pop(job_id, None)
+        try:
+            if worker is not None:
+                worker.wait()
+        except Exception:
+            pass
+
+    def _play_notification_sound(self) -> None:
+        """play notification sound when job completes"""
+        if not self.settings.enable_notification_sound:
+            return
+            
+        try:
+            # create sound effect if not exists
+            if self._notification_sound is None:
+                self._notification_sound = QSoundEffect()
+                # use custom notification sound
+                sound_path = get_resource_path("resources/sfx/mixkit-positive-notification-951.wav")
+                if os.path.exists(sound_path):
+                    self._notification_sound.setSource(QUrl.fromLocalFile(sound_path))
+                else:
+                    # fallback to system beep if custom sound not found
+                    self._notification_sound.setSource(QUrl.fromLocalFile(""))
+            
+            # play the sound
+            if self._notification_sound.source().isValid():
+                self._notification_sound.play()
+        except Exception as e:
+            logger.warning(f"Failed to play notification sound: {e}")
