@@ -1,7 +1,6 @@
 .venv*
 *.dist/
 *.exe
-*.bin
 
 # below was copied from github's python gitignore template
 # Byte-compiled / optimized / DLL files
