@@ -1,13 +1,5 @@
 #!/usr/bin/env bash
 
-#Nuitka-Plugins:WARNING: options-nanny: Module has parameter: Torch JIT is disabled  
-#Nuitka-Plugins:WARNING: by default in standalone mode, make a choice explicit with
-#Nuitka-Plugins:WARNING: '--module-parameter=torch-disable-jit=yes|no'
-# --module-parameter=torch-disable-jit=yes|no ?
-
-# cat scripts/blocklist.conf | grep -v '^#' | sed -e 's;^;  --nofollow-import-to=;' -e 's;$; \\\;' >> build.sh
-
-
 echo "using $(nproc) cores"
 
 # check for required files before building
@@ -16,23 +8,6 @@ TORCH_SHM_MANAGER=$(find ./.venv-linux/lib/python3.*/site-packages/torch/bin/ -n
 [[ -z "$TORCH_SHM_MANAGER" ]] && exit 1
 
 echo "Found torch_shm_manager at: $TORCH_SHM_MANAGER"
-
-#echo "checking for nvjitlink..."
-#NVJITLINK=$(find ./.venv-linux/lib/python3.*/site-packages/nvidia/nvjitlink/lib/ -name "libnvJitLink.so.12" 2>/dev/null | head -1)
-#[[ -z "$NVJITLINK" ]] && exit 1
-#echo "Found nvjitlink at: $NVJITLINK"
-#  --include-data-files=${NVJITLINK}=libnvJitLink.so.12 \
-
-#  --clang \
-
-
-#   --include-package=transformers.image_processing_utils \
-#   --include-package=transformers.image_utils \
-#   --include-package=transformers.models.auto \
-#   --include-package=transformers.models.auto.image_processing_auto \
-#   --include-package=transformers.models.auto.processing_auto \
-#  --include-package=PIL \
-#   --include-data-files=${PIL_PATH}/*.py=PIL/ \
 
 time python -m nuitka textum.py \
   --jobs=$(nproc) \

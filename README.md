@@ -1,5 +1,8 @@
 # Textum
 
+> Documentation: https://textum-ocr.github.io/
+> This repository requires [git lfs](https://git-lfs.com/)
+
 handwritten and printed text recognition application using PySide6 and transformers.
 
 ## what it does
