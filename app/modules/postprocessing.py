@@ -355,12 +355,27 @@ def mark_unknown_words(lines_text: List[str], language: str) -> List[str]:
     
     marked_lines = []
     
+    # Track previous line state for hyphenation handling
+    prevLine: str = ""
+    prevWords: List[str] = []
+    prevLineEndedWithHyphen: bool = False
+
     for line in lines_text:
         words = extract_words_from_text(line)
         marked_line = line
         
+        # If the previous line ended with a hyphen, try to reconstruct a split word
+        hyphenation_candidate_valid = False
+        if prevLineEndedWithHyphen and prevWords and words:
+            candidate = (prevWords[-1] + words[0]).lower()
+            if candidate in corpus:
+                hyphenation_candidate_valid = True
+
         # Process words in reverse order to avoid position shifts
         for word in reversed(words):
+            # Skip marking the first word if hyphenation formed a valid candidate
+            if hyphenation_candidate_valid and word == words[0]:
+                continue
             if word.lower() not in corpus:
                 # Find and replace the word in the original text (preserving case)
                 # Use word boundaries to avoid partial matches
@@ -368,7 +383,16 @@ def mark_unknown_words(lines_text: List[str], language: str) -> List[str]:
                 marked_line = re.sub(pattern, f"=={word}==", marked_line, flags=re.IGNORECASE)
         
         marked_lines.append(marked_line)
-    
+
+        # Update previous line state for the next iteration
+        prevLine = line
+        prevLineEndedWithHyphen = prevLine.rstrip().endswith('-')
+        if prevLineEndedWithHyphen:
+            cleanedPrevLine = prevLine.rstrip().rstrip('-')
+            prevWords = extract_words_from_text(cleanedPrevLine)
+        else:
+            prevWords = extract_words_from_text(prevLine)
+
     return marked_lines
 
 
