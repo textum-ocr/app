@@ -127,6 +127,11 @@ class JobCardWidget(CardWidget):
             self.stop_btn.setIcon(FluentIcon.CLOSE)
             self.stop_btn.setCursor(Qt.CursorShape.PointingHandCursor)
             self.button_layout.addWidget(self.stop_btn)
+        elif job.status in {"cancelled", "error"}:
+            self.restart_btn = PushButton("Restart", self)
+            self.restart_btn.setIcon(FluentIcon.SYNC)
+            self.restart_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+            self.button_layout.addWidget(self.restart_btn)
         
         if job.status == "complete":
             self.review_btn = PushButton("Review", self)
@@ -386,6 +391,8 @@ class JobControlView(QWidget):
             card.start_btn.clicked.connect(lambda _, jid=job.id: self.start_job(jid))
         if hasattr(card, 'stop_btn'):
             card.stop_btn.clicked.connect(lambda _, jid=job.id: self.stop_job(jid))
+        if hasattr(card, 'restart_btn'):
+            card.restart_btn.clicked.connect(lambda _, jid=job.id: self.restart_job(jid))
         if hasattr(card, 'delete_btn'):
             card.delete_btn.clicked.connect(lambda _, jid=job.id: self.delete_job(jid))
         if hasattr(card, 'export_btn'):
@@ -600,6 +607,43 @@ class JobControlView(QWidget):
         self.force_immediate_refresh()
         InfoBar.info(title="Requested Job Cancellation", content=f"Job '{job.name}' will be cancelled soon.", position=InfoBarPosition.TOP, parent=self, duration=5000)
 
+    def restart_job(self, job_id: str) -> None:
+        job = self.job_db.get_job(job_id)
+        if not job:
+            InfoBar.error(title="Job Not Found", content=f"Job id={job_id} not found.", position=InfoBarPosition.TOP, parent=self, duration=5000)
+            return
+        if getattr(job, 'status', None) not in {"cancelled", "error"}:
+            InfoBar.info(title="Unavailable", content="Only cancelled or failed jobs can be restarted.", position=InfoBarPosition.TOP, parent=self, duration=5000)
+            return
+
+        try:
+            if getattr(job, 'json_path', None) and os.path.exists(job.json_path):
+                move_to_trash(job.json_path)
+        except Exception:
+            pass
+
+        try:
+            images_dir = os.path.join(self.settings.working_directory, "processed_images", job_id)
+            if os.path.exists(images_dir):
+                move_to_trash(images_dir)
+        except Exception:
+            pass
+
+        self.job_db.update_job(job_id, {
+            "status": "pending",
+            "start_time": None,
+            "end_time": None,
+            "error_message": None,
+            "json_path": None,
+        })
+
+        started = self.job_controller.start_job(job_id)
+        self.force_immediate_refresh()
+        if started:
+            InfoBar.success(title="Job Restarted", content=f"Job '{job.name}' restarted.", position=InfoBarPosition.TOP, parent=self, duration=5000)
+        else:
+            InfoBar.info(title="Maximum number of concurrent jobs reached", content="Job was reset and is now pending. Start it when a slot is available.", position=InfoBarPosition.TOP, duration=5000, parent=self)
+
     def _confirm_delete(self, job) -> bool:
         box = MessageBox("Confirm Deletion", f"Delete job with name '{job.name}' ?\nThis will move its result file and processed images to the system trash.", self)
         try:
@@ -638,18 +682,20 @@ class JobControlView(QWidget):
         InfoBar.success(title="Job Deleted", content=f"Job '{job.name}' deleted.", position=InfoBarPosition.TOP, parent=self, duration=5000)
 
     def load_more_jobs(self) -> None:
-        """load more jobs when the load more button is clicked"""
+        """load all remaining jobs when the load more button is clicked"""
         if self._is_loading_more or not self._has_more_jobs:
             return
 
         self._is_loading_more = True
-        self.load_more_btn.setText("Loading...")
+        self.load_more_btn.setText("Loading all...")
         self.load_more_btn.setEnabled(False)
 
-        # load next batch of jobs
+        # load all remaining jobs in one click
         old_displayed_count = self._displayed_job_count
-        self._displayed_job_count += self._jobs_per_page
-        additional_jobs = self.job_db.list_jobs(limit=self._jobs_per_page, offset=old_displayed_count)
+        total_jobs = self.job_db.count_jobs()
+        remaining_jobs = max(0, total_jobs - old_displayed_count)
+        self._displayed_job_count = total_jobs
+        additional_jobs = self.job_db.list_jobs(limit=remaining_jobs, offset=old_displayed_count)
 
         # create widgets for new jobs (insert before the load more button)
         load_more_btn_index = self.job_list_layout.indexOf(self.load_more_btn)
@@ -660,7 +706,6 @@ class JobControlView(QWidget):
             load_more_btn_index += 1  # increment to insert next card after this one
 
         # check if there are more jobs
-        total_jobs = self.job_db.count_jobs()
         self._has_more_jobs = total_jobs > self._displayed_job_count
 
         # update button state

@@ -150,6 +150,64 @@ class JobController(QObject):
         self.workers = {}  # job_id: worker
         self._notification_sound = None
         logger.info("job controller initialized")
+        self._recover_orphaned_running_jobs()
+        self.try_start_pending_jobs()
+
+    def _recover_orphaned_running_jobs(self) -> None:
+        """on app startup, running jobs have no active worker threads; convert them to pending"""
+        try:
+            jobs = self.job_db.list_jobs()
+        except Exception as e:
+            logger.warning(f"[JobController] Could not load jobs for startup recovery: {e}")
+            return
+
+        orphaned = [j for j in jobs if getattr(j, 'status', None) == 'running']
+        for job in orphaned:
+            try:
+                self.job_db.update_job(job.id, {
+                    "status": "pending",
+                    "start_time": None,
+                    "end_time": None,
+                    "error_message": None,
+                    "json_path": None,
+                })
+            except Exception as e:
+                logger.warning(f"[JobController] Failed to recover orphaned running job {getattr(job, 'id', '?')}: {e}")
+
+        if orphaned:
+            logger.info(f"[JobController] Recovered {len(orphaned)} orphaned running job(s) to pending on startup.")
+
+    def try_start_pending_jobs(self) -> int:
+        """fill free worker slots with pending jobs"""
+        try:
+            self.settings.reload()
+        except Exception:
+            pass
+
+        if not self.settings.auto_start_jobs:
+            return 0
+
+        jobs = self.job_db.list_jobs()
+        running_count = sum(1 for j in jobs if getattr(j, 'status', None) == 'running')
+        max_allowed = self.settings.max_concurrent_jobs
+        available_slots = max(0, max_allowed - running_count)
+        if available_slots <= 0:
+            return 0
+
+        pending_jobs = [j for j in jobs if getattr(j, 'status', None) == 'pending']
+        # list_jobs() is newest-first; reverse to process oldest pending jobs first
+        pending_jobs.reverse()
+
+        started_count = 0
+        for job in pending_jobs:
+            if started_count >= available_slots:
+                break
+            if self.start_job(job.id):
+                started_count += 1
+
+        if started_count > 0:
+            logger.info(f"[JobController] Auto-started {started_count} pending job(s).")
+        return started_count
 
     def start_job(self, job_id) -> bool:
         logger.info(f"[JobController] Request to start job {job_id}")
@@ -168,7 +226,13 @@ class JobController(QObject):
         if running_count >= max_allowed:
             logger.info(f"[JobController] Concurrency limit reached ({running_count}/{max_allowed}). Not starting job {job_id}.")
             return False
-        self.job_db.update_job(job_id, {"status": "running", "start_time": datetime.now().isoformat()})
+        self.job_db.update_job(job_id, {
+            "status": "running",
+            "start_time": datetime.now().isoformat(),
+            "end_time": None,
+            "error_message": None,
+            "json_path": None,
+        })
         cache_dir = os.path.join(self.settings.working_directory, "jobs")
         images_out_dir = os.path.join(self.settings.working_directory, "processed_images", job_id)
         main_language = getattr(job, 'main_language', 'Unset') or 'Unset'
@@ -194,6 +258,7 @@ class JobController(QObject):
         else:
             self.job_db.update_job(job_id, {"status": "cancelled", "end_time": datetime.now().isoformat()})
             logger.warning(f"[JobController] No running worker found for job {job_id} to stop. set status=cancelled anyways.")
+            self.try_start_pending_jobs()
 
     def _on_job_finished(self, job_id):
         logger.info(f"[JobController] Job {job_id} marked as complete.")
@@ -206,6 +271,7 @@ class JobController(QObject):
                     worker.wait()
             except Exception:
                 pass
+            self.try_start_pending_jobs()
             return
         # set json_path as well
         cache_dir = os.path.join(self.settings.working_directory, "jobs")
@@ -217,6 +283,8 @@ class JobController(QObject):
                 worker.wait()
         except Exception:
             pass
+
+        self.try_start_pending_jobs()
         
         # play notification sound if enabled
         self._play_notification_sound()
@@ -231,6 +299,7 @@ class JobController(QObject):
                     worker.wait()
             except Exception:
                 pass
+            self.try_start_pending_jobs()
             return
         
         # provide user-friendly error message for common issues
@@ -245,6 +314,8 @@ class JobController(QObject):
                 worker.wait()
         except Exception:
             pass
+
+        self.try_start_pending_jobs()
 
     def _play_notification_sound(self) -> None:
         """play notification sound when job completes"""
