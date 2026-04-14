@@ -1,6 +1,5 @@
 import logging
 from PySide6.QtCore import QObject, QThread, Signal, QUrl
-from PySide6.QtMultimedia import QSoundEffect
 from app.models.job_db import JobDB
 from app.models.settings import Settings
 from app.modules.kosmos import run_kosmos_single_image, run_kosmos_image_folder, run_kosmos_pdf
@@ -8,7 +7,11 @@ from app.modules.trocr import run_trocr_single_image, run_trocr_image_folder, ru
 from app.utils.resource_path import get_resource_path
 import os
 import json
+import platform
 from datetime import datetime
+
+if platform.system() == "Windows":
+    import winsound
 
 logger = logging.getLogger("JobController")
 
@@ -323,18 +326,26 @@ class JobController(QObject):
             return
             
         try:
-            # create sound effect if not exists
+            sound_path = get_resource_path("resources/sfx/mixkit-positive-notification-951.wav")
+
+            # On Windows, avoid QtMultimedia crashes (native DLL) and use winsound.
+            if platform.system() == "Windows":
+                if os.path.exists(sound_path):
+                    winsound.PlaySound(sound_path, winsound.SND_FILENAME | winsound.SND_ASYNC | winsound.SND_NODEFAULT)
+                else:
+                    winsound.MessageBeep()
+                return
+
+            # Non-Windows: keep Qt sound effect with lazy import and full guarding.
             if self._notification_sound is None:
+                from PySide6.QtMultimedia import QSoundEffect
+
                 self._notification_sound = QSoundEffect()
-                # use custom notification sound
-                sound_path = get_resource_path("resources/sfx/mixkit-positive-notification-951.wav")
                 if os.path.exists(sound_path):
                     self._notification_sound.setSource(QUrl.fromLocalFile(sound_path))
                 else:
-                    # fallback to system beep if custom sound not found
                     self._notification_sound.setSource(QUrl.fromLocalFile(""))
-            
-            # play the sound
+
             if self._notification_sound.source().isValid():
                 self._notification_sound.play()
         except Exception as e:
