@@ -8,7 +8,7 @@ handwritten and printed text recognition application using PySide6 and transform
 
 ## 🛠️ try it out
 
-right now, the simplest way to try Textum is to clone this repo locally (be aware that git lfs clones can take a while!), install the dev dependencies via the commands described [here](https://git.informatik.uni-leipzig.de/textum/app/-/tree/main?ref_type=heads#setup-environment). and then running `python textum.py` from the venv.
+right now, the simplest way to try Textum is to clone this repo locally (be aware that git lfs clones can take a while!), install the dev dependencies via the commands described [here](#setup-environment). and then running `python textum.py` from the venv.
 
 sadly, we do not have hosting for the compiled binaries yet, because it's quite difficult to find a place that will host tens of gigabyte for free.
 
