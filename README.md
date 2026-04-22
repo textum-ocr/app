@@ -4,6 +4,16 @@
 
 handwritten and printed text recognition application using PySide6 and transformers.
 
+---
+
+## 🛠️ try it out
+
+right now, the simplest way to try Textum is to clone this repo locally (be aware that git lfs clones can take a while!), install the dev dependencies via the commands described [here](https://git.informatik.uni-leipzig.de/textum/app/-/tree/main?ref_type=heads#setup-environment). and then running `python textum.py` from the venv.
+
+sadly, we do not have hosting for the compiled binaries yet, because it's quite difficult to find a place that will host tens of gigabyte for free.
+
+---
+
 ## what it does
 - processes single images, PDFs, or folders of images
 - recognizes printed text using Kosmos2.5
@@ -23,13 +33,14 @@ handwritten and printed text recognition application using PySide6 and transform
 ## setup environment
 
 ### linux
-- create a new venv: `python -m venv .venv-linux`
+- create a new venv: `python -m venv .venv-linux` with python 3.13
 - activate venv: `source .venv-linux/bin/activate`
 - install deps: `pip install -r requirements.txt`
 - run app: `python textum.py` in dev env
 
 ### windows
 for windows a script is provided that handles setup:
+- make sure your system python is 3.12 or override the relevant section in the script.
 - `.\build_and_run.ps1 -Install` to setup venv and install dependencies
 - `.\build_and_run.ps1 -Run` to run in dev env
 
