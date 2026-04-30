@@ -75,6 +75,7 @@ class JobCardWidget(CardWidget):
         job_name = getattr(job, 'name', "Could not load job name")
         name_label = StrongBodyLabel(f"Name: {job_name}", self)
         name_label.setToolTip(f"internal job id: {job.id}")
+        name_label.setStyleSheet("QToolTip { background-color: #fffde7; color: black; border: 1px solid #ccc; }")
         info_layout.addWidget(name_label)
         info_layout.addWidget(BodyLabel(f"Job Type: {getattr(job, 'job_type', 'N/A') or 'N/A'}"))
         info_layout.addWidget(BodyLabel(f"Input type: {getattr(job, 'input_type', 'N/A') or 'N/A'}"))
