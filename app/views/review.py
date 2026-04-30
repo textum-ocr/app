@@ -21,6 +21,7 @@ from app.models.settings import Settings
 from app.views.export_dialog import choose_export_path_and_format
 from app.controller.export import export_single_page_data, export_pages_data, convert_review_pages_to_export_data
 from app.utils.resource_path import get_resource_path
+from app.utils.file_io import atomic_write_json
 
 
 class EqualsHighlighter(QSyntaxHighlighter):
@@ -634,8 +635,7 @@ class JobReviewWindow(FluentWindow):
                     else:
                         if 'done' in data[idx]:
                             del data[idx]['done']
-                    with open(self.json_path, 'w', encoding='utf-8') as f:
-                        json.dump(data, f, indent=4)
+                    atomic_write_json(self.json_path, data)
             except Exception:
                 pass
             self._update_mark_done_button(new_val)
@@ -660,8 +660,7 @@ class JobReviewWindow(FluentWindow):
                 else:
                     if 'done' in data:
                         del data['done']
-                with open(self.json_path, 'w', encoding='utf-8') as f:
-                    json.dump(data, f, indent=4)
+                atomic_write_json(self.json_path, data)
         except Exception:
             pass
         self._update_mark_done_button(new_val)
@@ -676,8 +675,7 @@ class JobReviewWindow(FluentWindow):
                 idx = self._current_page_index
                 if 0 <= idx < len(data):
                     data[idx]['text'] = self._get_editor_lines()
-                with open(self.json_path, 'w', encoding='utf-8') as f:
-                    json.dump(data, f, indent=4)
+                atomic_write_json(self.json_path, data)
                 # update in-memory page snapshot
                 self._pages[idx]['text'] = list(self._get_editor_lines())
             else:
@@ -685,8 +683,7 @@ class JobReviewWindow(FluentWindow):
                     data = json.load(f)
                 if isinstance(data, dict):
                     data['text'] = self._get_editor_lines()
-                    with open(self.json_path, 'w', encoding='utf-8') as f:
-                        json.dump(data, f, indent=4)
+                    atomic_write_json(self.json_path, data)
                     self._single_page_text = list(self._get_editor_lines())
         except Exception:
             pass

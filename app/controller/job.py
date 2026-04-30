@@ -5,6 +5,7 @@ from app.models.settings import Settings
 from app.modules.kosmos import run_kosmos_single_image, run_kosmos_image_folder, run_kosmos_pdf
 from app.modules.trocr import run_trocr_single_image, run_trocr_image_folder, run_trocr_pdf
 from app.utils.resource_path import get_resource_path
+from app.utils.file_io import atomic_write_json
 import os
 import json
 import platform
@@ -124,8 +125,7 @@ class JobWorker(QThread):
             mem_before_write = process.memory_info().rss / 1024 / 1024  # MB
             logger.info(f"[JobWorker] Job {self.job_id} writing results to disk (RAM: {mem_before_write:.1f}MB)")
             
-            with open(result_path, "w") as f:
-                json.dump(result, f, indent=4)
+            atomic_write_json(result_path, result)
             
             # free result data from memory after writing
             del result
