@@ -10,7 +10,11 @@ class Settings:
         
     def _get_settings_path(self) -> Path:
         if platform.system() == "Windows":
-            cache_dir = os.path.join(os.environ["LOCALAPPDATA"], "textum-data")
+            local_app_data = os.environ.get("LOCALAPPDATA")
+            if local_app_data:
+                cache_dir = os.path.join(local_app_data, "textum-data")
+            else:
+                cache_dir = str(Path.home() / ".textum-data")
         else:  # Linux and macOS
             cache_dir = os.path.join(str(Path.home()), ".cache", "textum-data")
             
