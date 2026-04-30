@@ -339,11 +339,8 @@ class JobReviewWindow(FluentWindow):
 
     def _initialize_ui_components(self) -> None:
         """setup UI components like page selector"""
-        try:
-            if self._pages and len(self._pages) > 0:
-                self._populate_pages_selector()
-        except Exception:
-            pass
+        if self._pages and len(self._pages) > 0:
+            self._populate_pages_selector()
 
     def _initialize_images(self) -> None:
         """load and display images"""
@@ -354,8 +351,8 @@ class JobReviewWindow(FluentWindow):
                 # single-image fallback
                 self.load_images(self.image_path)
             self._initialization_complete = True
-        except Exception:
-            self.image_view.set_placeholder_text("Failed to load image")
+        except Exception as e:
+            self.image_view.set_placeholder_text(f"Failed to load image: {e}")
 
     def _choose_export_path_and_format(self, scope_label: str, default_suffix: str = ""):
         return choose_export_path_and_format(self, scope_label)
@@ -457,7 +454,7 @@ class JobReviewWindow(FluentWindow):
                     
             except Exception:
                 self.with_regions = []
-                self.text_edit.setPlainText(content)
+                self.text_edit.setPlainText(f"Error: the job result file could not be parsed (invalid JSON). The file may be corrupted. File content:\n\n{content}")
                 
         except Exception as e:
             self.text_edit.setPlainText(f"error loading file: {e}")
