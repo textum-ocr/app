@@ -490,7 +490,7 @@ class JobControlView(QWidget):
         self._review_windows = [w for w in self._review_windows if w is not None]
         try:
             # Additional check for windows that might be deleted but still in list
-            self._review_windows = [w for w in self._review_windows if w.isVisible() or True]
+            self._review_windows = [w for w in self._review_windows if w.isVisible()]
         except (RuntimeError, AttributeError):
             # If any window in the list is invalid, rebuild the list from dictionary
             self._review_windows = list(self._review_windows_by_job_id.values())
