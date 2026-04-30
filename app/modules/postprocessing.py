@@ -292,7 +292,7 @@ def load_language_corpus(language: str) -> Set[str]:
     }
     
     if language not in lang_mapping:
-        print(f"Error: Unknown language '{language}', expected one of {list(lang_mapping.keys())}")
+        logger.error(f"Unknown language '{language}', expected one of {list(lang_mapping.keys())}")
         return set()
     
     pickle_file = lang_mapping[language]
@@ -303,34 +303,34 @@ def load_language_corpus(language: str) -> Set[str]:
             corpus = pickle.load(f)
         
         if not isinstance(corpus, set):
-            print(f"Error: Corpus file {pickle_path} does not contain a set")
+            logger.error(f"Corpus file {pickle_path} does not contain a set")
             # cache empty set to avoid repeated attempts
             _corpus_cache[language] = set()
             return set()
             
         if len(corpus) == 0:
-            print(f"Error: Corpus file {pickle_path} is empty")
+            logger.error(f"Corpus file {pickle_path} is empty")
             # cache empty set to avoid repeated attempts
             _corpus_cache[language] = set()
             return set()
             
-        print(f"Loaded {len(corpus)} words from {pickle_path}")
+        logger.info(f"Loaded {len(corpus)} words from {pickle_path}")
         # cache the loaded corpus
         _corpus_cache[language] = corpus
         return corpus
         
     except FileNotFoundError:
-        print(f"Error: Missing corpus file {pickle_path}")
+        logger.error(f"Missing corpus file {pickle_path}")
         # cache empty set to avoid repeated file access attempts
         _corpus_cache[language] = set()
         return set()
     except (pickle.PickleError, EOFError) as e:
-        print(f"Error: Corrupted corpus file {pickle_path}: {e}")
+        logger.error(f"Corrupted corpus file {pickle_path}: {e}")
         # cache empty set to avoid repeated attempts
         _corpus_cache[language] = set()
         return set()
     except Exception as e:
-        print(f"Error: Failed to load corpus file {pickle_path}: {e}")
+        logger.error(f"Failed to load corpus file {pickle_path}: {e}")
         # cache empty set to avoid repeated attempts
         _corpus_cache[language] = set()
         return set()
