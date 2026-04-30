@@ -356,9 +356,9 @@ def mark_unknown_words(lines_text: List[str], language: str) -> List[str]:
     marked_lines = []
     
     # Track previous line state for hyphenation handling
-    prevLine: str = ""
-    prevWords: List[str] = []
-    prevLineEndedWithHyphen: bool = False
+    prev_line: str = ""
+    prev_words: List[str] = []
+    prev_line_ended_with_hyphen: bool = False
 
     for line in lines_text:
         words = extract_words_from_text(line)
@@ -366,8 +366,8 @@ def mark_unknown_words(lines_text: List[str], language: str) -> List[str]:
         
         # If the previous line ended with a hyphen, try to reconstruct a split word
         hyphenation_candidate_valid = False
-        if prevLineEndedWithHyphen and prevWords and words:
-            candidate = (prevWords[-1] + words[0]).lower()
+        if prev_line_ended_with_hyphen and prev_words and words:
+            candidate = (prev_words[-1] + words[0]).lower()
             if candidate in corpus:
                 hyphenation_candidate_valid = True
 
@@ -385,13 +385,13 @@ def mark_unknown_words(lines_text: List[str], language: str) -> List[str]:
         marked_lines.append(marked_line)
 
         # Update previous line state for the next iteration
-        prevLine = line
-        prevLineEndedWithHyphen = prevLine.rstrip().endswith('-')
-        if prevLineEndedWithHyphen:
-            cleanedPrevLine = prevLine.rstrip().rstrip('-')
-            prevWords = extract_words_from_text(cleanedPrevLine)
+        prev_line = line
+        prev_line_ended_with_hyphen = prev_line.rstrip().endswith('-')
+        if prev_line_ended_with_hyphen:
+            cleaned_prev_line = prev_line.rstrip().rstrip('-')
+            prev_words = extract_words_from_text(cleaned_prev_line)
         else:
-            prevWords = extract_words_from_text(prevLine)
+            prev_words = extract_words_from_text(prev_line)
 
     return marked_lines
 
