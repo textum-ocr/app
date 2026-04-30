@@ -183,10 +183,8 @@ def _run_trocr_on_lines(lines: List[Dict[str, Any]], language: str = "Unset", en
 
     finally:
         # cleanup
-        if 'model' in locals():
-            del model
-        if 'processor' in locals():
-            del processor
+        del model
+        del processor
         if cuda_is_available():
             cuda_empty_cache()
             logger.debug("cleared cuda cache after trocr processing")
