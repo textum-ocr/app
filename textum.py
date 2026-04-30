@@ -74,13 +74,6 @@ class MainWindow(FluentWindow):
             except Exception:
                 pass
 
-        # cleanup any cached models before closing
-        try:
-            from app.modules.kosmos import force_cleanup_kosmos_model
-            force_cleanup_kosmos_model()
-        except Exception:
-            pass
-        
         super().closeEvent(event)
 
 if __name__ == "__main__":
