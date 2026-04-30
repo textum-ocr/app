@@ -271,7 +271,7 @@ class JobController(QObject):
             worker = self.workers.pop(job_id, None)
             try:
                 if worker is not None:
-                    worker.wait()
+                    worker.wait(5000)
             except Exception:
                 pass
             self.try_start_pending_jobs()
@@ -283,7 +283,7 @@ class JobController(QObject):
         worker = self.workers.pop(job_id, None)
         try:
             if worker is not None:
-                worker.wait()
+                worker.wait(5000)
         except Exception:
             pass
 
@@ -299,7 +299,7 @@ class JobController(QObject):
             worker = self.workers.pop(job_id, None)
             try:
                 if worker is not None:
-                    worker.wait()
+                    worker.wait(5000)
             except Exception:
                 pass
             self.try_start_pending_jobs()
@@ -314,7 +314,7 @@ class JobController(QObject):
         worker = self.workers.pop(job_id, None)
         try:
             if worker is not None:
-                worker.wait()
+                worker.wait(5000)
         except Exception:
             pass
 
