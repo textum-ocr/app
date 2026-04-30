@@ -392,10 +392,6 @@ def cleanup_kosmos_model(model, processor) -> None:
             if cuda_is_available():
                 model.to('cpu')
             
-            # delete all model parameters to free memory
-            for param in model.parameters():
-                del param
-            
             del model
         except Exception as e:
             logger.warning(f"error during model cleanup: {e}")
