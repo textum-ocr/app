@@ -1,8 +1,8 @@
-import os
 import re
-import pickle
 import logging
 from typing import List, Dict, Any, Set
+
+from app.utils.resource_path import get_resource_path
 
 logger = logging.getLogger("Postprocessing")
 
@@ -276,7 +276,7 @@ def fix_yolo_line_bboxes(lines: List[Dict[str, Any]], y_tolerance: int = 5, over
 
 
 def load_language_corpus(language: str) -> Set[str]:
-    """Load word corpus from pickle file based on language"""
+    """Load word corpus from text file based on language"""
     if language == "Unset":
         return set()
     
@@ -286,52 +286,38 @@ def load_language_corpus(language: str) -> Set[str]:
     
     # Map language names to file names
     lang_mapping = {
-        "German": "ws_DE.pkl",
-        "English": "ws_EN.pkl", 
-        "Dutch": "ws_NL.pkl"
+        "German": "ws_DE.txt",
+        "English": "ws_EN.txt",
+        "Dutch": "ws_NL.txt"
     }
     
     if language not in lang_mapping:
         logger.error(f"Unknown language '{language}', expected one of {list(lang_mapping.keys())}")
         return set()
     
-    pickle_file = lang_mapping[language]
-    pickle_path = os.path.join("resources", "words", pickle_file)
+    txt_file = lang_mapping[language]
+    txt_path = get_resource_path(f"resources/words/{txt_file}")
     
     try:
-        with open(pickle_path, 'rb') as f:
-            corpus = pickle.load(f)
-        
-        if not isinstance(corpus, set):
-            logger.error(f"Corpus file {pickle_path} does not contain a set")
-            # cache empty set to avoid repeated attempts
-            _corpus_cache[language] = set()
-            return set()
+        # newline=None handles different line endings across platforms
+        with open(txt_path, 'r', encoding='utf-8', newline=None) as f:
+            corpus = {line.strip() for line in f if line.strip()}
             
         if len(corpus) == 0:
-            logger.error(f"Corpus file {pickle_path} is empty")
-            # cache empty set to avoid repeated attempts
+            logger.error(f"Corpus file {txt_path} is empty")
             _corpus_cache[language] = set()
             return set()
             
-        logger.info(f"Loaded {len(corpus)} words from {pickle_path}")
-        # cache the loaded corpus
+        logger.info(f"Loaded {len(corpus)} words from {txt_path}")
         _corpus_cache[language] = corpus
         return corpus
         
     except FileNotFoundError:
-        logger.error(f"Missing corpus file {pickle_path}")
-        # cache empty set to avoid repeated file access attempts
-        _corpus_cache[language] = set()
-        return set()
-    except (pickle.PickleError, EOFError) as e:
-        logger.error(f"Corrupted corpus file {pickle_path}: {e}")
-        # cache empty set to avoid repeated attempts
+        logger.error(f"Missing corpus file {txt_path}")
         _corpus_cache[language] = set()
         return set()
     except Exception as e:
-        logger.error(f"Failed to load corpus file {pickle_path}: {e}")
-        # cache empty set to avoid repeated attempts
+        logger.error(f"Failed to load corpus file {txt_path}: {e}")
         _corpus_cache[language] = set()
         return set()
 
