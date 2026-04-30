@@ -528,7 +528,7 @@ def preprocess_pdf_pages(pdf_pages: List[np.ndarray], output_dir: str, double_pa
             # apply orientation correction and save page directly
             corrected_img = correct_orientation_and_skew(page_img, selected_rotation=selected_rotation)
             output_path = output_dir / f"PAGE{i}.jpg"
-            cv2.imwrite(str(output_path), corrected_img)
+            cv2.imwrite(str(output_path), cv2.cvtColor(corrected_img, cv2.COLOR_RGB2BGR))
             processed_paths.append(str(output_path))
             
     logger.info(f"preprocessed {len(pdf_pages)} pdf pages -> {len(processed_paths)} output images")
