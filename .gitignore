@@ -2,6 +2,9 @@
 *.dist/
 *.exe
 
+# model weights are stored externally on Hugging Face; use scripts/fetch_models.py
+resources/models/
+
 # below was copied from github's python gitignore template
 # Byte-compiled / optimized / DLL files
 __pycache__/
