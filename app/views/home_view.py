@@ -412,6 +412,9 @@ class HomeView(QWidget):
             if self.settings.auto_start_jobs:
                 # respect max concurrent jobs; notify if limit reached
                 started = self.job_controller.start_job(job_id)
+                # refresh again after start_job so the view reads "running" status
+                # and arms the auto-refresh timer (add_job's refresh may have raced)
+                self.job_control_view.force_immediate_refresh()
                 if started:
                     InfoBar.success(
                         title="Printed Job",
@@ -455,6 +458,9 @@ class HomeView(QWidget):
             if self.settings.auto_start_jobs:
                 # respect max concurrent jobs; notify if limit reached
                 started = self.job_controller.start_job(job_id)
+                # refresh again after start_job so the view reads "running" status
+                # and arms the auto-refresh timer (add_job's refresh may have raced)
+                self.job_control_view.force_immediate_refresh()
                 if started:
                     InfoBar.success(
                         title="Handwritten Job",

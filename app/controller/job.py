@@ -44,7 +44,10 @@ class JobWorker(QThread):
                 logger.info(f"[JobWorker] Job {self.job_id} was cancelled before start.")
                 self.finished.emit(self.job_id)
                 return
-            
+
+            def _should_stop_check():
+                return self._should_stop
+
             os.makedirs(self.images_out_dir, exist_ok=True)
             
             # route to appropriate engine based on job type
@@ -59,7 +62,8 @@ class JobWorker(QThread):
                         language=self.main_language, 
                         double_pages=self.double_pages, 
                         selected_rotation=self.selected_rotation,
-                        enhance_contrast="auto"
+                        enhance_contrast="auto",
+                        should_stop_check=_should_stop_check
                     )
                 elif self.input_type == "folder":
                     result = run_trocr_image_folder(
@@ -68,7 +72,8 @@ class JobWorker(QThread):
                         language=self.main_language, 
                         double_pages=self.double_pages, 
                         selected_rotation=self.selected_rotation,
-                        enhance_contrast="auto"
+                        enhance_contrast="auto",
+                        should_stop_check=_should_stop_check
                     )
                 elif self.input_type == "pdf":
                     result = run_trocr_pdf(
@@ -77,7 +82,8 @@ class JobWorker(QThread):
                         language=self.main_language, 
                         double_pages=self.double_pages, 
                         selected_rotation=self.selected_rotation,
-                        enhance_contrast="auto"
+                        enhance_contrast="auto",
+                        should_stop_check=_should_stop_check
                     )
                 else:
                     raise RuntimeError(f"unknown input_type: {self.input_type}")
@@ -91,7 +97,8 @@ class JobWorker(QThread):
                         page_num=1, 
                         language=self.main_language, 
                         double_pages=self.double_pages, 
-                        selected_rotation=self.selected_rotation
+                        selected_rotation=self.selected_rotation,
+                        should_stop_check=_should_stop_check
                     )
                 elif self.input_type == "folder":
                     result = run_kosmos_image_folder(
@@ -99,7 +106,8 @@ class JobWorker(QThread):
                         self.images_out_dir, 
                         language=self.main_language, 
                         double_pages=self.double_pages, 
-                        selected_rotation=self.selected_rotation
+                        selected_rotation=self.selected_rotation,
+                        should_stop_check=_should_stop_check
                     )
                 elif self.input_type == "pdf":
                     result = run_kosmos_pdf(
@@ -107,13 +115,14 @@ class JobWorker(QThread):
                         self.images_out_dir, 
                         language=self.main_language, 
                         double_pages=self.double_pages, 
-                        selected_rotation=self.selected_rotation
+                        selected_rotation=self.selected_rotation,
+                        should_stop_check=_should_stop_check
                     )
                 else:
                     raise RuntimeError(f"unknown input_type: {self.input_type}")
-            
-            if self._should_stop:
-                logger.info(f"[JobWorker] Job {self.job_id} was cancelled after processing.")
+
+            if result is None or self._should_stop:
+                logger.info(f"[JobWorker] Job {self.job_id} cancelled; skipping result write.")
                 self.finished.emit(self.job_id)
                 return
             

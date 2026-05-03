@@ -1,11 +1,12 @@
 from os import environ, getpid
-from typing import List, Dict, Any
+from typing import List, Dict, Any, Optional
 from torch.cuda import is_available as cuda_is_available, empty_cache as cuda_empty_cache
 from torch import float16, float32, no_grad
 from PIL import Image as PIL_Image
 import logging
 from threading import Lock
 from app.utils.resource_path import get_resource_path
+from app.utils.model_lock import acquire_model_lock_with_cancellation
 
 logger = logging.getLogger("Kosmos")
 
@@ -14,6 +15,9 @@ _model_load_lock = Lock()
 
 # disable pytorch jit to prevent source code introspection issues in nuitka builds
 environ.setdefault('PYTORCH_JIT', '0')
+# suppress tokenizers fork warning: kosmos runs in a QThread (fork of the main process)
+# and the tokenizers rust library warns when parallelism was enabled before the fork
+environ.setdefault('TOKENIZERS_PARALLELISM', 'false')
 
 ## BEGIN patches
 # patch for nuitka compiled binary - transformers tries to access source code which isn't available
@@ -99,7 +103,7 @@ from transformers import AutoProcessor, Kosmos2_5ForConditionalGeneration
 from .postprocessing import post_process_kosmos, apply_language_processing
 from .preprocessing import preprocess_single_image, preprocess_image_folder, preprocess_pdf_file, add_page_identifiers
 
-def _load_kosmos_model_and_processor():
+def _load_kosmos_model_and_processor(should_stop_check=None):
     """load kosmos model fresh for each job"""
     # reduce noisy progress bars during local shard loading
     environ.setdefault("HF_HUB_DISABLE_PROGRESS_BARS", "1")
@@ -110,19 +114,22 @@ def _load_kosmos_model_and_processor():
     logger.info(f"using device: {device} with dtype: {dtype}")
 
     repo = get_resource_path("resources/models/kosmos-2.5/")
-    
-    # use lock to prevent concurrent model loading (prevents meta tensor race condition)
-    with _model_load_lock:
-        logger.info("acquiring model load lock...")
+
+    logger.info("acquiring model load lock...")
+    acquired = acquire_model_lock_with_cancellation(_model_load_lock, should_stop_check)
+    if not acquired:
+        return None  # cancelled while waiting for lock
+
+    try:
         model = Kosmos2_5ForConditionalGeneration.from_pretrained(
             repo, device_map=device, dtype=dtype, local_files_only=True
         )
         model.eval()  # set to evaluation mode to prevent training-related memory accumulation
         processor = AutoProcessor.from_pretrained(repo, local_files_only=True, use_fast=False)
-        
         logger.info("kosmos model loaded successfully")
-    
-    return model, processor, device, dtype
+        return model, processor, device, dtype
+    finally:
+        _model_load_lock.release()
 
 
 def _run_ocr_on_image_path(image_path: str, model, processor, device: str, dtype, language: str = "Unset") -> Dict[str, Any]:
@@ -207,8 +214,11 @@ def _run_ocr_on_pil_image(image: PIL_Image.Image, model, processor, device: str,
             logger.debug("_run_ocr_on_pil_image: cleared cuda cache")
 
 
-def run_kosmos_single_image(image_path: str, output_dir: str, page_num: int = 1, language: str = "Unset", double_pages: bool = False, selected_rotation: int = 0) -> List[Dict[str, Any]]:
-    model, processor, device, dtype = _load_kosmos_model_and_processor()
+def run_kosmos_single_image(image_path: str, output_dir: str, page_num: int = 1, language: str = "Unset", double_pages: bool = False, selected_rotation: int = 0, should_stop_check=None) -> Optional[List[Dict[str, Any]]]:
+    load_result = _load_kosmos_model_and_processor(should_stop_check)
+    if load_result is None:
+        return None  # cancelled while waiting for lock
+    model, processor, device, dtype = load_result
     
     try:
         # preprocess the image (split if double pages)
@@ -220,10 +230,23 @@ def run_kosmos_single_image(image_path: str, output_dir: str, page_num: int = 1,
         # run ocr on all processed images (1-2 images if double_pages)
         results = []
         for info in page_info:
-            result = _run_ocr_on_image_path(info["image_path"], model, processor, device, dtype, language)
-            result["page_id"] = info["page_id"]
-            result["image_path"] = info["image_path"]
-            results.append(result)
+            if should_stop_check and should_stop_check():
+                logger.info("kosmos page processing cancelled")
+                break
+            try:
+                result = _run_ocr_on_image_path(info["image_path"], model, processor, device, dtype, language)
+                result["page_id"] = info["page_id"]
+                result["image_path"] = info["image_path"]
+                results.append(result)
+            except Exception as e:
+                logger.error(f"failed to process page {info['image_path']}: {e}")
+                results.append({
+                    "text": [f"processing error: {str(e)}"],
+                    "with_regions": [],
+                    "page_id": info["page_id"],
+                    "image_path": info["image_path"],
+                    "error": str(e)
+                })
         
         return results
     finally:
@@ -231,8 +254,11 @@ def run_kosmos_single_image(image_path: str, output_dir: str, page_num: int = 1,
         cleanup_kosmos_model(model, processor)
 
 
-def run_kosmos_image_folder(folder_path: str, output_dir: str, language: str = "Unset", double_pages: bool = False, selected_rotation: int = 0) -> List[Dict[str, Any]]:
-    model, processor, device, dtype = _load_kosmos_model_and_processor()
+def run_kosmos_image_folder(folder_path: str, output_dir: str, language: str = "Unset", double_pages: bool = False, selected_rotation: int = 0, should_stop_check=None) -> Optional[List[Dict[str, Any]]]:
+    load_result = _load_kosmos_model_and_processor(should_stop_check)
+    if load_result is None:
+        return None  # cancelled while waiting for lock
+    model, processor, device, dtype = load_result
     
     try:
         # preprocess all images (split if double pages)
@@ -252,13 +278,27 @@ def run_kosmos_image_folder(folder_path: str, output_dir: str, language: str = "
         logger.info(f"run_kosmos_image_folder: starting with {initial_obj_count} python objects")
         
         for i, info in enumerate(page_info, start=1):
+            if should_stop_check and should_stop_check():
+                logger.info("kosmos page processing cancelled")
+                break
+
             mem_before = process.memory_info().rss / 1024 / 1024  # MB
             logger.info(f"run_kosmos_image_folder: running ocr on image {i}/{len(page_info)}: {info['image_path']} (RAM: {mem_before:.1f}MB)")
             
-            result = _run_ocr_on_image_path(info["image_path"], model, processor, device, dtype, language)
-            result["page_id"] = info["page_id"]
-            result["image_path"] = info["image_path"]
-            results.append(result)
+            try:
+                result = _run_ocr_on_image_path(info["image_path"], model, processor, device, dtype, language)
+                result["page_id"] = info["page_id"]
+                result["image_path"] = info["image_path"]
+                results.append(result)
+            except Exception as e:
+                logger.error(f"failed to process page {info['image_path']}: {e}")
+                results.append({
+                    "text": [f"processing error: {str(e)}"],
+                    "with_regions": [],
+                    "page_id": info["page_id"],
+                    "image_path": info["image_path"],
+                    "error": str(e)
+                })
             
             mem_after = process.memory_info().rss / 1024 / 1024  # MB
             logger.info(f"run_kosmos_image_folder: completed image {i}, RAM: {mem_after:.1f}MB (delta: +{mem_after-mem_before:.1f}MB)")
@@ -300,8 +340,11 @@ def run_kosmos_image_folder(folder_path: str, output_dir: str, language: str = "
         cleanup_kosmos_model(model, processor)
 
 
-def run_kosmos_pdf(pdf_path: str, output_dir: str, language: str = "Unset", double_pages: bool = False, selected_rotation: int = 0) -> List[Dict[str, Any]]:
-    model, processor, device, dtype = _load_kosmos_model_and_processor()
+def run_kosmos_pdf(pdf_path: str, output_dir: str, language: str = "Unset", double_pages: bool = False, selected_rotation: int = 0, should_stop_check=None) -> Optional[List[Dict[str, Any]]]:
+    load_result = _load_kosmos_model_and_processor(should_stop_check)
+    if load_result is None:
+        return None  # cancelled while waiting for lock
+    model, processor, device, dtype = load_result
     
     try:
         # preprocess pdf file (extract and split if double pages)
@@ -327,12 +370,26 @@ def run_kosmos_pdf(pdf_path: str, output_dir: str, language: str = "Unset", doub
         logger.info(f"run_kosmos_pdf: starting with {initial_obj_count} python objects")
         
         for i, info in enumerate(page_info, start=1):
+            if should_stop_check and should_stop_check():
+                logger.info("kosmos page processing cancelled")
+                break
+
             mem_before = process.memory_info().rss / 1024 / 1024  # MB
             logger.info(f"run_kosmos_pdf: running ocr on image {i}/{len(page_info)}: {info['image_path']} (RAM: {mem_before:.1f}MB)")
-            result = _run_ocr_on_image_path(info["image_path"], model, processor, device, dtype, language)
-            result["page_id"] = info["page_id"]
-            result["image_path"] = info["image_path"]
-            results.append(result)
+            try:
+                result = _run_ocr_on_image_path(info["image_path"], model, processor, device, dtype, language)
+                result["page_id"] = info["page_id"]
+                result["image_path"] = info["image_path"]
+                results.append(result)
+            except Exception as e:
+                logger.error(f"failed to process page {info['image_path']}: {e}")
+                results.append({
+                    "text": [f"processing error: {str(e)}"],
+                    "with_regions": [],
+                    "page_id": info["page_id"],
+                    "image_path": info["image_path"],
+                    "error": str(e)
+                })
         
             mem_after = process.memory_info().rss / 1024 / 1024  # MB
             logger.info(f"run_kosmos_pdf: completed image {i}, RAM: {mem_after:.1f}MB (delta: +{mem_after-mem_before:.1f}MB)")
