@@ -1,35 +1,39 @@
-from PySide6.QtWidgets import QWidget, QVBoxLayout, QHBoxLayout, QFileDialog, QDialog, QSizePolicy
-from PySide6.QtCore import Qt, QTimer
-from PySide6.QtGui import QIcon
-from qfluentwidgets import (
-    FluentIcon,
-    PushButton,
-    InfoBar,
-    InfoBarPosition,
-    CardWidget,
-    ScrollArea,
-    IndeterminateProgressBar,
-    PrimaryPushButton,
-    MessageBox,
-    LineEdit,
-    StrongBodyLabel,
-    BodyLabel,
-)
-from app.models.job_db import Job, JobDB
-from app.models.settings import Settings
-import uuid
 from datetime import datetime
+import importlib
 import logging
-import time
-from app.views.review import JobReviewWindow
-from app.utils.resource_path import get_resource_path
 import os
 from pathlib import Path
-from app.views.export_dialog import show_format_dialog
-from app.controller.export import load_and_parse_json_export_data, export_pages_data
 import shutil
 import subprocess
-import importlib
+import time
+from types import SimpleNamespace
+import uuid
+
+from PySide6.QtCore import Qt, QThread, QTimer, Signal
+from PySide6.QtGui import QFontMetrics, QIcon
+from PySide6.QtWidgets import QAbstractItemView, QDialog, QFileDialog, QHBoxLayout, QListView, QVBoxLayout, QWidget
+from qfluentwidgets import (
+    BodyLabel,
+    CardWidget,
+    FluentIcon,
+    InfoBar,
+    InfoBarPosition,
+    LineEdit,
+    MessageBox,
+    PrimaryPushButton,
+    PushButton,
+)
+
+from app.controller.export import export_pages_data, load_and_parse_json_export_data
+from app.models.job_db import Job, JobDB, JobSummary
+from app.models.settings import Settings
+from app.utils.resource_path import get_resource_path
+from app.views.export_dialog import show_format_dialog
+from app.views.job_card_delegate import JobCardDelegate
+from app.views.job_list_model import JobListModel
+from app.views.job_list_view import JobListView
+from app.views.review import JobReviewWindow
+
 
 # prefer system trash via send2trash; fallback to gio trash; finally hard delete as last resort
 def move_to_trash(path: str) -> None:
@@ -54,446 +58,460 @@ def move_to_trash(path: str) -> None:
     except Exception:
         pass
 
-class JobCardWidget(CardWidget):
-    def __init__(self, job, parent=None) -> None:
+
+class JobRefreshWorker(QThread):
+    loaded = Signal(int, object, int, int)
+    failed = Signal(int, str)
+
+    def __init__(self, working_directory: str, limit: int, request_id: int, parent=None) -> None:
         super().__init__(parent)
-        self.job = job
-        self.setStyleSheet("background-color: transparent;")
-        
-        # allow card to expand based on content instead of fixed height
-        self.setMinimumHeight(180)
-        self.setMinimumWidth(400)
-        # Main layout for card content
-        layout = QHBoxLayout(self)
-        layout.setContentsMargins(16, 10, 16, 10)
-        layout.setSpacing(0)  # No extra space between columns
+        self.working_directory = working_directory
+        self.limit = limit
+        self.request_id = request_id
 
-        # Info section
-        info_layout = QVBoxLayout()
-        info_layout.setSpacing(2)
-        # name first if available
-        job_name = getattr(job, 'name', "Could not load job name")
-        name_label = StrongBodyLabel(f"Name: {job_name}", self)
-        name_label.setToolTip(f"internal job id: {job.id}")
-        name_label.setStyleSheet("QToolTip { background-color: #fffde7; color: black; border: 1px solid #ccc; }")
-        info_layout.addWidget(name_label)
-        info_layout.addWidget(BodyLabel(f"Job Type: {getattr(job, 'job_type', 'N/A') or 'N/A'}"))
-        info_layout.addWidget(BodyLabel(f"Input type: {getattr(job, 'input_type', 'N/A') or 'N/A'}"))
-        input_path = getattr(job, 'input_path', 'N/A') or 'N/A'
-        input_path_label = BodyLabel(f"Input path: {input_path}")
-        input_path_label.setWordWrap(True)
-        # Make the path label take full available width and allow wrapping
-        size_policy = QSizePolicy(QSizePolicy.Expanding, QSizePolicy.Preferred)
-        input_path_label.setSizePolicy(size_policy)
-        # Add tooltip to show full path on hover
-        if len(input_path) > 50:  # Only add tooltip for long paths
-            input_path_label.setToolTip(input_path)
-        info_layout.addWidget(input_path_label)
-        info_layout.addWidget(BodyLabel(f"Status: {getattr(job, 'status', 'N/A') or 'N/A'}"))
-        info_layout.addWidget(BodyLabel(f"Selected main language: {getattr(job, 'main_language', 'N/A') or 'N/A'}"))
-        info_layout.addWidget(BodyLabel(f"Added: {self._format_time(getattr(job, 'added_time', None))}"))
-        info_layout.addWidget(BodyLabel(f"Started: {self._format_time(getattr(job, 'start_time', None))}"))
-        info_layout.addWidget(BodyLabel(f"Ended: {self._format_time(getattr(job, 'end_time', None))}"))
-        error_msg = getattr(job, 'error_message', None)
-        if error_msg:
-            error_label = BodyLabel(f"Error: {error_msg.strip()}")
-            error_label.setWordWrap(True)
-            # Make the error label take full available width and allow wrapping
-            size_policy = QSizePolicy(QSizePolicy.Expanding, QSizePolicy.Preferred)
-            error_label.setSizePolicy(size_policy)
-            # Add tooltip to show full error on hover
-            if len(error_msg) > 50:
-                error_label.setToolTip(error_msg.strip())
-            info_layout.addWidget(error_label)
-        info_layout.addStretch()
-        # add progress bar if running
-        if job.status == "running":
-            progress = IndeterminateProgressBar(self)
-            progress.setFixedHeight(8)
-            info_layout.addWidget(progress)
-        layout.addLayout(info_layout, stretch=6)
-
-        # Button section
-        self.button_layout = QVBoxLayout()
-        self.button_layout.setSpacing(5)
-        self.button_layout.setContentsMargins(0, 0, 0, 0)
-
-        if job.status == "pending":
-            self.start_btn = PushButton("Start", self)
-            self.start_btn.setIcon(FluentIcon.PLAY)
-            self.start_btn.setCursor(Qt.CursorShape.PointingHandCursor)
-            self.button_layout.addWidget(self.start_btn)
-        elif job.status == "running":
-            self.stop_btn = PushButton("Stop", self)
-            self.stop_btn.setIcon(FluentIcon.CLOSE)
-            self.stop_btn.setCursor(Qt.CursorShape.PointingHandCursor)
-            self.button_layout.addWidget(self.stop_btn)
-        elif job.status in {"cancelled", "error"}:
-            self.restart_btn = PushButton("Restart", self)
-            self.restart_btn.setIcon(FluentIcon.SYNC)
-            self.restart_btn.setCursor(Qt.CursorShape.PointingHandCursor)
-            self.button_layout.addWidget(self.restart_btn)
-        
-        if job.status == "complete":
-            self.review_btn = PushButton("Review", self)
-            self.review_btn.setIcon(FluentIcon.VIEW)
-            self.review_btn.setCursor(Qt.CursorShape.PointingHandCursor)
-            self.button_layout.addWidget(self.review_btn)
-            self.review_btn.clicked.connect(self.open_review_window)
-
-            self.rename_btn = PushButton("Rename", self)
-            self.rename_btn.setIcon(FluentIcon.EDIT)
-            self.rename_btn.setCursor(Qt.CursorShape.PointingHandCursor)
-            self.button_layout.addWidget(self.rename_btn)
-
-            self.export_btn = PushButton("Export", self)
-            self.export_btn.setIcon(FluentIcon.DOWNLOAD)
-            self.export_btn.setCursor(Qt.CursorShape.PointingHandCursor)
-            self.button_layout.addWidget(self.export_btn)
-
-        self.delete_btn = PushButton("Delete", self)
-        self.delete_btn.setIcon(FluentIcon.DELETE)
-        self.delete_btn.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.button_layout.addWidget(self.delete_btn)
-
-        self.button_layout.addStretch()
-        layout.addLayout(self.button_layout, stretch=1)
-
-    def _format_time(self, timestamp: str | None) -> str:
-        # convert iso string to human readable time, fallback to original if parsing fails
-        if not timestamp:
-            return 'N/A'
+    def run(self) -> None:
         try:
-            return datetime.fromisoformat(timestamp).strftime('%Y-%m-%d %H:%M:%S')
-        except Exception:
-            return timestamp
+            settings = SimpleNamespace(working_directory=self.working_directory)
+            job_db = JobDB(settings)
+            jobs = job_db.list_job_summaries(limit=self.limit)
+            total_jobs = job_db.count_jobs()
+            running_jobs = job_db.count_running_jobs()
+            self.loaded.emit(self.request_id, jobs, total_jobs, running_jobs)
+        except Exception as exc:
+            self.failed.emit(self.request_id, str(exc))
 
-    def open_review_window(self) -> None:
-        # find the JobControlView parent and delegate to it
-        parent_view = self.parent()
-        while parent_view and not hasattr(parent_view, 'open_review_for_job'):
-            parent_view = parent_view.parent()
-        parent_view.open_review_for_job(self.job)
 
 class JobControlView(QWidget):
     def __init__(self, job_controller=None) -> None:
         super().__init__()
         self.setObjectName("jobControl")
         self.setStyleSheet("#jobControl { background-color: transparent; }")
+
         self.settings = Settings()
         self.job_db = JobDB(self.settings)
         self.job_controller = job_controller
-        self.workers = {}  # job_id: JobWorker
         self.logger = logging.getLogger("JobControlView")
         self._review_windows = []
         self._review_windows_by_job_id = {}
-        self._job_widgets = {}  # job_id: widget
-        self._last_refresh_time = 0
-        # pagination state
-        self._current_offset = 0
-        self._jobs_per_page = 10
-        self._has_more_jobs = True
+        self._last_refresh_time = 0.0
+        self._jobs_per_page = 100
+        self._displayed_job_count = self._jobs_per_page
+        self._has_more_jobs = False
         self._is_loading_more = False
-        self._displayed_job_count = 10  # Track how many jobs are currently displayed
-        # Layout
+        self._needs_active_refresh = False
+        self._has_loaded_once = False
+        self._cached_total_jobs = 0
+        self._cached_visible_job_count = 0
+        self._cached_running_job_count = 0
+        self._refresh_request_id = 0
+        self._queued_refresh = False
+        self._queued_reset_pagination = False
+        self._active_refresh_worker: JobRefreshWorker | None = None
+        self._is_closing = False
+
+        self.refresh_interval = 15
+        self.refresh_seconds_left = self.refresh_interval
+        self._pending_scroll_restore_value: int | None = None
+
+        self._build_ui()
+        self._configure_timers()
+
+    def _build_ui(self) -> None:
         layout = QVBoxLayout(self)
-        # Job list area
-        self.scroll_area = ScrollArea(self)
-        self.scroll_area.setWidgetResizable(True)
-        self.job_list_widget = QWidget()
-        self.job_list_widget.setStyleSheet("background-color: transparent;")
-        self.job_list_layout = QVBoxLayout(self.job_list_widget)
-        self.job_list_layout.setAlignment(Qt.AlignTop)
-        
-        self.scroll_area.setWidget(self.job_list_widget)
-        self.scroll_area.setStyleSheet("""
-            QScrollArea {
-                background-color: transparent;
-                border: none;
-            }
-            QScrollArea > QWidget > QWidget {
-                background-color: transparent;
-            }
-            QScrollArea QScrollBar:vertical {
-                background-color: transparent;
-            }
-            QScrollArea QScrollBar:horizontal {
-                background-color: transparent;
-            }
-        """)
-        layout.addWidget(self.scroll_area)
-        layout.setStretchFactor(self.scroll_area, 1)
-        
-        # Load more button (initially hidden) - add to the job list layout, not the main layout
-        self.load_more_btn = PrimaryPushButton(FluentIcon.ADD, "Load More Jobs", self)
+        layout.setContentsMargins(0, 0, 0, 0)
+
+        self.jobs_panel = CardWidget(self)
+        panel_layout = QVBoxLayout(self.jobs_panel)
+        panel_layout.setSpacing(12)
+
+        header_layout = QHBoxLayout()
+        header_layout.setSpacing(12)
+        self.jobs_count_label = BodyLabel("Job cards will load when this view is shown.", self.jobs_panel)
+        header_layout.addWidget(self.jobs_count_label, 1)
+
+        self.load_more_btn = PushButton(FluentIcon.ADD, "Load More Jobs", self.jobs_panel)
         self.load_more_btn.setCursor(Qt.CursorShape.PointingHandCursor)
         self.load_more_btn.clicked.connect(self.load_more_jobs)
-        self.load_more_btn.setFixedHeight(32)
-        self.load_more_btn.hide()  # Initially hidden until we have more jobs
-        
-        # Manual refresh button
-        self.refresh_interval = 10
-        self.refresh_seconds_left = self.refresh_interval
-        self.refresh_btn = PushButton(f"Refresh ({self.refresh_seconds_left}s)", self)
+        self.load_more_btn.hide()
+        header_layout.addWidget(self.load_more_btn)
+
+        self.refresh_btn = PushButton("Refresh", self.jobs_panel)
         self.refresh_btn.setCursor(Qt.CursorShape.PointingHandCursor)
         self.refresh_btn.clicked.connect(self.refresh_jobs_and_reset_timer)
-        layout.addWidget(self.refresh_btn)
-        # Refresh timer - only start when needed
+        self.refresh_btn.setMinimumWidth(self._refresh_button_width())
+        header_layout.addWidget(self.refresh_btn)
+        panel_layout.addLayout(header_layout)
+
+        self.jobs_list = JobListView(self.jobs_panel)
+        self.jobs_list.setViewMode(QListView.ViewMode.ListMode)
+        self.jobs_list.setSelectionMode(QAbstractItemView.SelectionMode.NoSelection)
+        self.jobs_list.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
+        self.jobs_list.setVerticalScrollMode(QAbstractItemView.ScrollMode.ScrollPerPixel)
+        self.jobs_list.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        self.jobs_list.setMouseTracking(True)
+        self.jobs_list.viewport().setMouseTracking(True)
+        self.jobs_list.setSpacing(2)
+        self.jobs_list.setMinimumHeight(420)
+        self.jobs_list.setUniformItemSizes(False)
+
+        self.job_model = JobListModel(self.jobs_list)
+        self.jobs_list.setModel(self.job_model)
+
+        self.job_delegate = JobCardDelegate(self.jobs_list)
+        self.job_delegate.actionTriggered.connect(self._handle_card_action)
+        self.jobs_list.setItemDelegate(self.job_delegate)
+
+        panel_layout.addWidget(self.jobs_list, 1)
+
+        self.empty_state_label = BodyLabel(
+            "No jobs have been created yet. To create a new job, go to the Home tab.",
+            self.jobs_panel,
+        )
+        self.empty_state_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.empty_state_label.setWordWrap(True)
+        self.empty_state_label.hide()
+        panel_layout.addWidget(self.empty_state_label, 1)
+
+        layout.addWidget(self.jobs_panel)
+
+    def _configure_timers(self) -> None:
         self.refresh_timer = QTimer(self)
         self.refresh_timer.timeout.connect(self._on_refresh_timer)
-        # Countdown timer for button text
+
         self.refresh_countdown_timer = QTimer(self)
-        self.refresh_countdown_timer.timeout.connect(self.update_refresh_button_text)
-        self.refresh_countdown_timer.start(1000)
-        # track if we need active refreshing
-        self._needs_active_refresh = False
-        # Initial load
-        self.refresh_jobs()
-        # start refresh timer if needed
-        self._update_refresh_timer()
+        self.refresh_countdown_timer.timeout.connect(self._on_refresh_countdown_timer)
+
+        self.running_animation_timer = QTimer(self)
+        self.running_animation_timer.timeout.connect(self._animate_running_cards)
+        self.running_animation_timer.setInterval(90)
 
     def showEvent(self, event) -> None:
         super().showEvent(event)
-        # Reset view state when re-entering to ensure we start with first 10 jobs
-        self.reset_view_state()
-        # only refresh if we haven't refreshed recently or if jobs are running
-        if self._should_refresh_on_show():
-            self.refresh_jobs()
+        if not self._has_loaded_once:
+            self._has_loaded_once = True
+            self._set_loading_state("Loading job cards...")
+            QTimer.singleShot(0, lambda: self.refresh_jobs(reset_pagination=True))
+        elif self._should_refresh_on_show():
+            QTimer.singleShot(0, self.refresh_jobs)
         self._update_refresh_timer()
 
     def refresh_jobs_and_reset_timer(self) -> None:
-        self.reset_view_state()
         self.refresh_jobs()
         self.refresh_seconds_left = self.refresh_interval
         self.update_refresh_button_text()
         self._update_refresh_timer()
 
     def update_refresh_button_text(self) -> None:
+        self.refresh_btn.setText("Refresh")
+        self._update_jobs_status_text(self._cached_visible_job_count, self._cached_total_jobs)
+
+    def _on_refresh_countdown_timer(self) -> None:
         if not self._needs_active_refresh:
-            # no countdown when no jobs are running
-            self.refresh_btn.setText("Refresh")
             return
-            
+
         if self.refresh_seconds_left > 0:
             self.refresh_seconds_left -= 1
-        else:
-            self.refresh_seconds_left = self.refresh_interval
-        self.refresh_btn.setText(f"Refresh ({self.refresh_seconds_left}s)")
-    
+        self._update_jobs_status_text(self._cached_visible_job_count, self._cached_total_jobs)
+
     def _on_refresh_timer(self) -> None:
-        """called by refresh timer"""
         self.refresh_jobs()
         self.refresh_seconds_left = self.refresh_interval
+        self.update_refresh_button_text()
         self._update_refresh_timer()
-    
+
     def _should_refresh_on_show(self) -> bool:
-        """determine if we should refresh when tab is shown"""
-        # refresh if cache was explicitly invalidated (last_refresh_time reset to 0)
         if self._last_refresh_time == 0:
             return True
-        # refresh if we haven't refreshed in the last 2 seconds (catches recent job starts)
+
         time_since_refresh = time.time() - self._last_refresh_time
         if time_since_refresh > 2:
             return True
-        # check if any jobs are running - if so, data might be stale
-        return any(getattr(job, 'status', '') == 'running' for job in self.job_db.list_jobs())
-    
+
+        return self._cached_running_job_count > 0
+
     def _update_refresh_timer(self) -> None:
-        """start/stop refresh timer based on whether we have running jobs"""
-        has_running_jobs = any(getattr(job, 'status', '') == 'running' for job in self.job_db.list_jobs())
-        
-        if has_running_jobs and not self.refresh_timer.isActive():
-            # start timer when jobs are running
-            self.refresh_timer.start(self.refresh_interval * 1000)
+        has_running_jobs = self._cached_running_job_count > 0
+
+        if has_running_jobs:
             self._needs_active_refresh = True
+            if not self.refresh_timer.isActive():
+                self.refresh_timer.start(self.refresh_interval * 1000)
+            if not self.refresh_countdown_timer.isActive():
+                self.refresh_countdown_timer.start(1000)
+            if not self.running_animation_timer.isActive():
+                self.running_animation_timer.start()
             self.refresh_seconds_left = self.refresh_interval
             self.update_refresh_button_text()
-        elif not has_running_jobs and self.refresh_timer.isActive():
-            # stop timer when no jobs are running
-            self.refresh_timer.stop()
-            self._needs_active_refresh = False
-            self.update_refresh_button_text()
-
-    def force_immediate_refresh(self) -> None:
-        """force an immediate refresh - used when job states change"""
-        self.refresh_jobs(reset_pagination=True)
-        self._update_refresh_timer()
-        
-    def reset_view_state(self) -> None:
-        """reset view state to force fresh database query on next refresh"""
-        self._last_refresh_time = 0
-        self._current_offset = 0
-        self._displayed_job_count = 10
-        self._has_more_jobs = True
-
-    def refresh_jobs(self, reset_pagination: bool = False) -> None:
-        # On refresh, load the same number of jobs that are currently displayed
-        # but from the beginning to show the latest jobs
-        self._current_offset = 0
-        self._clear_job_widgets()
-
-        jobs = self.job_db.list_jobs(limit=self._displayed_job_count, offset=self._current_offset)
-        self._last_refresh_time = time.time()
-
-        # check if there are more jobs available
-        total_jobs = self.job_db.count_jobs()
-        self._has_more_jobs = len(jobs) == self._displayed_job_count and total_jobs > self._displayed_job_count
-
-        # always rebuild the UI - no complex cache comparison needed
-        self._clear_job_widgets()
-
-        if not jobs:
-            self._show_no_jobs_message()
             return
 
-        # create widgets for all jobs
-        for job in jobs:
-            card = self._create_job_widget(job)
-            self._job_widgets[job.id] = card
-            self.job_list_layout.addWidget(card)
+        self._needs_active_refresh = False
+        if self.refresh_timer.isActive():
+            self.refresh_timer.stop()
+        if self.refresh_countdown_timer.isActive():
+            self.refresh_countdown_timer.stop()
+        if self.running_animation_timer.isActive():
+            self.running_animation_timer.stop()
+        self.update_refresh_button_text()
 
-        # add load more button at the end of the list
-        self.job_list_layout.addWidget(self.load_more_btn, alignment=Qt.AlignCenter)
+    def _animate_running_cards(self) -> None:
+        if self._cached_running_job_count <= 0:
+            return
 
-        # show/hide load more button
-        if self._has_more_jobs:
-            self.load_more_btn.show()
-        else:
+        self.job_delegate.advance_running_animation()
+        self.jobs_list.viewport().update()
+
+    def force_immediate_refresh(self, reset_pagination: bool = False) -> None:
+        self.refresh_jobs(reset_pagination=reset_pagination)
+
+    def refresh_jobs(self, reset_pagination: bool = False) -> None:
+        if reset_pagination:
+            self._displayed_job_count = self._jobs_per_page
+        self._queue_refresh(reset_pagination=reset_pagination)
+
+    def _queue_refresh(self, reset_pagination: bool) -> None:
+        if self._is_closing:
+            return
+
+        self._refresh_request_id += 1
+        request_id = self._refresh_request_id
+
+        if self._active_refresh_worker is not None and self._active_refresh_worker.isRunning():
+            self._queued_refresh = True
+            self._queued_reset_pagination = self._queued_reset_pagination or reset_pagination
+            return
+
+        if self.job_model.rowCount() == 0:
+            self._set_loading_state("Loading job cards...")
+        self._active_refresh_worker = JobRefreshWorker(
+            self.settings.working_directory,
+            self._displayed_job_count,
+            request_id,
+            self,
+        )
+        self._active_refresh_worker.loaded.connect(self._on_jobs_loaded)
+        self._active_refresh_worker.failed.connect(self._on_jobs_load_failed)
+        self._active_refresh_worker.finished.connect(self._on_refresh_worker_finished)
+        self._active_refresh_worker.start()
+
+    def _on_jobs_loaded(self, request_id: int, jobs, total_jobs: int, running_jobs: int) -> None:
+        if self._is_closing:
+            return
+
+        if request_id != self._refresh_request_id:
+            return
+
+        self._cached_total_jobs = total_jobs
+        self._cached_running_job_count = running_jobs
+        self._last_refresh_time = time.time()
+        self._apply_jobs_snapshot(jobs, total_jobs)
+        self._update_refresh_timer()
+
+    def _on_jobs_load_failed(self, request_id: int, error: str) -> None:
+        if self._is_closing:
+            return
+
+        if request_id != self._refresh_request_id:
+            return
+
+        self._is_loading_more = False
+        self.jobs_count_label.setText("Failed to load job cards")
+        self.load_more_btn.setVisible(self._has_more_jobs)
+        self.load_more_btn.setEnabled(self._has_more_jobs)
+        self.load_more_btn.setText("Load More Jobs")
+        InfoBar.error(
+            title="Jobs Refresh Failed",
+            content=error,
+            position=InfoBarPosition.TOP,
+            parent=self,
+            duration=5000,
+        )
+
+    def _on_refresh_worker_finished(self) -> None:
+        self._active_refresh_worker = None
+        if self._is_closing:
+            return
+
+        if self._queued_refresh:
+            queued_reset = self._queued_reset_pagination
+            self._queued_refresh = False
+            self._queued_reset_pagination = False
+            if queued_reset:
+                self._displayed_job_count = self._jobs_per_page
+            self._queue_refresh(reset_pagination=False)
+
+    def _apply_jobs_snapshot(self, jobs: list[JobSummary], total_jobs: int) -> None:
+        self._pending_scroll_restore_value = self._current_scroll_value()
+        self._is_loading_more = False
+        self._has_more_jobs = total_jobs > len(jobs)
+        self._cached_visible_job_count = len(jobs)
+
+        self.job_model.set_jobs(jobs)
+        self._update_jobs_status_text(len(jobs), total_jobs)
+
+        if total_jobs == 0:
+            self.jobs_count_label.clear()
+            self.jobs_list.hide()
+            self.empty_state_label.show()
+            self.load_more_btn.hide()
+            self.refresh_btn.hide()
+            return
+
+        self.jobs_list.show()
+        self.empty_state_label.hide()
+        self.refresh_btn.show()
+        self.load_more_btn.setVisible(self._has_more_jobs)
+        self.load_more_btn.setEnabled(self._has_more_jobs)
+        self.load_more_btn.setText("Load More Jobs")
+
+        self._restore_scroll_value_later()
+
+    def _set_loading_state(self, message: str) -> None:
+        self.jobs_count_label.setText(message)
+        self.jobs_list.show()
+        self.empty_state_label.hide()
+        self.refresh_btn.show()
+        if self.job_model.rowCount() == 0:
             self.load_more_btn.hide()
 
-        self.job_list_layout.addStretch()
-        
-    
-    def _clear_job_widgets(self) -> None:
-        """efficiently clear all job widgets"""
-        while self.job_list_layout.count():
-            item = self.job_list_layout.takeAt(0)
-            widget = item.widget()
-            if widget and widget != self.load_more_btn:
-                widget.deleteLater()
-        self._job_widgets.clear()
-    
-    def _show_no_jobs_message(self) -> None:
-        """show the no jobs message"""
-        info_label = BodyLabel("No jobs have been created yet. To create a new job, go to the Home tab.", self)
-        info_label.setAlignment(Qt.AlignCenter)
-        container = QWidget()
-        container_layout = QVBoxLayout(container)
-        container_layout.addStretch()
-        container_layout.addWidget(info_label)
-        container_layout.addStretch()
-        self.job_list_layout.addWidget(container)
-    
-    def _create_job_widget(self, job):
-        """create a job widget with all connections"""
-        card = JobCardWidget(job)
-        # connect buttons
-        if hasattr(card, 'start_btn'):
-            card.start_btn.clicked.connect(lambda _, jid=job.id: self.start_job(jid))
-        if hasattr(card, 'stop_btn'):
-            card.stop_btn.clicked.connect(lambda _, jid=job.id: self.stop_job(jid))
-        if hasattr(card, 'restart_btn'):
-            card.restart_btn.clicked.connect(lambda _, jid=job.id: self.restart_job(jid))
-        if hasattr(card, 'delete_btn'):
-            card.delete_btn.clicked.connect(lambda _, jid=job.id: self.delete_job(jid))
-        if hasattr(card, 'export_btn'):
-            card.export_btn.clicked.connect(lambda _, jid=job.id: self.export_job(jid))
-        if hasattr(card, 'rename_btn'):
-            card.rename_btn.clicked.connect(lambda _, jid=job.id: self.rename_job(jid))
-        return card
+    def _update_jobs_status_text(self, visible_jobs: int, total_jobs: int) -> None:
+        if total_jobs <= 0:
+            return
+
+        running_jobs = self._cached_running_job_count
+        status = f" Showing {visible_jobs} of {total_jobs} jobs"
+        if running_jobs > 0:
+            status += f" • {running_jobs} running • auto-refreshing in {self.refresh_seconds_left}s"
+        self.jobs_count_label.setText(status)
+
+    def _refresh_button_width(self) -> int:
+        metrics = QFontMetrics(self.refresh_btn.font())
+        return metrics.horizontalAdvance("Refresh") + 28
+
+    def _current_scroll_value(self) -> int:
+        scroll_bar = self.jobs_list.verticalScrollBar()
+        if scroll_bar is None:
+            return 0
+        return scroll_bar.value()
+
+    def _restore_scroll_value_later(self) -> None:
+        value = self._pending_scroll_restore_value
+        if value is None:
+            return
+        self._pending_scroll_restore_value = None
+        QTimer.singleShot(0, lambda: self._restore_scroll_value(value))
+
+    def _restore_scroll_value(self, value: int) -> None:
+        scroll_bar = self.jobs_list.verticalScrollBar()
+        if scroll_bar is not None:
+            scroll_bar.setValue(min(value, scroll_bar.maximum()))
+
+    def _handle_card_action(self, action_name: str, job_id: str) -> None:
+        if action_name == "start":
+            self.start_job(job_id)
+            return
+        if action_name == "stop":
+            self.stop_job(job_id)
+            return
+        if action_name == "restart":
+            self.restart_job(job_id)
+            return
+        if action_name == "review":
+            job = self.job_db.get_job(job_id)
+            if job is not None:
+                self.open_review_for_job(job)
+            return
+        if action_name == "rename":
+            self.rename_job(job_id)
+            return
+        if action_name == "export":
+            self.export_job(job_id)
+            return
+        if action_name == "delete":
+            self.delete_job(job_id)
 
     def closeEvent(self, event) -> None:
-        """cleanup timers and widgets when view is closed"""
+        self._is_closing = True
+        self._queued_refresh = False
+        self._queued_reset_pagination = False
+        self._shutdown_refresh_worker()
         self.refresh_timer.stop()
         self.refresh_countdown_timer.stop()
-        self._clear_job_widgets()
+        self.running_animation_timer.stop()
         super().closeEvent(event)
 
+    def _shutdown_refresh_worker(self) -> None:
+        worker = self._active_refresh_worker
+        if worker is None:
+            return
+
+        if worker.isRunning():
+            worker.quit()
+            worker.wait(5000)
+
+        self._active_refresh_worker = None
+
     def open_review_for_job(self, job) -> None:
-        """open or focus a review window for the given job, preventing duplicates"""
-        json_path = getattr(job, 'json_path', None)
+        json_path = getattr(job, "json_path", None)
         if not json_path or not os.path.exists(json_path):
             InfoBar.error(title="Open Review Failed", content="JSON file not found for this job.", position=InfoBarPosition.TOP, parent=self.parent(), duration=5000)
             return
-        job_id = getattr(job, 'id', None)
+        job_id = getattr(job, "id", None)
         if job_id is None:
             InfoBar.error(title="Open Review Failed", content="Invalid job: missing job id.", position=InfoBarPosition.TOP, parent=self, duration=5000)
             return
-        
-        # Clean up any invalid windows before checking
+
         self._cleanup_invalid_review_windows()
-        
+
         existing = self._review_windows_by_job_id.get(job_id)
         if existing is not None:
-            # Check if window is still valid before trying to use it
             try:
                 if not existing.isVisible():
-                    # Window exists but is not visible, probably was closed improperly
                     self._remove_review_window(job_id)
                 else:
-                    if hasattr(existing, 'isMinimized') and existing.isMinimized():
+                    if hasattr(existing, "isMinimized") and existing.isMinimized():
                         existing.showNormal()
                     existing.raise_()
                     existing.activateWindow()
                     InfoBar.info(title="Already Open", content="A review window for this job is already open.", position=InfoBarPosition.TOP, parent=self, duration=5000)
                     return
             except (RuntimeError, AttributeError):
-                # Window object is invalid (deleted), remove it from tracking
                 self._remove_review_window(job_id)
             except Exception:
-                # Other exception, try to bring window to front
                 try:
                     existing.raise_()
                     existing.activateWindow()
                     InfoBar.info(title="Already Open", content="A review window for this job is already open.", position=InfoBarPosition.TOP, parent=self, duration=5000)
                     return
-                except:
-                    # Window is definitely invalid, remove it
+                except Exception:
                     self._remove_review_window(job_id)
-        
-        # Create new review window
-        review_window = JobReviewWindow(json_path, image_path=getattr(job, 'input_path', None), job_name=getattr(job, 'name', None))
+
+        review_window = JobReviewWindow(json_path, image_path=getattr(job, "input_path", None), job_name=getattr(job, "name", None))
         self._review_windows_by_job_id[job_id] = review_window
         self._review_windows.append(review_window)
-        
-        # Set up cleanup when window is destroyed
         review_window.destroyed.connect(lambda: self._remove_review_window(job_id))
-        
         review_window.show()
 
     def _remove_review_window(self, job_id: str) -> None:
-        """Remove a review window from tracking structures"""
-        # Remove from dictionary
         window = self._review_windows_by_job_id.pop(job_id, None)
-        
-        # Remove from list
         if window is not None and window in self._review_windows:
             self._review_windows.remove(window)
 
     def _cleanup_invalid_review_windows(self) -> None:
-        """Clean up any invalid/deleted review windows from tracking structures"""
-        # Check all tracked windows and remove invalid ones
         invalid_job_ids = []
-        
+
         for job_id, window in self._review_windows_by_job_id.items():
             try:
-                # Try to access a property to check if window is still valid
                 _ = window.isVisible()
             except (RuntimeError, AttributeError):
-                # Window object is invalid (deleted)
                 invalid_job_ids.append(job_id)
-        
-        # Remove invalid windows
+
         for job_id in invalid_job_ids:
             self._remove_review_window(job_id)
-        
-        # Also clean up the list to remove any None or invalid entries
+
         self._review_windows = [w for w in self._review_windows if w is not None]
         try:
-            # Additional check for windows that might be deleted but still in list
             self._review_windows = [w for w in self._review_windows if w.isVisible()]
         except (RuntimeError, AttributeError):
-            # If any window in the list is invalid, rebuild the list from dictionary
             self._review_windows = list(self._review_windows_by_job_id.values())
 
     def _prompt_job_name(self, initial_name: str | None = None) -> str | None:
@@ -530,10 +548,10 @@ class JobControlView(QWidget):
         if not job:
             InfoBar.error(title="Job Not Found", content=f"Job id={job_id} not found.", position=InfoBarPosition.TOP, parent=self, duration=5000)
             return
-        if getattr(job, 'status', None) != 'complete':
+        if getattr(job, "status", None) != "complete":
             InfoBar.info(title="Unavailable", content="You can only rename completed jobs.", position=InfoBarPosition.TOP, parent=self, duration=5000)
             return
-        new_name = self._prompt_job_name(getattr(job, 'name', None))
+        new_name = self._prompt_job_name(getattr(job, "name", None))
         if new_name is None:
             return
         new_name = new_name.strip()
@@ -572,7 +590,7 @@ class JobControlView(QWidget):
             selected_rotation=int(selected_rotation),
         )
         self.job_db.add_job(job)
-        self.force_immediate_refresh()  # This will reset pagination and show the new job
+        self.force_immediate_refresh(reset_pagination=True)
         return job_id
 
     def start_job(self, job_id: str) -> None:
@@ -580,8 +598,6 @@ class JobControlView(QWidget):
         if not job:
             InfoBar.error(title="Job Not Found", content=f"Job id={job_id} not found.", position=InfoBarPosition.TOP, parent=self, duration=5000)
             return
-        # enforce limit via controller and inform user
-        # ensure we read latest saved settings before messaging
         try:
             self.settings.reload()
         except Exception:
@@ -592,7 +608,6 @@ class JobControlView(QWidget):
             InfoBar.success(title="Job Started", content=f"Job '{job.name}' started.", position=InfoBarPosition.TOP, parent=self, duration=5000)
         else:
             try:
-                # reload again to reflect any concurrent changes
                 self.settings.reload()
             except Exception:
                 pass
@@ -603,7 +618,6 @@ class JobControlView(QWidget):
         if not job:
             InfoBar.error(title="Job Not Found", content=f"Job id={job_id} not found.", position=InfoBarPosition.TOP, parent=self, duration=5000)
             return
-        # actually stop the worker via job_controller
         self.job_controller.stop_job(job_id)
         self.force_immediate_refresh()
         InfoBar.info(title="Requested Job Cancellation", content=f"Job '{job.name}' will be cancelled soon.", position=InfoBarPosition.TOP, parent=self, duration=5000)
@@ -613,12 +627,12 @@ class JobControlView(QWidget):
         if not job:
             InfoBar.error(title="Job Not Found", content=f"Job id={job_id} not found.", position=InfoBarPosition.TOP, parent=self, duration=5000)
             return
-        if getattr(job, 'status', None) not in {"cancelled", "error"}:
+        if getattr(job, "status", None) not in {"cancelled", "error"}:
             InfoBar.info(title="Unavailable", content="Only cancelled or failed jobs can be restarted.", position=InfoBarPosition.TOP, parent=self, duration=5000)
             return
 
         try:
-            if getattr(job, 'json_path', None) and os.path.exists(job.json_path):
+            if getattr(job, "json_path", None) and os.path.exists(job.json_path):
                 move_to_trash(job.json_path)
         except Exception:
             pass
@@ -664,14 +678,12 @@ class JobControlView(QWidget):
             return
         if not self._confirm_delete(job):
             return
-        # move json file to system trash if exists
-        if getattr(job, 'json_path', None):
+        if getattr(job, "json_path", None):
             try:
                 if os.path.exists(job.json_path):
                     move_to_trash(job.json_path)
             except Exception as e:
                 InfoBar.warning(title="File Trash Error", content=f"Could not move result file to trash: {e}", position=InfoBarPosition.TOP, parent=self, duration=5000)
-        # move processed_images subdir to system trash if exists
         try:
             images_dir = os.path.join(self.settings.working_directory, "processed_images", job_id)
             if os.path.exists(images_dir):
@@ -683,51 +695,23 @@ class JobControlView(QWidget):
         InfoBar.success(title="Job Deleted", content=f"Job '{job.name}' deleted.", position=InfoBarPosition.TOP, parent=self, duration=5000)
 
     def load_more_jobs(self) -> None:
-        """load all remaining jobs when the load more button is clicked"""
         if self._is_loading_more or not self._has_more_jobs:
             return
 
         self._is_loading_more = True
-        self.load_more_btn.setText("Loading all...")
         self.load_more_btn.setEnabled(False)
+        self.load_more_btn.setText("Loading...")
 
-        # load all remaining jobs in one click
-        old_displayed_count = self._displayed_job_count
-        total_jobs = self.job_db.count_jobs()
-        remaining_jobs = max(0, total_jobs - old_displayed_count)
-        self._displayed_job_count = total_jobs
-        additional_jobs = self.job_db.list_jobs(limit=remaining_jobs, offset=old_displayed_count)
-
-        # create widgets for new jobs (insert before the load more button)
-        load_more_btn_index = self.job_list_layout.indexOf(self.load_more_btn)
-        for job in additional_jobs:
-            card = self._create_job_widget(job)
-            self._job_widgets[job.id] = card
-            self.job_list_layout.insertWidget(load_more_btn_index, card)
-            load_more_btn_index += 1  # increment to insert next card after this one
-
-        # check if there are more jobs
-        self._has_more_jobs = total_jobs > self._displayed_job_count
-
-        # update button state
-        if self._has_more_jobs:
-            self.load_more_btn.setText("Load More Jobs")
-            self.load_more_btn.setEnabled(True)
-        else:
-            self.load_more_btn.hide()
-
-        self._is_loading_more = False
-
-    def _handle_item_clicked(self, item) -> None:
-        pass 
-
+        total_jobs = self._cached_total_jobs
+        self._displayed_job_count = min(total_jobs, self._displayed_job_count + self._jobs_per_page)
+        self.refresh_jobs()
 
     def export_job(self, job_id: str) -> None:
         job = self.job_db.get_job(job_id)
         if not job:
             InfoBar.error(title="Export Failed", content=f"Job id={job_id} not found.", position=InfoBarPosition.TOP, parent=self, duration=5000)
             return
-        json_path = getattr(job, 'json_path', None)
+        json_path = getattr(job, "json_path", None)
         if not json_path or not os.path.exists(json_path):
             InfoBar.error(title="Export Failed", content="JSON file not found for this job.", position=InfoBarPosition.TOP, parent=self, duration=5000)
             return

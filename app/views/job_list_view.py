@@ -1,0 +1,52 @@
+from PySide6.QtGui import QWheelEvent
+from PySide6.QtWidgets import QAbstractScrollArea
+from qfluentwidgets import ListView
+
+
+class JobListView(ListView):
+    _PIXEL_SCROLL_FACTOR = 0.32
+    _ANGLE_SCROLL_FACTOR = 0.45
+
+    def __init__(self, parent=None) -> None:
+        super().__init__(parent)
+        self._disable_fluent_smooth_scroll()
+
+    def _disable_fluent_smooth_scroll(self) -> None:
+        scroll_delegate = getattr(self, "scrollDelegate", None)
+        if scroll_delegate is None:
+            return
+
+        self.viewport().removeEventFilter(scroll_delegate)
+
+        # Restore the original policy setters that Fluent replaces.
+        self.setVerticalScrollBarPolicy = lambda policy: QAbstractScrollArea.setVerticalScrollBarPolicy(self, policy)
+        self.setHorizontalScrollBarPolicy = lambda policy: QAbstractScrollArea.setHorizontalScrollBarPolicy(self, policy)
+
+        scroll_delegate.deleteLater()
+        self.scrollDelegate = None
+
+    def wheelEvent(self, event: QWheelEvent) -> None:
+        pixel_delta = event.pixelDelta()
+        angle_delta = event.angleDelta()
+
+        scaled_pixel_delta = pixel_delta
+        if not pixel_delta.isNull():
+            scaled_pixel_delta = pixel_delta * self._PIXEL_SCROLL_FACTOR
+
+        scaled_angle_delta = angle_delta
+        if not angle_delta.isNull():
+            scaled_angle_delta = angle_delta * self._ANGLE_SCROLL_FACTOR
+
+        adjusted_event = QWheelEvent(
+            event.position(),
+            event.globalPosition(),
+            scaled_pixel_delta,
+            scaled_angle_delta,
+            event.buttons(),
+            event.modifiers(),
+            event.phase(),
+            event.inverted(),
+            event.source(),
+            event.pointingDevice(),
+        )
+        super().wheelEvent(adjusted_event)

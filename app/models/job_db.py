@@ -1,3 +1,4 @@
+from dataclasses import dataclass
 from sqlalchemy import create_engine, Column, String, Boolean, Integer
 from sqlalchemy.orm import declarative_base, sessionmaker
 from app.models.settings import Settings
@@ -5,6 +6,24 @@ from typing import Optional, List, Mapping
 import os
 
 Base = declarative_base()
+
+
+@dataclass(frozen=True, slots=True)
+class JobSummary:
+    id: str
+    name: str
+    job_type: str | None
+    input_type: str | None
+    input_path: str | None
+    added_time: str | None
+    status: str | None
+    start_time: str | None
+    end_time: str | None
+    error_message: str | None
+    json_path: str | None
+    main_language: str | None
+    double_pages: bool | None
+    selected_rotation: int | None
 
 class Job(Base):
     __tablename__ = 'jobs'
@@ -22,6 +41,25 @@ class Job(Base):
     main_language = Column(String, nullable=True) # German, English, Dutch, Unset
     double_pages = Column(Boolean, nullable=True, default=False) # whether input is double pages
     selected_rotation = Column(Integer, nullable=True, default=0) # degrees: 0, 90, 180, 270
+
+
+def _to_job_summary(job: Job) -> JobSummary:
+    return JobSummary(
+        id=job.id,
+        name=job.name,
+        job_type=job.job_type,
+        input_type=job.input_type,
+        input_path=job.input_path,
+        added_time=job.added_time,
+        status=job.status,
+        start_time=job.start_time,
+        end_time=job.end_time,
+        error_message=job.error_message,
+        json_path=job.json_path,
+        main_language=job.main_language,
+        double_pages=job.double_pages,
+        selected_rotation=job.selected_rotation,
+    )
 
 class JobDB:
     def __init__(self, settings: Optional[Settings] = None) -> None:
@@ -56,9 +94,20 @@ class JobDB:
                 query = query.limit(limit).offset(offset)
             return query.all()
 
+    def list_job_summaries(self, limit: Optional[int] = None, offset: int = 0) -> List[JobSummary]:
+        with self.Session() as session:
+            query = session.query(Job).order_by(Job.added_time.desc(), Job.name.asc())
+            if limit is not None:
+                query = query.limit(limit).offset(offset)
+            return [_to_job_summary(job) for job in query.all()]
+
     def count_jobs(self) -> int:
         with self.Session() as session:
             return session.query(Job).count()
+
+    def count_running_jobs(self) -> int:
+        with self.Session() as session:
+            return session.query(Job).filter(Job.status == "running").count()
 
     def delete_job(self, job_id: str) -> None:
         with self.Session() as session:
