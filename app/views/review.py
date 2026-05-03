@@ -313,26 +313,47 @@ class JobReviewWindow(FluentWindow):
         self._current_page_index: int = 0
         self._splitter_inited: bool = False
         self._initialization_complete: bool = False
+        self._initial_load_started: bool = False
+        self._is_closing: bool = False
+        self._fit_retry_timer = self._create_single_shot_timer(self._retry_fit_image_to_view)
+        self._overlay_timer = self._create_single_shot_timer(self._compute_overlay_delayed)
+        self._help_dialog_timer = self._create_single_shot_timer(self._show_review_help_dialog)
         
         # show loading message immediately
         self.text_edit.setPlainText("Loading job data...")
         self.image_view.set_placeholder_text("Loading image...")
-        
-        # defer heavy initialization to prevent blocking
-        QTimer.singleShot(50, lambda: self._initialize_content(json_path))
+
+    def _create_single_shot_timer(self, handler) -> QTimer:
+        timer = QTimer(self)
+        timer.setSingleShot(True)
+        timer.timeout.connect(handler)
+        return timer
+
+    def _start_initial_load(self) -> None:
+        if self._is_closing or self._initialization_complete:
+            return
+        self._initialize_content(self.json_path)
+
+    def _schedule_overlay_update(self, delay_ms: int = 200) -> None:
+        self._overlay_timer.stop()
+        self._overlay_timer.start(delay_ms)
+
+    def _schedule_fit_image_to_view(self, delay_ms: int = 0) -> None:
+        if self._is_closing:
+            return
+        self._fit_retry_timer.stop()
+        self._fit_retry_timer.start(delay_ms)
+
+    def _retry_fit_image_to_view(self) -> None:
+        if not self._is_closing:
+            self.fit_image_to_view()
 
     def _initialize_content(self, json_path: str) -> None:
         """initialize content in stages to improve perceived performance"""
         try:
-            # stage 1: load and parse JSON (can be slow for large files)
             self.load_json_fast(json_path)
-            
-            # stage 2: setup UI components after a brief delay
-            QTimer.singleShot(10, self._initialize_ui_components)
-            
-            # stage 3: load image after UI is ready
-            QTimer.singleShot(20, self._initialize_images)
-            
+            self._initialize_ui_components()
+            self._initialize_images()
         except Exception as e:
             self.text_edit.setPlainText(f"Error loading job: {e}")
             self.image_view.set_placeholder_text("Error loading image")
@@ -348,7 +369,6 @@ class JobReviewWindow(FluentWindow):
             if self._pages and len(self._pages) > 0:
                 self._apply_page(0)
             else:
-                # single-image fallback
                 self.load_images(self.image_path)
             self._initialization_complete = True
         except Exception as e:
@@ -420,16 +440,8 @@ class JobReviewWindow(FluentWindow):
                     self._pages = self._build_pages_from_sequential_list(json_path, data)
                     self._done_pages = [bool(p.get('done')) for p in self._pages]
                     self.with_regions = []
-                    
-                    # show first page text (defer formatting for large text)
                     if len(self._pages) > 0:
-                        first_text = self._pages[0].get("text", [])
-                        if len(first_text) > 1000:  # large text - show loading first
-                            self.text_edit.setPlainText("Loading large text content...")
-                            QTimer.singleShot(50, lambda: self._set_page_text(first_text))
-                        else:
-                            formatted = "\n".join(first_text) if isinstance(first_text, list) else str(first_text or "")
-                            self.text_edit.setPlainText(formatted)
+                        self.text_edit.setPlainText("Loading page text...")
                     else:
                         self.text_edit.setPlainText("")
                 else:
@@ -440,14 +452,7 @@ class JobReviewWindow(FluentWindow):
                     page_text = data.get("text", [])
                     self._single_page_done = bool(data.get("done"))
                     self._single_page_text = page_text if isinstance(page_text, list) else [str(page_text)]
-                    
-                    # defer large text formatting
-                    if len(page_text) > 1000:
-                        self.text_edit.setPlainText("Loading large text content...")
-                        QTimer.singleShot(50, lambda: self._set_page_text(page_text))
-                    else:
-                        formatted = "\n".join(page_text) if isinstance(page_text, list) else str(page_text or "")
-                        self.text_edit.setPlainText(formatted)
+                    self._set_page_text(page_text)
                     
                     # update mark button state for single-page documents
                     self._update_mark_done_button(self._single_page_done)
@@ -526,6 +531,7 @@ class JobReviewWindow(FluentWindow):
     def _populate_pages_selector(self) -> None:
         if not self._pages:
             return
+        signals_were_blocked = self.page_selector.blockSignals(True)
         self.page_selector.clear()
         for idx, page in enumerate(self._pages, start=1):
             label = page.get("image") or f"Page {idx}"
@@ -545,6 +551,9 @@ class JobReviewWindow(FluentWindow):
                     self.page_selector.setItemIcon(idx-1, QIcon())
             except Exception:
                 pass
+        if self._pages:
+            self.page_selector.setCurrentIndex(min(self._current_page_index, len(self._pages) - 1))
+        self.page_selector.blockSignals(signals_were_blocked)
 
     def _on_page_changed(self, index: int) -> None:
         if self._pages:
@@ -556,21 +565,14 @@ class JobReviewWindow(FluentWindow):
         if not self._pages:
             return
         index = max(0, min(len(self._pages) - 1, index))
+        self._overlay_timer.stop()
         self._current_page_index = index
         page = self._pages[index]
         self.with_regions = page.get("with_regions") or []
         img_path = page.get("path")
         self.load_images(img_path)
-        # note: load_images now handles async loading with proper zoom scale
-        # update overlay based on page (handled in load_images async workflow)
-        # update text editor with page text
         page_text = page.get("text", [])
-        if len(page_text) > 1000:  # large text - defer formatting
-            self.text_edit.setPlainText("Loading page text...")
-            QTimer.singleShot(50, lambda: self._set_page_text(page_text))
-        else:
-            formatted = "\n".join(page_text) if isinstance(page_text, list) else str(page_text or "")
-            self.text_edit.setPlainText(formatted)
+        self._set_page_text(page_text)
         # update toggle button label
         try:
             done = bool(self._done_pages[index]) if self._done_pages is not None else False
@@ -686,6 +688,10 @@ class JobReviewWindow(FluentWindow):
             pass
 
     def closeEvent(self, event) -> None:
+        self._is_closing = True
+        self._fit_retry_timer.stop()
+        self._overlay_timer.stop()
+        self._help_dialog_timer.stop()
         try:
             if self._is_current_page_modified():
                 self._prompt_save_for_current_page()
@@ -705,14 +711,16 @@ class JobReviewWindow(FluentWindow):
             self._update_splitter_minimums()
         except Exception:
             pass
+        if not self._initial_load_started:
+            self._initial_load_started = True
+            self._start_initial_load()
         
         # try to fit image to view now that window is properly shown
         if self._base_pixmap is not None and self._initialization_complete:
-            # use a small delay to ensure layout is complete
-            QTimer.singleShot(50, self.fit_image_to_view)
+            self._schedule_fit_image_to_view()
             
         # show help dialog on first launch
-        QTimer.singleShot(100, self._show_review_help_dialog)
+        self._help_dialog_timer.start(100)
 
     def _update_splitter_minimums(self) -> None:
         if not hasattr(self, 'splitter'):
@@ -740,19 +748,18 @@ class JobReviewWindow(FluentWindow):
             self.page_selector.setCurrentIndex(new_index)
 
     def load_images(self, image_path: str | None) -> None:
-        """optimized image loading that defers expensive operations"""
+        """load and display the current page image"""
+        self._overlay_timer.stop()
         if not image_path or not os.path.exists(image_path):
+            self._base_pixmap = None
+            self._overlay_pixmap = None
             self.image_view.set_placeholder_text("Image not found")
             return
-            
-        # show loading message for large images
         self.image_view.set_placeholder_text("Loading image...")
-        
-        # defer image loading slightly to let UI update
-        QTimer.singleShot(10, lambda: self._load_image_async(image_path))
+        self._load_image(image_path)
 
-    def _load_image_async(self, image_path: str) -> None:
-        """load image asynchronously to prevent blocking"""
+    def _load_image(self, image_path: str) -> None:
+        """load image and refresh the view"""
         try:
             pixmap = QPixmap(image_path)
             if pixmap.isNull():
@@ -771,8 +778,7 @@ class JobReviewWindow(FluentWindow):
                 if fit_scale is not None:
                     self.image_view.set_zoom(fit_scale)
                     
-                # defer expensive operations
-                QTimer.singleShot(100, self._finalize_large_image_loading)
+                self._finalize_large_image_loading()
             else:
                 # normal sized images - process immediately with correct scale
                 self._update_overlay_pixmap()
@@ -886,6 +892,7 @@ class JobReviewWindow(FluentWindow):
     
     def fit_image_to_view(self) -> None:
         """fit the current image to view with some padding"""
+        self._fit_retry_timer.stop()
         if self._base_pixmap is None:
             return
         
@@ -904,7 +911,7 @@ class JobReviewWindow(FluentWindow):
         
         # if view is not ready yet, try again later
         if view_rect.width() <= 50 or view_rect.height() <= 50:
-            QTimer.singleShot(100, self.fit_image_to_view)
+            self._schedule_fit_image_to_view(100)
             return
         
         # calculate available space
@@ -965,20 +972,22 @@ class JobReviewWindow(FluentWindow):
     def _update_overlay_pixmap(self) -> None:
         """update overlay pixmap - optimized for images with many regions"""
         if self._base_pixmap is None or not self.with_regions:
+            self._overlay_timer.stop()
             self._overlay_pixmap = None
             return
             
         # for images with many regions, defer overlay computation
         if len(self.with_regions) > 500:
             # skip overlay for very complex images to improve performance
+            self._overlay_timer.stop()
             self._overlay_pixmap = None
             return
         elif len(self.with_regions) > 100:
-            # defer overlay for moderately complex images
-            QTimer.singleShot(200, self._compute_overlay_delayed)
+            self._schedule_overlay_update(200)
             return
         
         # compute overlay immediately for simple images
+        self._overlay_timer.stop()
         self._overlay_pixmap = self._compose_overlay_pixmap(self._base_pixmap, self.with_regions)
 
     def _compute_overlay_delayed(self) -> None:
