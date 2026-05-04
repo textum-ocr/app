@@ -10,6 +10,7 @@ Base = declarative_base()
 
 @dataclass(frozen=True, slots=True)
 class JobSummary:
+    # Immutable snapshot for UI reads; keeps view code decoupled from ORM/session objects.
     id: str
     name: str
     job_type: str | None
@@ -26,6 +27,7 @@ class JobSummary:
     selected_rotation: int | None
 
 class Job(Base):
+    # Persistent ORM entity used for writes and full record lifecycle.
     __tablename__ = 'jobs'
     id = Column(String, primary_key=True)
     name = Column(String, nullable=False)
@@ -33,7 +35,7 @@ class Job(Base):
     input_type = Column(String) # single_image, pdf, folder
     input_path = Column(String)
     added_time = Column(String)
-    status = Column(String)
+    status = Column(String) # pending, running, complete, cancelled, error
     start_time = Column(String, nullable=True)
     end_time = Column(String, nullable=True)
     error_message = Column(String, nullable=True)
@@ -44,6 +46,7 @@ class Job(Base):
 
 
 def _to_job_summary(job: Job) -> JobSummary:
+    # Convert ORM rows to frozen DTOs before handing data to the UI layer.
     return JobSummary(
         id=job.id,
         name=job.name,

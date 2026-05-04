@@ -4,6 +4,7 @@ from qfluentwidgets import ListView
 
 
 class JobListView(ListView):
+    # Tuned to make wheel scrolling not too fast
     _PIXEL_SCROLL_FACTOR = 0.08
     _ANGLE_SCROLL_FACTOR = 0.13
 

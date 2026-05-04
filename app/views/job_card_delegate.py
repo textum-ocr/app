@@ -64,6 +64,7 @@ class JobCardDelegate(ListItemDelegate):
         if not isinstance(job, JobSummary):
             return False
 
+        # Hover updates cursor affordance only; clicks are handled on release.
         if event.type() in {QEvent.Type.MouseMove, QEvent.Type.HoverMove}:
             pos = event.position().toPoint() if hasattr(event, "position") else event.pos()
             self._update_action_cursor(pos, option, job)
@@ -128,6 +129,8 @@ class JobCardDelegate(ListItemDelegate):
         title_rect = self._title_rect(option, job)
         self._draw_text_line(painter, title_rect, job.name or "Unnamed Job", title_font, self._primary_text_color(), Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter)
 
+        # Badge and spinner share the top-right slot: non-running jobs show badge,
+        # running jobs swap that area for the animated ring.
         if not badge_rect.isNull():
             self._draw_status_badge(painter, badge_rect, job.status or "N/A", meta_font)
         elif job.status == "running":
@@ -211,6 +214,8 @@ class JobCardDelegate(ListItemDelegate):
         y = card_rect.bottom() - self._CARD_PADDING - self._ACTION_HEIGHT
         right = card_rect.right() - self._CARD_PADDING
 
+        # Place buttons from right to left so trailing actions stay pinned to the edge,
+        # then reverse back to keep semantic action order for consumers.
         for action_name, label, is_primary, icon in reversed(self._actions_for_job(job)):
             width = self._action_width(label)
             rect = QRect(right - width, y, width, self._ACTION_HEIGHT)
@@ -274,6 +279,7 @@ class JobCardDelegate(ListItemDelegate):
         lines: list[str] = []
         current_line = ""
 
+        # Wrap by words first, then elide the final rendered line to cap height.
         for word in words:
             candidate = word if not current_line else f"{current_line} {word}"
             if metrics.horizontalAdvance(candidate) <= max_width:

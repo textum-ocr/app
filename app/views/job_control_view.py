@@ -35,7 +35,8 @@ from app.views.job_list_view import JobListView
 from app.views.review import JobReviewWindow
 
 
-# prefer system trash via send2trash; fallback to gio trash; finally hard delete as last resort
+# Try native trash integrations first, and only hard-delete as a last resort.
+# send2trash maps to platform trash APIs; gio is a Linux fallback.
 def move_to_trash(path: str) -> None:
     try:
         spec = importlib.util.find_spec("send2trash")
@@ -71,6 +72,8 @@ class JobRefreshWorker(QThread):
 
     def run(self) -> None:
         try:
+            # JobDB expects an object with .working_directory; use a tiny thread-local shim
+            # instead of sharing the full Settings instance across threads.
             settings = SimpleNamespace(working_directory=self.working_directory)
             job_db = JobDB(settings)
             jobs = job_db.list_job_summaries(limit=self.limit)
@@ -232,6 +235,7 @@ class JobControlView(QWidget):
     def _update_refresh_timer(self) -> None:
         has_running_jobs = self._cached_running_job_count > 0
 
+        # Keep polling/animation timers active only while jobs are running.
         if has_running_jobs:
             self._needs_active_refresh = True
             if not self.refresh_timer.isActive():
@@ -272,10 +276,12 @@ class JobControlView(QWidget):
         if self._is_closing:
             return
 
+        # Monotonic request ids let us ignore stale worker results that finish later.
         self._refresh_request_id += 1
         request_id = self._refresh_request_id
 
         if self._active_refresh_worker is not None and self._active_refresh_worker.isRunning():
+            # Coalesce bursts into one follow-up refresh after the active worker finishes.
             self._queued_refresh = True
             self._queued_reset_pagination = self._queued_reset_pagination or reset_pagination
             return
@@ -398,6 +404,7 @@ class JobControlView(QWidget):
         if value is None:
             return
         self._pending_scroll_restore_value = None
+        # Defer until the next event-loop turn so model reset/layout updates have settled.
         QTimer.singleShot(0, lambda: self._restore_scroll_value(value))
 
     def _restore_scroll_value(self, value: int) -> None:
@@ -462,6 +469,7 @@ class JobControlView(QWidget):
 
         self._cleanup_invalid_review_windows()
 
+        # Reuse existing review windows per job id, but defensively handle deleted Qt objects.
         existing = self._review_windows_by_job_id.get(job_id)
         if existing is not None:
             try:
@@ -631,6 +639,7 @@ class JobControlView(QWidget):
             InfoBar.info(title="Unavailable", content="Only cancelled or failed jobs can be restarted.", position=InfoBarPosition.TOP, parent=self, duration=5000)
             return
 
+        # Restart is treated as a clean rerun, so prior outputs are removed first.
         try:
             if getattr(job, "json_path", None) and os.path.exists(job.json_path):
                 move_to_trash(job.json_path)
