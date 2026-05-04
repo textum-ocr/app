@@ -4,8 +4,8 @@ from qfluentwidgets import ListView
 
 
 class JobListView(ListView):
-    _PIXEL_SCROLL_FACTOR = 0.32
-    _ANGLE_SCROLL_FACTOR = 0.45
+    _PIXEL_SCROLL_FACTOR = 0.08
+    _ANGLE_SCROLL_FACTOR = 0.13
 
     def __init__(self, parent=None) -> None:
         super().__init__(parent)
