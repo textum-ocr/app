@@ -16,12 +16,11 @@ from PySide6.QtWidgets import QWidget, QHBoxLayout, QVBoxLayout, QGraphicsView, 
 from PySide6.QtGui import QFont, QColor, QPainter, QPixmap, QImage, QPen, QIcon, QFontMetrics, QTransform, QSyntaxHighlighter, QTextCharFormat
 from PySide6.QtCore import Qt, QSize, QRegularExpression, QTimer
 import os
-import json
 from app.models.settings import Settings
+from app.models.job_result import load_job, save_job, line_groups_to_line_map, line_map_to_line_groups, sync_live_line_groups
 from app.views.export_dialog import choose_export_path_and_format
 from app.controller.export import export_single_page_data, export_pages_data, convert_review_pages_to_export_data
 from app.utils.resource_path import get_resource_path
-from app.utils.file_io import atomic_write_json
 
 
 class EqualsHighlighter(QSyntaxHighlighter):
@@ -41,19 +40,25 @@ class EqualsHighlighter(QSyntaxHighlighter):
 
 
 class LineNumberArea(QWidget):
-    def __init__(self, editor) -> None:
+    def __init__(self, editor, image_line_label_provider=None) -> None:
         super().__init__(editor)
         self.editor = editor
+        # Callback owned by JobReviewWindow that resolves editor block index
+        # to a mapped OCR/image line label for the blue gutter column.
+        self._image_line_label_provider = image_line_label_provider
         # set font to match editor
         self.setFont(self.editor.font())
 
     def sizeHint(self) -> QSize:
         return QSize(self.line_number_width(), 0)
 
-    def line_number_width(self) -> float:
-        digits = 3.5
-        # .5 for padding. up to 1k lines should be enough
-        return self.editor.fontMetrics().horizontalAdvance('9') * digits
+    def line_number_width(self) -> int:
+        fm = self.editor.fontMetrics()
+        column_width = fm.horizontalAdvance("999") + 6
+        gap_width = 3
+        left_padding = 3
+        right_padding = 4
+        return left_padding + column_width + gap_width + column_width + right_padding
 
     def paintEvent(self, event) -> None:
         painter = QPainter(self)
@@ -61,16 +66,45 @@ class LineNumberArea(QWidget):
         painter.setFont(self.font())
         block = self.editor.firstVisibleBlock()
         block_number = block.blockNumber()
-        top = int(self.editor.blockBoundingGeometry(block).translated(self.editor.contentOffset()).top())
+        # The text editor paints inside its viewport (not at widget y=0).
+        # Mirror that offset here so gutter baselines stay aligned.
+        viewport_top = self.editor.viewport().geometry().top()
+        top = viewport_top + int(self.editor.blockBoundingGeometry(block).translated(self.editor.contentOffset()).top())
         bottom = top + int(self.editor.blockBoundingRect(block).height())
         fm = self.editor.fontMetrics()
+        left_padding = 3
+        right_padding = 4
+        column_width = fm.horizontalAdvance("999") + 6
+        gap_width = 3
+        editor_column_right = left_padding + column_width
+        image_column_right = editor_column_right + gap_width + column_width
         while block.isValid() and top <= event.rect().bottom():
             if block.isVisible() and bottom >= event.rect().top():
                 number = str(block_number + 1)
                 painter.setPen(Qt.gray)
-                # add left and right padding
-                painter.drawText(0, top + 4, self.width(), self.editor.fontMetrics().height() + 12 , Qt.AlignRight, number)
-                #painter.drawText(4, top + fm.ascent() + 1, self.width() - 8, fm.height(), Qt.AlignRight, number)
+                first_line_top = top
+                baseline_y = top + fm.ascent()
+                layout = block.layout()
+                if layout is not None and layout.lineCount() > 0:
+                    # Wrapped blocks can span multiple visual lines; show the
+                    # number at the first line like code editors.
+                    first_line = layout.lineAt(0)
+                    first_line_top = top + int(first_line.y())
+                    baseline_y = first_line_top + int(first_line.ascent())
+                editor_x = editor_column_right - right_padding - fm.horizontalAdvance(number)
+                painter.drawText(editor_x, baseline_y, number)
+
+                image_label = ""
+                if self._image_line_label_provider is not None:
+                    try:
+                        image_label = self._image_line_label_provider(block_number) or ""
+                    except Exception:
+                        image_label = ""
+                if image_label:
+                    # Blue column only shows OCR line mapping.
+                    painter.setPen(QColor("#1f5fa5"))
+                    image_x = image_column_right - right_padding - fm.horizontalAdvance(image_label)
+                    painter.drawText(image_x, baseline_y, image_label)
             block = block.next()
             top = bottom
             bottom = top + int(self.editor.blockBoundingRect(block).height())
@@ -97,6 +131,13 @@ class JobReviewWindow(FluentWindow):
         self._single_page_text: list[str] = []
         self._single_page_done: bool = False
         self._done_pages: list[bool] | None = None
+        # v2 schema state
+        self._job: dict | None = None
+        self._current_line_map: list = []
+        self._current_line_groups: list = []
+        self._editor_lines_snapshot: list[str] = []
+        self._last_live_lines: list[str] = []  # editor lines as of last line_map update
+        self._line_id_to_oa_index: dict = {}  # line_id -> index in original_annotated
         # create the review page widget
         review_page = QWidget(self)
         review_page.setObjectName("reviewJob")
@@ -121,9 +162,11 @@ class JobReviewWindow(FluentWindow):
         
         # track cursor position for selective bbox display
         self._current_line_index: int = 0
+        self.text_edit.textChanged.connect(self._on_text_changed)
         self.text_edit.cursorPositionChanged.connect(self._on_cursor_position_changed)
+        self.text_edit.blockCountChanged.connect(self._on_block_count_changed)
         
-        self.line_number_area = LineNumberArea(self.text_edit)
+        self.line_number_area = LineNumberArea(self.text_edit, self._image_line_label_for_block)
         self.text_edit.updateRequest.connect(self.update_line_number_area)
         self.text_edit.verticalScrollBar().valueChanged.connect(self.line_number_area.update)
 
@@ -428,40 +471,16 @@ class JobReviewWindow(FluentWindow):
             self.text_edit.setPlainText("json file not found")
             return
         try:
-            with open(json_path, 'r', encoding='utf-8') as f:
-                content = f.read()
-                
-            # parse JSON data
-            try:
-                data = json.loads(content)
-                
-                # handle different data formats
-                if isinstance(data, list):
-                    self._pages = self._build_pages_from_sequential_list(json_path, data)
-                    self._done_pages = [bool(p.get('done')) for p in self._pages]
-                    self.with_regions = []
-                    if len(self._pages) > 0:
-                        self.text_edit.setPlainText("Loading page text...")
-                    else:
-                        self.text_edit.setPlainText("")
-                else:
-                    # single page data
-                    self._pages = None
-                    self._done_pages = None
-                    self.with_regions = data.get("with_regions") or []
-                    page_text = data.get("text", [])
-                    self._single_page_done = bool(data.get("done"))
-                    self._single_page_text = page_text if isinstance(page_text, list) else [str(page_text)]
-                    self._set_page_text(page_text)
-                    
-                    # update mark button state for single-page documents
-                    self._update_mark_done_button(self._single_page_done)
-                    
-            except Exception:
-                self.with_regions = []
-                self.text_edit.setPlainText(f"Error: the job result file could not be parsed (invalid JSON). The file may be corrupted. File content:\n\n{content}")
-                
+            self._job = load_job(json_path)
+            self._pages = self._build_pages_from_v2(json_path, self._job["pages"])
+            self._done_pages = [bool(p.get("done")) for p in self._pages]
+            self.with_regions = []
+            if self._pages:
+                self.text_edit.setPlainText("Loading page text...")
+            else:
+                self.text_edit.setPlainText("")
         except Exception as e:
+            self.with_regions = []
             self.text_edit.setPlainText(f"error loading file: {e}")
 
     def _set_page_text(self, text_lines) -> None:
@@ -473,9 +492,9 @@ class JobReviewWindow(FluentWindow):
             self.text_edit.setPlainText("Error formatting text content")
 
 
-    def _build_pages_from_sequential_list(self, json_path: str, page_results: list[dict]) -> list[dict]:
+    def _build_pages_from_v2(self, json_path: str, page_results: list[dict]) -> list[dict]:
+        """Build the internal _pages list from v2 page dicts."""
         pages: list[dict] = []
-        # images in ~/.cache/textum-data/processed_images/<job_id>/
         try:
             jobs_dir = os.path.dirname(json_path)
             base_dir = os.path.dirname(jobs_dir)
@@ -491,22 +510,16 @@ class JobReviewWindow(FluentWindow):
                     break
         except Exception:
             self._images_dir = None
-            
+
         for idx, res in enumerate(page_results):
-            # get page identifier from result or fallback to index
             page_id = res.get("page_id", str(idx + 1))
-            
-            # get image path from result or construct fallback
             image_path = res.get("image_path", "")
             if not image_path and self._images_dir:
-                # fallback to old naming convention
                 candidate = os.path.join(self._images_dir, f"PAGE{idx + 1}.jpg")
                 if os.path.isfile(candidate):
                     image_path = candidate
-            
-            # create display label
+
             if "." in page_id and len(page_id.split(".")) == 2:
-                # split page format like "1.1" or "1.2"
                 base_page, sub_page = page_id.split(".", 1)
                 if sub_page == "1":
                     display_label = f"Page {base_page} (Left)"
@@ -515,15 +528,15 @@ class JobReviewWindow(FluentWindow):
                 else:
                     display_label = f"Page {page_id}"
             else:
-                # single page format (could be single page mode or failed split)
                 display_label = f"Page {page_id}"
-            
+
             pages.append({
                 "image": display_label,
                 "path": image_path,
                 "page_id": page_id,
-                "with_regions": res.get("with_regions", []),
-                "text": res.get("text", []),
+                "original_annotated": res.get("original_annotated", []),
+                "lines": res.get("lines", []),
+                "line_map": res.get("line_map", []),
                 "done": bool(res.get("done")),
             })
         return pages
@@ -568,11 +581,20 @@ class JobReviewWindow(FluentWindow):
         self._overlay_timer.stop()
         self._current_page_index = index
         page = self._pages[index]
-        self.with_regions = page.get("with_regions") or []
+        oa = page.get("original_annotated") or []
+        self.with_regions = oa
+        # build line_id → index-in-original_annotated lookup for bbox display
+        self._line_id_to_oa_index = {entry["line_id"]: i for i, entry in enumerate(oa) if isinstance(entry, dict) and "line_id" in entry}
+        # Keep both representations:
+        # - flat map for writing json job schema to disk
+        # - grouped map for robust live combine/split tracking in review view
+        self._current_line_map = list(page.get("line_map") or [])
+        self._current_line_groups = line_map_to_line_groups(self._current_line_map)
+        self._editor_lines_snapshot = list(page.get("lines") or [])
+        self._last_live_lines = list(self._editor_lines_snapshot)
         img_path = page.get("path")
         self.load_images(img_path)
-        page_text = page.get("text", [])
-        self._set_page_text(page_text)
+        self._set_page_text(self._editor_lines_snapshot)
         # update toggle button label
         try:
             done = bool(self._done_pages[index]) if self._done_pages is not None else False
@@ -583,15 +605,25 @@ class JobReviewWindow(FluentWindow):
     def _update_mark_done_button(self, done: bool) -> None:
         self.mark_done_btn.setText("Unmark Done" if done else "Mark page as Done")
 
+    def _image_line_label_for_block(self, block_number: int) -> str:
+        if not self._current_line_groups or not (0 <= block_number < len(self._current_line_groups)):
+            return ""
+        group = self._current_line_groups[block_number]
+        if len(group) == 1 and isinstance(group[0], int):
+            return str(group[0] + 1)
+        return ""
+
     def _get_editor_lines(self) -> list[str]:
-        text = self.text_edit.toPlainText()
-        return text.splitlines()
+        """Read editor content block-by-block to preserve all blank lines."""
+        doc = self.text_edit.document()
+        block_count = doc.blockCount()
+        return [doc.findBlockByNumber(i).text() for i in range(block_count)]
 
     def _is_current_page_modified(self) -> bool:
         current_lines = self._get_editor_lines()
         if self._pages:
             page = self._pages[self._current_page_index]
-            original = page.get("text", [])
+            original = page.get("lines", [])
             return list(original) != list(current_lines)
         else:
             return list(self._single_page_text) != list(current_lines)
@@ -610,31 +642,16 @@ class JobReviewWindow(FluentWindow):
         # multipage
         if self._pages:
             idx = self._current_page_index
-            # prefer page dict key if present, fallback to list
-            page_done_flag = None
-            try:
-                page_done_flag = bool(self._pages[idx].get('done'))
-            except Exception:
-                page_done_flag = None
-            current = bool(self._done_pages[idx]) if (page_done_flag is None and self._done_pages is not None) else bool(page_done_flag)
+            current = bool(self._done_pages[idx]) if self._done_pages is not None else False
             new_val = not current
             if self._done_pages is not None:
                 self._done_pages[idx] = new_val
-            # mirror to page dict so future reads use it
+            self._pages[idx]["done"] = new_val
+            # persist via v2 save_job
             try:
-                self._pages[idx]['done'] = True if new_val else False
-            except Exception:
-                pass
-            try:
-                with open(self.json_path, 'r', encoding='utf-8') as f:
-                    data = json.load(f)
-                if isinstance(data, list) and 0 <= idx < len(data):
-                    if new_val:
-                        data[idx]['done'] = True
-                    else:
-                        if 'done' in data[idx]:
-                            del data[idx]['done']
-                    atomic_write_json(self.json_path, data)
+                if self._job is not None:
+                    self._job["pages"][idx]["done"] = new_val
+                    save_job(self.json_path, self._job)
             except Exception:
                 pass
             self._update_mark_done_button(new_val)
@@ -646,44 +663,27 @@ class JobReviewWindow(FluentWindow):
             except Exception:
                 pass
             return
-        # single page
-        current = bool(self._single_page_done)
-        new_val = not current
-        self._single_page_done = new_val
-        try:
-            with open(self.json_path, 'r', encoding='utf-8') as f:
-                data = json.load(f)
-            if isinstance(data, dict):
-                if new_val:
-                    data['done'] = True
-                else:
-                    if 'done' in data:
-                        del data['done']
-                atomic_write_json(self.json_path, data)
-        except Exception:
-            pass
-        self._update_mark_done_button(new_val)
+        return
 
     def _save_current_page(self) -> None:
         try:
             if self._pages:
-                with open(self.json_path, 'r', encoding='utf-8') as f:
-                    data = json.load(f)
-                if not isinstance(data, list):
-                    return
+                self._refresh_live_line_map(force_realign=True)
                 idx = self._current_page_index
-                if 0 <= idx < len(data):
-                    data[idx]['text'] = self._get_editor_lines()
-                atomic_write_json(self.json_path, data)
-                # update in-memory page snapshot
-                self._pages[idx]['text'] = list(self._get_editor_lines())
-            else:
-                with open(self.json_path, 'r', encoding='utf-8') as f:
-                    data = json.load(f)
-                if isinstance(data, dict):
-                    data['text'] = self._get_editor_lines()
-                    atomic_write_json(self.json_path, data)
-                    self._single_page_text = list(self._get_editor_lines())
+                new_lines = self._get_editor_lines()
+                # Schema is intentionally flat; grouped live state must be
+                # collapsed before writing to disk.
+                self._current_line_map = line_groups_to_line_map(self._current_line_groups)
+                # update in-memory state
+                self._pages[idx]["lines"] = new_lines
+                self._pages[idx]["line_map"] = list(self._current_line_map)
+                self._editor_lines_snapshot = new_lines
+                self._last_live_lines = new_lines
+                # persist
+                if self._job is not None:
+                    self._job["pages"][idx]["lines"] = new_lines
+                    self._job["pages"][idx]["line_map"] = list(self._current_line_map)
+                    save_job(self.json_path, self._job)
         except Exception:
             pass
 
@@ -1046,6 +1046,7 @@ class JobReviewWindow(FluentWindow):
             self.text_edit.setFont(f)
             try:
                 self.line_number_area.setFont(f)
+                self.line_number_area.updateGeometry()
             except Exception:
                 pass
             try:
@@ -1066,11 +1067,59 @@ class JobReviewWindow(FluentWindow):
             current = 12
         self._apply_editor_font_size(current + int(delta))
 
+    def _refresh_live_line_map(self, force_realign: bool = False) -> None:
+        """Keep the live editor line_map aligned with the current document state.
+
+        Text edits that do not change the number of lines should not affect bbox
+        ownership, but we still update _last_live_lines so later insert/delete
+        operations diff against the latest text rather than stale content.
+        """
+        if not self._pages:
+            return
+        new_lines = self._get_editor_lines()
+        # textChanged/blockCountChanged/cursorPositionChanged can fire in an
+        # unknown order. Re-sync from current document state each time.
+        self._current_line_groups, self._last_live_lines = sync_live_line_groups(
+            self._last_live_lines,
+            self._current_line_groups,
+            new_lines,
+            force_realign=force_realign,
+        )
+        self._current_line_map = line_groups_to_line_map(self._current_line_groups)
+        try:
+            self.line_number_area.update()
+        except Exception:
+            pass
+
+    def _on_text_changed(self) -> None:
+        try:
+            self._refresh_live_line_map(force_realign=False)
+        except Exception:
+            pass
+
+    def _on_block_count_changed(self, _new_count: int = 0) -> None:
+        """Keep _current_line_map in sync with the editor as lines are inserted/deleted."""
+        try:
+            self._refresh_live_line_map(force_realign=True)
+        except Exception:
+            pass
+
     def _on_cursor_position_changed(self) -> None:
         """update current line index and refresh overlay if bounding boxes are shown"""
         try:
+            self._refresh_live_line_map(force_realign=True)
             cursor = self.text_edit.textCursor()
-            new_line_index = cursor.blockNumber()
+            block_number = cursor.blockNumber()
+            # Resolve editor block → original_annotated index via live line groups.
+            if self._current_line_groups and 0 <= block_number < len(self._current_line_groups):
+                group = self._current_line_groups[block_number]
+                # Draw a bbox only when this editor line maps to exactly one
+                # source OCR line_id. If multiple OCR lines were merged into
+                # one editor line, there is no single unambiguous bbox to use.
+                line_id = group[0] if len(group) == 1 and group[0] is not None else None
+                new_line_index = self._line_id_to_oa_index.get(line_id, -1) if line_id is not None else -1
+            else:
+                new_line_index = -1  # no OCR bbox for this line
             if new_line_index != self._current_line_index:
                 self._current_line_index = new_line_index
                 # only refresh overlay if bounding boxes are currently being shown
@@ -1085,10 +1134,15 @@ class JobReviewWindow(FluentWindow):
         if not self._settings.show_review_help_dialog:
             return
             
-        message = ("If you selected a language during job creation, a dictionary post-processing was applied.\n"
-                   "The yellow marked words were not recognized by the language dictionary.\n"
-                   "They can be removed by removing the enclosing equal signs (==).\n\n"
-                   "Example: ==unknownword== becomes unknownword")
+        message = (
+            "If you selected a language during job creation, a dictionary post-processing was applied.\n"
+            "The yellow marked words were not recognized by the language dictionary.\n"
+            "They can be removed by removing the enclosing equal signs (==).\n\n"
+            "Example: ==unknownword== becomes unknownword\n\n"
+            "Line number columns:\n"
+            "- Left gray column: text editor line number.\n"
+            "- Right blue column: mapped image/OCR line number."
+        )
         
         box = MessageBox("Review Help", message, self)
         box.cancelButton.setText("Don't show this again")

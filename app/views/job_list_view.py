@@ -9,10 +9,12 @@ class JobListView(ListView):
     _ANGLE_SCROLL_FACTOR = 0.13
 
     def __init__(self, parent=None) -> None:
+        """Initialize the custom list view and scroll behavior."""
         super().__init__(parent)
         self._disable_fluent_smooth_scroll()
 
     def _disable_fluent_smooth_scroll(self) -> None:
+        """Remove Fluent's smooth-scroll delegate for native wheel control."""
         scroll_delegate = getattr(self, "scrollDelegate", None)
         if scroll_delegate is None:
             return
@@ -27,6 +29,7 @@ class JobListView(ListView):
         self.scrollDelegate = None
 
     def wheelEvent(self, event: QWheelEvent) -> None:
+        """Scale wheel deltas to reduce scroll speed before dispatching."""
         pixel_delta = event.pixelDelta()
         angle_delta = event.angleDelta()
 

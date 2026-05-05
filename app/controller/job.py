@@ -6,6 +6,7 @@ from app.modules.kosmos import run_kosmos_single_image, run_kosmos_image_folder,
 from app.modules.trocr import run_trocr_single_image, run_trocr_image_folder, run_trocr_pdf
 from app.utils.resource_path import get_resource_path
 from app.utils.file_io import atomic_write_json
+from app.models.job_result import save_job, build_fresh_page_result
 import os
 import json
 import platform
@@ -134,7 +135,25 @@ class JobWorker(QThread):
             mem_before_write = process.memory_info().rss / 1024 / 1024  # MB
             logger.info(f"[JobWorker] Job {self.job_id} writing results to disk (RAM: {mem_before_write:.1f}MB)")
             
-            atomic_write_json(result_path, result)
+            # Wrap raw OCR page list into the v2 schema.
+            # Each page is freshly OCR'd (no user edits) so line_map is identity.
+            pages_v2 = []
+            for page in result:
+                oa = page.get("original_annotated") or []
+                lines = page.get("lines") or []
+                p = build_fresh_page_result(
+                    page_id=str(page.get("page_id") or "1"),
+                    image_path=str(page.get("image_path") or ""),
+                    lines=lines,
+                    original_annotated=oa,
+                )
+                p["done"] = bool(page.get("done"))
+                if page.get("error"):
+                    p["error"] = page["error"]
+                pages_v2.append(p)
+
+            v2_job = {"_version": 2, "pages": pages_v2}
+            save_job(result_path, v2_job)
             
             # free result data from memory after writing
             del result

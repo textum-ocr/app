@@ -30,10 +30,12 @@ class JobCardDelegate(ListItemDelegate):
     _RUNNING_RING_STROKE = 4
 
     def __init__(self, parent=None) -> None:
+        """Initialize the job card delegate state."""
         super().__init__(parent)
         self._running_animation_offset = 0
 
     def sizeHint(self, option, index) -> QSize:
+        """Return the row size for a job card based on its content."""
         job = index.data(Qt.UserRole)
         row_height = self._ROW_HEIGHT
         if isinstance(job, JobSummary):
@@ -44,6 +46,7 @@ class JobCardDelegate(ListItemDelegate):
         return QSize(option.rect.width(), row_height)
 
     def paint(self, painter, option, index) -> None:
+        """Paint a single job card with background and content layers."""
         job = index.data(Qt.UserRole)
         if not isinstance(job, JobSummary):
             super().paint(painter, option, index)
@@ -60,6 +63,7 @@ class JobCardDelegate(ListItemDelegate):
         painter.restore()
 
     def editorEvent(self, event, model, option, index):
+        """Handle hover and click interactions on card action buttons."""
         job = index.data(Qt.UserRole)
         if not isinstance(job, JobSummary):
             return False
@@ -90,6 +94,7 @@ class JobCardDelegate(ListItemDelegate):
         return False
 
     def helpEvent(self, event, view, option, index) -> bool:
+        """Show contextual tooltips for card title and truncated body lines."""
         job = index.data(Qt.UserRole)
         if not isinstance(job, JobSummary):
             return super().helpEvent(event, view, option, index)
@@ -98,10 +103,62 @@ class JobCardDelegate(ListItemDelegate):
             QToolTip.showText(event.globalPos(), f"Internal job id: {job.id}", view)
             return True
 
+        hover_tooltip = self._body_hover_tooltip(option, job, event.pos())
+        if hover_tooltip:
+            QToolTip.showText(event.globalPos(), hover_tooltip, view)
+            return True
+
         QToolTip.hideText()
         return False
 
+    def _body_hover_tooltip(self, option, job: JobSummary, pos) -> str:
+        """Return tooltip text for hovered truncated path or error content."""
+        card_rect = self._card_rect(option.rect)
+        left = card_rect.left() + self._CARD_PADDING
+        top = card_rect.top() + self._CARD_PADDING
+        right = card_rect.right() - self._CARD_PADDING
+        line_height = 20
+        meta_font = self._body_font(option.font)
+
+        title_rect = self._title_rect(option, job)
+        line_y = title_rect.bottom() + 8
+        body_bottom = self._actions_top(card_rect, job) - 8
+
+        # Skip the metadata and time rows.
+        line_y = self._advance_body_line(line_y, body_bottom, line_height, spacing=4)
+        line_y = self._advance_body_line(line_y, body_bottom, line_height, spacing=4)
+
+        # Path row is a single elided line.
+        path_text = f"Input Path: {job.input_path or 'N/A'}"
+        path_rect = QRect(left, line_y, right - left, line_height)
+        if path_rect.top() + line_height <= body_bottom and path_rect.contains(pos):
+            metrics = QFontMetrics(meta_font)
+            if metrics.elidedText(path_text, Qt.TextElideMode.ElideRight, path_rect.width()) != path_text:
+                return path_text
+        line_y = self._advance_body_line(line_y, body_bottom, line_height, spacing=6)
+
+        # Error row is wrapped and capped at two lines.
+        error_message = (job.error_message or "").strip()
+        if not error_message:
+            return ""
+
+        available_height = body_bottom - line_y
+        if available_height < line_height:
+            return ""
+
+        error_text = f"Error: {error_message}"
+        error_rect = QRect(left, line_y, right - left, available_height)
+        if not error_rect.contains(pos):
+            return ""
+
+        metrics = QFontMetrics(meta_font)
+        _, truncated = self._wrapped_lines_with_truncation(error_text, metrics, error_rect.width(), max_lines=2)
+        if truncated:
+            return error_text
+        return ""
+
     def _draw_card_background(self, painter: QPainter, card_rect: QRect) -> None:
+        """Draw the card shadow, fill, and border."""
         base_color = QColor(255, 255, 255, 232) if not isDarkTheme() else QColor(36, 36, 36, 236)
         border_color = QColor(0, 0, 0, 18) if not isDarkTheme() else QColor(255, 255, 255, 24)
         shadow_color = QColor(0, 0, 0, 12) if not isDarkTheme() else QColor(0, 0, 0, 30)
@@ -116,6 +173,7 @@ class JobCardDelegate(ListItemDelegate):
         painter.drawRoundedRect(QRectF(card_rect), self._CARD_RADIUS, self._CARD_RADIUS)
 
     def _draw_card_contents(self, painter: QPainter, option, card_rect: QRect, job: JobSummary) -> None:
+        """Draw title, metadata, optional error text, and action buttons."""
         left = card_rect.left() + self._CARD_PADDING
         top = card_rect.top() + self._CARD_PADDING
         right = card_rect.right() - self._CARD_PADDING
@@ -205,6 +263,7 @@ class JobCardDelegate(ListItemDelegate):
             self._draw_action_button(painter, rect, label, icon, is_primary)
 
     def _action_layout(self, option_or_rect, job: JobSummary) -> list[tuple[str, str, QRect, bool, FluentIcon]]:
+        """Compute action button geometry and metadata for the current job."""
         if isinstance(option_or_rect, QRect):
             card_rect = option_or_rect
         else:
@@ -233,6 +292,7 @@ class JobCardDelegate(ListItemDelegate):
         icon: FluentIcon,
         is_primary: bool,
     ) -> None:
+        """Draw one action button with icon and label."""
         painter.save()
         painter.setRenderHint(QPainter.RenderHint.Antialiasing)
         painter.setPen(Qt.PenStyle.NoPen)
@@ -268,40 +328,13 @@ class JobCardDelegate(ListItemDelegate):
         painter.restore()
 
     def _draw_wrapped_text(self, painter: QPainter, rect: QRect, text: str, font: QFont, color: QColor, max_lines: int) -> None:
+        """Draw wrapped text constrained to a maximum number of lines."""
         painter.save()
         painter.setFont(font)
         painter.setPen(color)
         metrics = QFontMetrics(font)
-
         line_spacing = metrics.lineSpacing()
-        max_width = rect.width()
-        words = text.split()
-        lines: list[str] = []
-        current_line = ""
-
-        # Wrap by words first, then elide the final rendered line to cap height.
-        for word in words:
-            candidate = word if not current_line else f"{current_line} {word}"
-            if metrics.horizontalAdvance(candidate) <= max_width:
-                current_line = candidate
-                continue
-
-            if current_line:
-                lines.append(current_line)
-            current_line = word
-            if len(lines) == max_lines - 1:
-                break
-
-        if current_line:
-            if len(lines) >= max_lines:
-                lines[-1] = metrics.elidedText(lines[-1], Qt.TextElideMode.ElideRight, max_width)
-            else:
-                lines.append(current_line)
-
-        if len(lines) > max_lines:
-            lines = lines[:max_lines]
-        if lines:
-            lines[-1] = metrics.elidedText(lines[-1], Qt.TextElideMode.ElideRight, max_width)
+        lines, _ = self._wrapped_lines_with_truncation(text, metrics, rect.width(), max_lines)
 
         text_rect = QRect(rect)
         text_rect.setHeight(min(rect.height(), line_spacing * max_lines))
@@ -312,6 +345,7 @@ class JobCardDelegate(ListItemDelegate):
         painter.restore()
 
     def _draw_running_spinner(self, painter: QPainter, rect: QRect) -> None:
+        """Render the animated running-status spinner ring."""
         track_color = QColor(themeColor())
         track_color.setAlpha(50)
 
@@ -342,9 +376,11 @@ class JobCardDelegate(ListItemDelegate):
         painter.restore()
 
     def advance_running_animation(self) -> None:
+        """Advance spinner animation state for the next repaint."""
         self._running_animation_offset = (self._running_animation_offset + 18) % 360
 
     def _status_badge_rect(self, job: JobSummary, right: int, top: int, font: QFont) -> QRect:
+        """Return the status badge rectangle for non-running jobs."""
         if (job.status or "").lower() == "running":
             return QRect()
         label = (job.status or "N/A").title()
@@ -353,6 +389,7 @@ class JobCardDelegate(ListItemDelegate):
         return QRect(right - width, top + 1, width, 24)
 
     def _title_rect(self, option, job: JobSummary) -> QRect:
+        """Calculate the title drawing area while reserving status space."""
         card_rect = self._card_rect(option.rect)
         left = card_rect.left() + self._CARD_PADDING
         top = card_rect.top() + self._CARD_PADDING
@@ -370,6 +407,7 @@ class JobCardDelegate(ListItemDelegate):
         return QRect(left, top, max(80, title_right - left), 28)
 
     def _running_ring_rect(self, card_rect: QRect) -> QRect:
+        """Return the rectangle used to draw the running spinner."""
         return QRect(
             card_rect.right() - self._CARD_PADDING - self._RUNNING_RING_SIZE,
             card_rect.top() + self._CARD_PADDING - 2,
@@ -378,12 +416,14 @@ class JobCardDelegate(ListItemDelegate):
         )
 
     def _actions_top(self, card_rect: QRect, job: JobSummary) -> int:
+        """Return the top y-position of the action-button row."""
         actions = self._action_layout(card_rect, job)
         if actions:
             return actions[0][2].top()
         return card_rect.bottom() - self._CARD_PADDING
 
     def _draw_status_badge(self, painter: QPainter, rect: QRect, status: str, font: QFont) -> None:
+        """Draw the rounded status badge with centered label."""
         status_color = self._status_color(status)
         painter.save()
         painter.setPen(Qt.PenStyle.NoPen)
@@ -395,6 +435,7 @@ class JobCardDelegate(ListItemDelegate):
         painter.restore()
 
     def _draw_text_line(self, painter: QPainter, rect: QRect, text: str, font: QFont, color: QColor, alignment=Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter) -> None:
+        """Draw a single elided line of text in the given rectangle."""
         painter.save()
         painter.setFont(font)
         painter.setPen(color)
@@ -416,6 +457,7 @@ class JobCardDelegate(ListItemDelegate):
         color: QColor,
         spacing: int = 4,
     ) -> int:
+        """Draw one body row and return the next y-position."""
         if top + line_height > body_bottom:
             return top
 
@@ -429,6 +471,7 @@ class JobCardDelegate(ListItemDelegate):
         return top + line_height + spacing
 
     def _actions_for_job(self, job: JobSummary) -> list[tuple[str, str, bool, FluentIcon]]:
+        """Build the action list available for the job state."""
         actions: list[tuple[str, str, bool, FluentIcon]] = []
         status = job.status or ""
 
@@ -452,9 +495,11 @@ class JobCardDelegate(ListItemDelegate):
         return actions
 
     def _card_rect(self, item_rect: QRect) -> QRect:
+        """Return the inner card rectangle after applying outer margins."""
         return item_rect.adjusted(self._CARD_MARGIN_X, self._CARD_MARGIN_Y, -self._CARD_MARGIN_X, -self._CARD_MARGIN_Y)
 
     def _status_color(self, status: str | None) -> QColor:
+        """Map a job status value to its badge color."""
         status = (status or "").lower()
         if status == "complete":
             return QColor(46, 160, 67)
@@ -469,32 +514,93 @@ class JobCardDelegate(ListItemDelegate):
         return QColor(120, 120, 120)
 
     def _primary_text_color(self) -> QColor:
+        """Return the primary text color for the active theme."""
         return QColor(24, 24, 27) if not isDarkTheme() else QColor(244, 244, 245)
 
     def _secondary_text_color(self) -> QColor:
+        """Return the secondary text color for the active theme."""
         return QColor(92, 92, 98) if not isDarkTheme() else QColor(170, 170, 176)
 
     def _action_fill_color(self) -> QColor:
+        """Return the background color used for non-primary actions."""
         return QColor(245, 245, 247) if not isDarkTheme() else QColor(56, 56, 62)
 
     def _action_font(self) -> QFont:
+        """Return the font used by action buttons."""
         return getFont()
 
     def _action_width(self, label: str) -> int:
+        """Compute the pixel width required for an action button label."""
         metrics = QFontMetrics(self._action_font())
         return max(88, self._ACTION_H_PADDING * 2 + self._ACTION_ICON_SIZE + 6 + metrics.horizontalAdvance(label))
 
     def _draw_action_icon(self, painter: QPainter, icon: FluentIcon, rect: QRect, is_primary: bool) -> None:
+        """Draw the action icon with theme-aware foreground color."""
         icon_color = QColor("white") if is_primary else None
         icon_to_draw = icon.icon(color=icon_color) if icon_color is not None else icon.icon()
         icon_to_draw.paint(painter, rect)
 
     def _body_font(self, base_font: QFont) -> QFont:
+        """Return the slightly larger font used for card body text."""
         font = QFont(base_font)
         font.setPointSize(max(10, font.pointSize() + 1))
         return font
 
+    @staticmethod
+    def _advance_body_line(top: int, body_bottom: int, line_height: int, spacing: int) -> int:
+        """Advance to the next body row position when space permits."""
+        if top + line_height > body_bottom:
+            return top
+        return top + line_height + spacing
+
+    @staticmethod
+    def _wrapped_lines_with_truncation(text: str, metrics: QFontMetrics, max_width: int, max_lines: int) -> tuple[list[str], bool]:
+        """Wrap text into display lines and report whether content was truncated."""
+        words = text.split()
+        if not words:
+            return [], False
+
+        lines: list[str] = []
+        current_line = ""
+        truncated = False
+
+        # Wrap by words first, then elide the final rendered line to cap height.
+        for idx, word in enumerate(words):
+            candidate = word if not current_line else f"{current_line} {word}"
+            if metrics.horizontalAdvance(candidate) <= max_width:
+                current_line = candidate
+                continue
+
+            if current_line:
+                lines.append(current_line)
+
+            current_line = word
+            if len(lines) == max_lines - 1:
+                if idx < len(words) - 1:
+                    truncated = True
+                break
+
+        if current_line:
+            if len(lines) >= max_lines:
+                truncated = True
+            else:
+                lines.append(current_line)
+
+        if len(lines) > max_lines:
+            lines = lines[:max_lines]
+            truncated = True
+
+        if lines:
+            last = lines[-1]
+            elided_last = metrics.elidedText(last, Qt.TextElideMode.ElideRight, max_width)
+            if elided_last != last:
+                truncated = True
+            lines[-1] = elided_last
+
+        return lines, truncated
+
     def _update_action_cursor(self, pos, option, job: JobSummary) -> None:
+        """Set a pointing cursor while hovering actionable button regions."""
         view = self.parent()
         if view is None or not hasattr(view, "viewport"):
             return
@@ -506,12 +612,14 @@ class JobCardDelegate(ListItemDelegate):
             view.viewport().unsetCursor()
 
     def _clear_action_cursor(self) -> None:
+        """Clear any cursor override applied by action hover state."""
         view = self.parent()
         if view is not None and hasattr(view, "viewport"):
             view.viewport().unsetCursor()
 
     @staticmethod
     def _format_time(timestamp: str | None) -> str:
+        """Format ISO timestamps for display, with safe fallback."""
         if not timestamp:
             return "N/A"
         try:

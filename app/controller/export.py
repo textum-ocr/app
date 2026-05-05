@@ -4,6 +4,7 @@ import re
 from typing import Any, List
 from PySide6.QtGui import QTextDocument
 from PySide6.QtPrintSupport import QPrinter
+from app.models.job_result import load_job
 
 
 def load_and_parse_json_export_data(json_path: str) -> list[list[str]] | None:
@@ -15,37 +16,10 @@ def load_and_parse_json_export_data(json_path: str) -> list[list[str]] | None:
         return None
     
     try:
-        with open(json_path, 'r', encoding='utf-8') as f:
-            data = json.load(f)
-        return _convert_data_to_pages_lines(data)
+        job = load_job(json_path)
+        return [page["lines"] for page in job["pages"]]
     except Exception:
         return None
-
-
-def _convert_data_to_pages_lines(data: Any) -> list[list[str]]:
-    """convert various json data formats to standardized pages_lines format"""
-    pages_lines = []
-    
-    if isinstance(data, list):
-        # multi-page format - each item is a page
-        for item in data:
-            lines = item.get('text', []) if isinstance(item, dict) else []
-            if isinstance(lines, list):
-                pages_lines.append([str(x) for x in lines])
-            else:
-                pages_lines.append([str(lines)])
-    elif isinstance(data, dict):
-        # single page format
-        lines = data.get('text', [])
-        if isinstance(lines, list):
-            pages_lines = [[str(x) for x in lines]]
-        else:
-            pages_lines = [[str(lines)]]
-    else:
-        # fallback - treat as single line
-        pages_lines = [[str(data)]]
-    
-    return pages_lines
 
 
 def convert_review_pages_to_export_data(pages: list[dict], current_editor_lines: list[str], current_page_index: int) -> list[list[str]]:
@@ -60,7 +34,7 @@ def convert_review_pages_to_export_data(pages: list[dict], current_editor_lines:
             pages_lines.append(list(current_editor_lines))
         else:
             # use saved page data for other pages
-            lines = page.get("text", [])
+            lines = page.get("lines", [])
             pages_lines.append(list(lines) if isinstance(lines, list) else [str(lines)])
     return pages_lines
 

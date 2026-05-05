@@ -123,8 +123,7 @@ def _run_trocr_on_line(line_data: Dict[str, Any], model, processor, device: str,
         # run recognition
         text = _run_trocr_on_image(line_pil, model, processor, device, dtype)
 
-        # create result structure matching kosmos output exactly
-        # kosmos with_regions format: {"text": "...", "bbox": [x0, y0, x1, y1]}
+        # create one original_annotated entry matching the shared OCR page schema
         result = {
             "text": text,
             "bbox": list(bbox) if isinstance(bbox, tuple) else bbox  # ensure bbox is a list
@@ -165,6 +164,7 @@ def _run_trocr_on_lines(lines: List[Dict[str, Any]], model, processor, device: s
                 logger.info("trocr line processing cancelled")
                 break
             result = _run_trocr_on_line(line_data, model, processor, device, dtype, language, enhance_contrast, save_line_images, output_dir, idx)
+            result["line_id"] = idx
             results.append(result)
 
         # extract text lines for main output
@@ -172,8 +172,8 @@ def _run_trocr_on_lines(lines: List[Dict[str, Any]], model, processor, device: s
 
         # create final result structure
         final_result = {
-            "text": text_lines,
-            "with_regions": results,
+            "lines": text_lines,
+            "original_annotated": results,
             "image_path": None,  # will be set by calling function
             "error": None
         }
@@ -186,8 +186,8 @@ def _run_trocr_on_lines(lines: List[Dict[str, Any]], model, processor, device: s
     except Exception as e:
         logger.error(f"failed to run trocr on lines: {e}")
         return {
-            "text": [f"trocr processing error: {str(e)}"],
-            "with_regions": [],
+            "lines": [f"trocr processing error: {str(e)}"],
+            "original_annotated": [],
             "image_path": None,
             "error": str(e)
         }
@@ -259,8 +259,8 @@ def _process_page_info(page_info: List[Dict[str, Any]], model, processor, device
             logger.error(f"failed to process page {info['image_path']}: {e}")
             # add error result
             results.append({
-                "text": [f"processing error: {str(e)}"],
-                "with_regions": [],
+                "lines": [f"processing error: {str(e)}"],
+                "original_annotated": [],
                 "page_id": info["page_id"],
                 "image_path": info["image_path"],
                 "error": str(e)
@@ -301,8 +301,8 @@ def run_trocr_single_image(image_path: str, output_dir: str, page_num: int = 1, 
     except Exception as e:
         logger.error(f"failed to run trocr on single image {image_path}: {e}")
         return [{
-            "text": [f"trocr processing error: {str(e)}"],
-            "with_regions": [],
+            "lines": [f"trocr processing error: {str(e)}"],
+            "original_annotated": [],
             "page_id": f"PAGE{page_num}",
             "image_path": image_path,
             "error": str(e)

@@ -141,8 +141,8 @@ def _run_ocr_on_image_path(image_path: str, model, processor, device: str, dtype
     except Exception as e:
         logger.error(f"Failed to process image {image_path}: {e}")
         return {
-            "text": [f"Could not extract text. {str(e)}"],
-            "with_regions": [],
+            "lines": [f"Could not extract text. {str(e)}"],
+            "original_annotated": [],
             "image_path": image_path,
             "error": str(e)
         }
@@ -182,8 +182,8 @@ def _run_ocr_on_pil_image(image: PIL_Image.Image, model, processor, device: str,
         logger.error(f"Failed to run OCR on image: {e}")
         # Return a minimal result structure that matches what post_process_kosmos would return
         return {
-            "text": [f"Could not extract text. {str(e)}"],
-            "with_regions": [],
+            "lines": [f"Could not extract text. {str(e)}"],
+            "original_annotated": [],
             "image_path": None,  # Will be set to correct path by calling function
             "error": str(e)
         }
@@ -241,8 +241,8 @@ def run_kosmos_single_image(image_path: str, output_dir: str, page_num: int = 1,
             except Exception as e:
                 logger.error(f"failed to process page {info['image_path']}: {e}")
                 results.append({
-                    "text": [f"processing error: {str(e)}"],
-                    "with_regions": [],
+                    "lines": [f"processing error: {str(e)}"],
+                    "original_annotated": [],
                     "page_id": info["page_id"],
                     "image_path": info["image_path"],
                     "error": str(e)
@@ -293,8 +293,8 @@ def run_kosmos_image_folder(folder_path: str, output_dir: str, language: str = "
             except Exception as e:
                 logger.error(f"failed to process page {info['image_path']}: {e}")
                 results.append({
-                    "text": [f"processing error: {str(e)}"],
-                    "with_regions": [],
+                    "lines": [f"processing error: {str(e)}"],
+                    "original_annotated": [],
                     "page_id": info["page_id"],
                     "image_path": info["image_path"],
                     "error": str(e)
@@ -384,8 +384,8 @@ def run_kosmos_pdf(pdf_path: str, output_dir: str, language: str = "Unset", doub
             except Exception as e:
                 logger.error(f"failed to process page {info['image_path']}: {e}")
                 results.append({
-                    "text": [f"processing error: {str(e)}"],
-                    "with_regions": [],
+                    "lines": [f"processing error: {str(e)}"],
+                    "original_annotated": [],
                     "page_id": info["page_id"],
                     "image_path": info["image_path"],
                     "error": str(e)

@@ -38,6 +38,7 @@ from app.views.review import JobReviewWindow
 # Try native trash integrations first, and only hard-delete as a last resort.
 # send2trash maps to platform trash APIs; gio is a Linux fallback.
 def move_to_trash(path: str) -> None:
+    """Move a file or directory to trash, with safe fallbacks."""
     try:
         spec = importlib.util.find_spec("send2trash")
         if spec is not None:
@@ -65,12 +66,14 @@ class JobRefreshWorker(QThread):
     failed = Signal(int, str)
 
     def __init__(self, working_directory: str, limit: int, request_id: int, parent=None) -> None:
+        """Initialize a background refresh request."""
         super().__init__(parent)
         self.working_directory = working_directory
         self.limit = limit
         self.request_id = request_id
 
     def run(self) -> None:
+        """Load job summaries and emit results from the worker thread."""
         try:
             # JobDB expects an object with .working_directory; use a tiny thread-local shim
             # instead of sharing the full Settings instance across threads.
@@ -86,6 +89,7 @@ class JobRefreshWorker(QThread):
 
 class JobControlView(QWidget):
     def __init__(self, job_controller=None) -> None:
+        """Initialize the job control panel and its state."""
         super().__init__()
         self.setObjectName("jobControl")
         self.setStyleSheet("#jobControl { background-color: transparent; }")
@@ -120,6 +124,7 @@ class JobControlView(QWidget):
         self._configure_timers()
 
     def _build_ui(self) -> None:
+        """Construct the jobs panel, list, and header controls."""
         layout = QVBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
 
@@ -178,6 +183,7 @@ class JobControlView(QWidget):
         layout.addWidget(self.jobs_panel)
 
     def _configure_timers(self) -> None:
+        """Set up refresh and animation timers used by the view."""
         self.refresh_timer = QTimer(self)
         self.refresh_timer.timeout.connect(self._on_refresh_timer)
 
@@ -189,6 +195,7 @@ class JobControlView(QWidget):
         self.running_animation_timer.setInterval(90)
 
     def showEvent(self, event) -> None:
+        """Trigger initial or deferred refresh when the view is shown."""
         super().showEvent(event)
         if not self._has_loaded_once:
             self._has_loaded_once = True
@@ -199,16 +206,19 @@ class JobControlView(QWidget):
         self._update_refresh_timer()
 
     def refresh_jobs_and_reset_timer(self) -> None:
+        """Refresh jobs now and reset countdown state."""
         self.refresh_jobs()
         self.refresh_seconds_left = self.refresh_interval
         self.update_refresh_button_text()
         self._update_refresh_timer()
 
     def update_refresh_button_text(self) -> None:
+        """Restore refresh button text and status line content."""
         self.refresh_btn.setText("Refresh")
         self._update_jobs_status_text(self._cached_visible_job_count, self._cached_total_jobs)
 
     def _on_refresh_countdown_timer(self) -> None:
+        """Update the visible auto-refresh countdown while active."""
         if not self._needs_active_refresh:
             return
 
@@ -217,12 +227,14 @@ class JobControlView(QWidget):
         self._update_jobs_status_text(self._cached_visible_job_count, self._cached_total_jobs)
 
     def _on_refresh_timer(self) -> None:
+        """Run periodic job refresh and restart countdown state."""
         self.refresh_jobs()
         self.refresh_seconds_left = self.refresh_interval
         self.update_refresh_button_text()
         self._update_refresh_timer()
 
     def _should_refresh_on_show(self) -> bool:
+        """Decide whether a refresh is needed when the tab becomes visible."""
         if self._last_refresh_time == 0:
             return True
 
@@ -233,6 +245,7 @@ class JobControlView(QWidget):
         return self._cached_running_job_count > 0
 
     def _update_refresh_timer(self) -> None:
+        """Start or stop polling timers based on running job state."""
         has_running_jobs = self._cached_running_job_count > 0
 
         # Keep polling/animation timers active only while jobs are running.
@@ -258,6 +271,7 @@ class JobControlView(QWidget):
         self.update_refresh_button_text()
 
     def _animate_running_cards(self) -> None:
+        """Advance spinner animation and repaint visible cards."""
         if self._cached_running_job_count <= 0:
             return
 
@@ -265,14 +279,17 @@ class JobControlView(QWidget):
         self.jobs_list.viewport().update()
 
     def force_immediate_refresh(self, reset_pagination: bool = False) -> None:
+        """Request an immediate refresh, optionally resetting pagination."""
         self.refresh_jobs(reset_pagination=reset_pagination)
 
     def refresh_jobs(self, reset_pagination: bool = False) -> None:
+        """Queue a jobs refresh and update pagination if requested."""
         if reset_pagination:
             self._displayed_job_count = self._jobs_per_page
         self._queue_refresh(reset_pagination=reset_pagination)
 
     def _queue_refresh(self, reset_pagination: bool) -> None:
+        """Start or coalesce a background refresh worker request."""
         if self._is_closing:
             return
 
@@ -300,6 +317,7 @@ class JobControlView(QWidget):
         self._active_refresh_worker.start()
 
     def _on_jobs_loaded(self, request_id: int, jobs, total_jobs: int, running_jobs: int) -> None:
+        """Apply worker results if they match the latest request id."""
         if self._is_closing:
             return
 
@@ -313,6 +331,7 @@ class JobControlView(QWidget):
         self._update_refresh_timer()
 
     def _on_jobs_load_failed(self, request_id: int, error: str) -> None:
+        """Handle refresh failure and surface an error message."""
         if self._is_closing:
             return
 
@@ -333,6 +352,7 @@ class JobControlView(QWidget):
         )
 
     def _on_refresh_worker_finished(self) -> None:
+        """Finalize worker state and run any queued refresh."""
         self._active_refresh_worker = None
         if self._is_closing:
             return
@@ -346,6 +366,7 @@ class JobControlView(QWidget):
             self._queue_refresh(reset_pagination=False)
 
     def _apply_jobs_snapshot(self, jobs: list[JobSummary], total_jobs: int) -> None:
+        """Update model data, empty state, and pagination controls."""
         self._pending_scroll_restore_value = self._current_scroll_value()
         self._is_loading_more = False
         self._has_more_jobs = total_jobs > len(jobs)
@@ -372,6 +393,7 @@ class JobControlView(QWidget):
         self._restore_scroll_value_later()
 
     def _set_loading_state(self, message: str) -> None:
+        """Show loading text while preserving the jobs panel layout."""
         self.jobs_count_label.setText(message)
         self.jobs_list.show()
         self.empty_state_label.hide()
@@ -380,6 +402,7 @@ class JobControlView(QWidget):
             self.load_more_btn.hide()
 
     def _update_jobs_status_text(self, visible_jobs: int, total_jobs: int) -> None:
+        """Render the jobs status line including running/countdown info."""
         if total_jobs <= 0:
             return
 
@@ -390,16 +413,19 @@ class JobControlView(QWidget):
         self.jobs_count_label.setText(status)
 
     def _refresh_button_width(self) -> int:
+        """Compute a fixed width that fits the refresh button label."""
         metrics = QFontMetrics(self.refresh_btn.font())
         return metrics.horizontalAdvance("Refresh") + 28
 
     def _current_scroll_value(self) -> int:
+        """Return the current vertical scroll position of the jobs list."""
         scroll_bar = self.jobs_list.verticalScrollBar()
         if scroll_bar is None:
             return 0
         return scroll_bar.value()
 
     def _restore_scroll_value_later(self) -> None:
+        """Restore list scroll position on the next event-loop turn."""
         value = self._pending_scroll_restore_value
         if value is None:
             return
@@ -408,11 +434,13 @@ class JobControlView(QWidget):
         QTimer.singleShot(0, lambda: self._restore_scroll_value(value))
 
     def _restore_scroll_value(self, value: int) -> None:
+        """Apply a bounded vertical scroll value to the list."""
         scroll_bar = self.jobs_list.verticalScrollBar()
         if scroll_bar is not None:
             scroll_bar.setValue(min(value, scroll_bar.maximum()))
 
     def _handle_card_action(self, action_name: str, job_id: str) -> None:
+        """Dispatch card button actions to their handlers."""
         if action_name == "start":
             self.start_job(job_id)
             return
@@ -437,6 +465,7 @@ class JobControlView(QWidget):
             self.delete_job(job_id)
 
     def closeEvent(self, event) -> None:
+        """Stop timers/workers and mark the view as closing."""
         self._is_closing = True
         self._queued_refresh = False
         self._queued_reset_pagination = False
@@ -447,6 +476,7 @@ class JobControlView(QWidget):
         super().closeEvent(event)
 
     def _shutdown_refresh_worker(self) -> None:
+        """Stop and clear the active refresh worker if present."""
         worker = self._active_refresh_worker
         if worker is None:
             return
@@ -458,6 +488,7 @@ class JobControlView(QWidget):
         self._active_refresh_worker = None
 
     def open_review_for_job(self, job) -> None:
+        """Open or focus the review window for a completed job output."""
         json_path = getattr(job, "json_path", None)
         if not json_path or not os.path.exists(json_path):
             InfoBar.error(title="Open Review Failed", content="JSON file not found for this job.", position=InfoBarPosition.TOP, parent=self.parent(), duration=5000)
@@ -500,11 +531,13 @@ class JobControlView(QWidget):
         review_window.show()
 
     def _remove_review_window(self, job_id: str) -> None:
+        """Remove a review window reference from internal caches."""
         window = self._review_windows_by_job_id.pop(job_id, None)
         if window is not None and window in self._review_windows:
             self._review_windows.remove(window)
 
     def _cleanup_invalid_review_windows(self) -> None:
+        """Drop stale review window references to deleted Qt objects."""
         invalid_job_ids = []
 
         for job_id, window in self._review_windows_by_job_id.items():
@@ -523,6 +556,7 @@ class JobControlView(QWidget):
             self._review_windows = list(self._review_windows_by_job_id.values())
 
     def _prompt_job_name(self, initial_name: str | None = None) -> str | None:
+        """Show a dialog to collect or edit a job name."""
         dlg = QDialog(self)
         dlg.setWindowTitle("Rename Job")
         dlg.setWindowIcon(QIcon(get_resource_path("resources/branding/textum-T-icon.png")))
@@ -552,6 +586,7 @@ class JobControlView(QWidget):
         return None
 
     def rename_job(self, job_id: str) -> None:
+        """Rename a completed job and refresh the list."""
         job = self.job_db.get_job(job_id)
         if not job:
             InfoBar.error(title="Job Not Found", content=f"Job id={job_id} not found.", position=InfoBarPosition.TOP, parent=self, duration=5000)
@@ -576,6 +611,7 @@ class JobControlView(QWidget):
             InfoBar.error(title="Rename Failed", content=str(e), position=InfoBarPosition.TOP, parent=self, duration=5000)
 
     def add_job(self, job_type: str, input_type: str, input_path: str, name: str | None = None, main_language: str = "Unset", double_pages: bool = False, selected_rotation: int = 0) -> str:
+        """Create a new pending job record and return its id."""
         job_id = str(uuid.uuid4())
         default_name = f"Job {datetime.now().strftime('%d.%m.%Y %H:%M:%S')}"
         job_name = name.strip() if isinstance(name, str) else None
@@ -602,6 +638,7 @@ class JobControlView(QWidget):
         return job_id
 
     def start_job(self, job_id: str) -> None:
+        """Start a pending job and notify the user of the outcome."""
         job = self.job_db.get_job(job_id)
         if not job:
             InfoBar.error(title="Job Not Found", content=f"Job id={job_id} not found.", position=InfoBarPosition.TOP, parent=self, duration=5000)
@@ -622,6 +659,7 @@ class JobControlView(QWidget):
             InfoBar.info(title="Maximum number of concurrent jobs reached", content=f"You can run up to {self.settings.max_concurrent_jobs} jobs at once.", position=InfoBarPosition.TOP, duration=5000, parent=self)
 
     def stop_job(self, job_id: str) -> None:
+        """Request cancellation of a running job."""
         job = self.job_db.get_job(job_id)
         if not job:
             InfoBar.error(title="Job Not Found", content=f"Job id={job_id} not found.", position=InfoBarPosition.TOP, parent=self, duration=5000)
@@ -631,6 +669,7 @@ class JobControlView(QWidget):
         InfoBar.info(title="Requested Job Cancellation", content=f"Job '{job.name}' will be cancelled soon.", position=InfoBarPosition.TOP, parent=self, duration=5000)
 
     def restart_job(self, job_id: str) -> None:
+        """Reset a failed/cancelled job and attempt to start it again."""
         job = self.job_db.get_job(job_id)
         if not job:
             InfoBar.error(title="Job Not Found", content=f"Job id={job_id} not found.", position=InfoBarPosition.TOP, parent=self, duration=5000)
@@ -669,6 +708,7 @@ class JobControlView(QWidget):
             InfoBar.info(title="Maximum number of concurrent jobs reached", content="Job was reset and is now pending. Start it when a slot is available.", position=InfoBarPosition.TOP, duration=5000, parent=self)
 
     def _confirm_delete(self, job) -> bool:
+        """Ask the user to confirm job deletion."""
         box = MessageBox("Confirm Deletion", f"Delete job with name '{job.name}' ?\nThis will move its result file and processed images to the system trash.", self)
         try:
             box.yesButton.setText("Delete")
@@ -678,6 +718,7 @@ class JobControlView(QWidget):
         return box.exec()
 
     def delete_job(self, job_id: str) -> None:
+        """Delete a non-running job and trash related output files."""
         job = self.job_db.get_job(job_id)
         if not job:
             InfoBar.error(title="Job Not Found", content=f"Job id={job_id} not found.", position=InfoBarPosition.TOP, parent=self, duration=5000)
@@ -704,6 +745,7 @@ class JobControlView(QWidget):
         InfoBar.success(title="Job Deleted", content=f"Job '{job.name}' deleted.", position=InfoBarPosition.TOP, parent=self, duration=5000)
 
     def load_more_jobs(self) -> None:
+        """Increase page size and request the next batch of jobs."""
         if self._is_loading_more or not self._has_more_jobs:
             return
 
@@ -716,6 +758,7 @@ class JobControlView(QWidget):
         self.refresh_jobs()
 
     def export_job(self, job_id: str) -> None:
+        """Export all pages from a completed job to a user-selected file."""
         job = self.job_db.get_job(job_id)
         if not job:
             InfoBar.error(title="Export Failed", content=f"Job id={job_id} not found.", position=InfoBarPosition.TOP, parent=self, duration=5000)

@@ -32,7 +32,7 @@ def post_process_kosmos(y: str, scale_height: float, scale_width: float, y_toler
     texts_with_bbox = re.split(pattern, y)[1:]
 
     if not bboxs_raw:
-        return {"with_regions": [], "text": [y]} if y else {"with_regions": [], "text": []}
+        return {"original_annotated": [], "lines": [y]} if y else {"original_annotated": [], "lines": []}
 
     bboxs = [[int(j) for j in re.findall(r"\d+", i)] for i in bboxs_raw]
 
@@ -111,7 +111,8 @@ def post_process_kosmos(y: str, scale_height: float, scale_width: float, y_toler
             "bbox": [int(x0), int(y0), int(x1), int(y1)]
         })
 
-    return {"with_regions": line_entries, "text": lines_text}
+    original_annotated = [{"line_id": i, **entry} for i, entry in enumerate(line_entries)]
+    return {"original_annotated": original_annotated, "lines": lines_text}
 
 
 def filter_vertical_boxes(lines: List[Dict[str, Any]], height_to_width_ratio: float = 3.0) -> List[Dict[str, Any]]:
@@ -385,21 +386,10 @@ def mark_unknown_words(lines_text: List[str], language: str) -> List[str]:
 def apply_language_processing(ocr_result: Dict[str, Any], language: str) -> Dict[str, Any]:
     if language == "Unset":
         return ocr_result
-    
-    # Process the main text lines
-    if "text" in ocr_result and isinstance(ocr_result["text"], list):
-        ocr_result["text"] = mark_unknown_words(ocr_result["text"], language)
-    
-    # Process text in regions if present
-    if "with_regions" in ocr_result and isinstance(ocr_result["with_regions"], list):
-        for region in ocr_result["with_regions"]:
-            if isinstance(region, dict) and "text" in region:
-                # For single text strings in regions
-                if isinstance(region["text"], str):
-                    marked_lines = mark_unknown_words([region["text"]], language)
-                    region["text"] = marked_lines[0]
-                # For lists of text lines in regions  
-                elif isinstance(region["text"], list):
-                    region["text"] = mark_unknown_words(region["text"], language)
-    
+
+    # Mark unknown words only in the user-editable lines list.
+    # original_annotated must remain immutable (raw OCR text, no markers).
+    if isinstance(ocr_result.get("lines"), list):
+        ocr_result["lines"] = mark_unknown_words(ocr_result["lines"], language)
+
     return ocr_result
