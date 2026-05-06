@@ -31,7 +31,8 @@ class ImagePreviewWidget(CardWidget):
         self.input_type = None
         self.input_path = None
         self.original_image = None  # original image as numpy array
-        self.available_pages = []  # for pdf/folder inputs
+        self.available_pages = []  # for pdf/folder inputs; None entries are not yet loaded
+        self._folder_image_files = []  # file paths for lazy folder loading
         
         self.setMinimumHeight(400)  # reduced to work better with scroll area
         self.setMinimumWidth(600)
@@ -124,9 +125,24 @@ class ImagePreviewWidget(CardWidget):
             
         except Exception as e:
             logger.error(f"Failed to load preview for {input_path}: {str(e)}")
-            self.image_label.setText(f"Error loading preview: {str(e)}")
+            self.original_image = None
+            self._show_preview_message(f"Error loading preview: {str(e)}")
             self.rotate_left_btn.setEnabled(False)
             self.rotate_right_btn.setEnabled(False)
+
+    def _show_preview_message(self, message: str) -> None:
+        self.image_label.clear()
+        self.image_label.setText(message)
+
+    def _set_page_combo_empty_state(self, message: str) -> None:
+        self.page_combo.clear()
+        self.page_combo.setPlaceholderText(message)
+        self.page_combo.setCurrentIndex(-1)
+        self.page_combo.setEnabled(False)
+
+    def _set_page_combo_ready_state(self) -> None:
+        self.page_combo.setEnabled(True)
+        self.page_combo.setPlaceholderText("Select page")
             
     def _load_single_image(self) -> None:
         img = PIL_Image.open(self.input_path)
@@ -143,59 +159,109 @@ class ImagePreviewWidget(CardWidget):
         self.available_pages = []
         
         with fitz_open(self.input_path) as doc:
-            for i, page in enumerate(doc):
-                pix = page.get_pixmap(dpi=200, colorspace=fitz_csRGB, alpha=False)  # lower DPI for preview
-                image = PIL_Image.frombytes("RGB", (pix.width, pix.height), pix.samples)
-                self.available_pages.append(np.array(image))
+            page_count = len(doc)
+            if page_count == 0:
+                self.original_image = None
+                self._set_page_combo_empty_state("PDF contains no pages")
+                self._show_preview_message("PDF contains no pages")
+                return
+            # preload first page only
+            pix = doc[0].get_pixmap(dpi=200, colorspace=fitz_csRGB, alpha=False)
+            image = PIL_Image.frombytes("RGB", (pix.width, pix.height), pix.samples)
+            self.available_pages.append(np.array(image))
+        
+        # fill remaining slots with None for lazy loading
+        self.available_pages.extend([None] * (page_count - len(self.available_pages)))
                 
         # populate page dropdown
         self.page_combo.clear()
-        for i in range(len(self.available_pages)):
+        self._set_page_combo_ready_state()
+        for i in range(page_count):
             self.page_combo.addItem(f"Page {i + 1}")
             
-        # load first page
+        # show first page
         if self.available_pages:
             self.original_image = self.available_pages[0]
             self._update_preview()
             
     def _load_folder_images(self) -> None:
         supported_exts = {".png", ".jpg", ".jpeg", ".webp", ".bmp", ".tif", ".tiff"}
-        image_files = []
+        self._folder_image_files = []
         
         for name in sorted(os.listdir(self.input_path)):
             path = os.path.join(self.input_path, name)
             if os.path.isfile(path) and Path(name).suffix.lower() in supported_exts:
-                image_files.append(path)
-                
-        self.available_pages = []
+                self._folder_image_files.append(path)
         
-        # load first few images (limit for performance)
-        for i, img_path in enumerate(image_files[:20]):  # limit to first 20 images
+        # initialise all slots as unloaded
+        self.available_pages = [None] * len(self._folder_image_files)
+
+        if not self._folder_image_files:
+            self.original_image = None
+            self._set_page_combo_empty_state("No images found")
+            self._show_preview_message("No images found")
+            return
+        
+        # preload first image only
+        if self._folder_image_files:
             try:
-                img = PIL_Image.open(img_path)
+                img = PIL_Image.open(self._folder_image_files[0])
                 if getattr(img, "is_animated", False):
                     try:
                         img.seek(0)
                     except Exception:
                         pass
                 img = img.convert("RGB")
-                self.available_pages.append(np.array(img))
+                self.available_pages[0] = np.array(img)
             except Exception as e:
-                logger.warning(f"Failed to load image {img_path}: {e}")
+                logger.warning(f"Failed to load image {self._folder_image_files[0]}: {e}")
                 
-        # populate page dropdown
+        # populate page dropdown with all file names
         self.page_combo.clear()
-        for i in range(len(self.available_pages)):
-            img_name = Path(image_files[i]).name if i < len(image_files) else f"Image {i + 1}"
-            self.page_combo.addItem(img_name)
+        self._set_page_combo_ready_state()
+        for img_path in self._folder_image_files:
+            self.page_combo.addItem(Path(img_path).name)
             
-        # load first image
+        # show first image
         if self.available_pages:
             self.original_image = self.available_pages[0]
-            self._update_preview()
+            if self.original_image is None:
+                self._show_preview_message("Failed to load the first image")
+            else:
+                self._update_preview()
             
+    def _load_page_on_demand(self, index: int) -> None:
+        """Load a page/image that was skipped during initial preload."""
+        if self.input_type == "pdf":
+            try:
+                with fitz_open(self.input_path) as doc:
+                    pix = doc[index].get_pixmap(dpi=200, colorspace=fitz_csRGB, alpha=False)
+                    image = PIL_Image.frombytes("RGB", (pix.width, pix.height), pix.samples)
+                    self.available_pages[index] = np.array(image)
+            except Exception as e:
+                logger.error(f"Failed to load PDF page {index}: {e}")
+        elif self.input_type == "folder" and index < len(self._folder_image_files):
+            try:
+                img = PIL_Image.open(self._folder_image_files[index])
+                if getattr(img, "is_animated", False):
+                    try:
+                        img.seek(0)
+                    except Exception:
+                        pass
+                img = img.convert("RGB")
+                self.available_pages[index] = np.array(img)
+            except Exception as e:
+                logger.error(f"Failed to load image {self._folder_image_files[index]}: {e}")
+
     def _on_page_changed(self, index: int) -> None:
         if 0 <= index < len(self.available_pages):
+            if self.available_pages[index] is None:
+                self._load_page_on_demand(index)
+            if self.available_pages[index] is None:
+                self.original_image = None
+                self._show_preview_message("Failed to load the selected page")
+                self._update_rotation_display()
+                return
             self.original_image = self.available_pages[index]
             # keep current rotation when changing pages
             self._update_preview()
