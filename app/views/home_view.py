@@ -326,7 +326,7 @@ class HomeView(QWidget):
 
     def open_documentation(self) -> None:
         """open documentation link in browser and show info bar"""
-        url = QUrl("https://textum-ocr.github.io/")
+        url = QUrl("https://textum.codeberg.page/")
         if QDesktopServices.openUrl(url):
             InfoBar.success(
                 title="Documentation",

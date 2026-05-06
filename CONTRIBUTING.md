@@ -2,12 +2,13 @@
 
 ## Cloning
 
-Clone this repository via ssh or https and make sure you have set-up git lfs locally. The model weights for Kosmos2.5 (OCR) and TrOCR (HTR) are kept in git lfs storage.
+Clone this repository via ssh or https. Model weights are not stored in this repository; after setting up your environment, download them with `python scripts/fetch_models.py -p ./resources`.
 
 ## Branch Workflow
 
-- **`develop`** is the default branch. All ongoing development happens here.
-- **`main`** is the release branch. It only contains stable, versioned releases.
+- **`main`** is the default branch.
+- Create feature branches from `main` for all changes.
+- Open merge requests from feature branches back into `main`.
 
 ## Getting changes into `main`
 

@@ -1,6 +1,5 @@
 # Textum
-- documentation: https://textum-ocr.github.io/
-- this repository requires [git lfs](https://git-lfs.com/)
+- documentation: https://textum.codeberg.page/
 
 handwritten and printed text recognition application using PySide6 and transformers.
 
@@ -8,7 +7,7 @@ handwritten and printed text recognition application using PySide6 and transform
 
 ## 🛠️ try it out
 
-right now, the simplest way to try Textum is to clone this repo locally (be aware that git lfs clones can take a while!), install the dev dependencies via the commands described [here](#setup-environment). and then running `python textum.py` from the venv.
+right now, the simplest way to try Textum is to clone this repo locally, install the dev dependencies via the commands described [here](#setup-environment), download the required model weights with `python scripts/fetch_models.py -p resources`, and then run `python textum.py` from the venv.
 
 sadly, we do not have hosting for the compiled binaries yet, because it's quite difficult to find a place that will host tens of gigabyte for free.
 
@@ -16,7 +15,7 @@ sadly, we do not have hosting for the compiled binaries yet, because it's quite 
 
 ## what it does
 - processes single images, PDFs, or folders of images
-- recognizes printed text using Kosmos2.5
+- recognizes printed text using Kosmos2.5 (tested on latin scripts)
 - recognizes handwritten text using TrOCR (after segmenting with YOLO)
 - supports German, English, Dutch languages for unkown words highlighting 
 - provides interactive side-by-side review interface for corrections
@@ -36,17 +35,21 @@ sadly, we do not have hosting for the compiled binaries yet, because it's quite 
 - create a new venv: `python -m venv .venv-linux` with python 3.13
 - activate venv: `source .venv-linux/bin/activate`
 - install deps: `pip install -r requirements.txt`
+- download models: `python scripts/fetch_models.py -p resources`
 - run app: `python textum.py` in dev env
 
 ### windows
 for windows a script is provided that handles setup:
 - make sure your system python is 3.12 or override the relevant section in the script.
 - `.\build_and_run.ps1 -Install` to setup venv and install dependencies
+- `python scripts/fetch_models.py -p resources` to download the required models into `resources/models/`
 - `.\build_and_run.ps1 -Run` to run in dev env
 
 ## models
 
-pretrained models are required and must be placed in `resources/models/`:
+pretrained models are required, are not included in this repository, and must be placed in `resources/models/`.
+
+from the repository root, run `python scripts/fetch_models.py -p resources` to download all required model files from Hugging Face into the expected directories.
 
 ### kosmos-2.5
 - https://huggingface.co/microsoft/kosmos-2.5
@@ -67,8 +70,6 @@ pretrained models are required and must be placed in `resources/models/`:
 - location: `resources/models/yolo/`
 - files: `yolov9-lines.pt`, `yolov9-regions.pt`
 - size: ~120MB each
-
-download the models from huggingface using git-lfs or the huggingface hub API. 
 
 ## building
 
