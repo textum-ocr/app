@@ -85,19 +85,16 @@ class StartJobDialog(QDialog):
         buttons_layout.setSpacing(8)  # add spacing between input type buttons
         self.single_image_btn = PrimaryPushButton("Single Image", self)
         self.single_image_btn.setIcon(FluentIcon.PHOTO)
-        self.single_image_btn.setCheckable(True)
         self.single_image_btn.setCursor(Qt.CursorShape.PointingHandCursor)
         self.single_image_btn.clicked.connect(lambda: self.select_input_type("single_image"))
         
         self.pdf_btn = PrimaryPushButton("PDF File", self)
         self.pdf_btn.setIcon(FluentIcon.DOCUMENT)
-        self.pdf_btn.setCheckable(True)
         self.pdf_btn.setCursor(Qt.CursorShape.PointingHandCursor)
         self.pdf_btn.clicked.connect(lambda: self.select_input_type("pdf"))
         
         self.folder_btn = PrimaryPushButton("Image Folder", self)
         self.folder_btn.setIcon(FluentIcon.FOLDER)
-        self.folder_btn.setCheckable(True)
         self.folder_btn.setCursor(Qt.CursorShape.PointingHandCursor)
         self.folder_btn.clicked.connect(lambda: self.select_input_type("folder"))
         
@@ -212,20 +209,6 @@ class StartJobDialog(QDialog):
         # If user cancelled file dialog, return without changing anything
         if not selected_path:
             return
-            
-        # Update UI state
-        # uncheck all buttons first
-        self.single_image_btn.setChecked(False)
-        self.pdf_btn.setChecked(False) 
-        self.folder_btn.setChecked(False)
-        
-        # check the selected one
-        if input_type == "single_image":
-            self.single_image_btn.setChecked(True)
-        elif input_type == "pdf":
-            self.pdf_btn.setChecked(True)
-        elif input_type == "folder":
-            self.folder_btn.setChecked(True)
             
         # Store selections
         self.selected_type = input_type
