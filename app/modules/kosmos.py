@@ -143,6 +143,7 @@ def _run_ocr_on_image_path(image_path: str, model, processor, device: str, dtype
         return {
             "lines": [f"Could not extract text. {str(e)}"],
             "original_annotated": [],
+            "line_map": [],
             "image_path": image_path,
             "error": str(e)
         }
@@ -168,10 +169,29 @@ def _run_ocr_on_pil_image(image: PIL_Image.Image, model, processor, device: str,
         scale_width = raw_width / width
         inputs = {k: v.to(device) if v is not None else None for k, v in inputs.items()}
         inputs["flattened_patches"] = inputs["flattened_patches"].to(dtype)
-        
+
+        # Workaround for a bug in transformers' Kosmos2_5TextSinusoidalPositionalEmbedding:
+        # the resize guard in forward() computes max_pos using past_key_values_length=0 (hardcoded
+        # by the caller), so it never triggers during cached decoding. The actual position IDs are
+        # absolute indices into the full sequence and grow past the initial table size of 4098 after
+        # ~2044 generated tokens, causing an "index out of range in self" IndexError.
+        # Fix: pre-expand the table here to cover prompt length + max_new_tokens before generation.
+        max_new_tokens = 4096
+        _max_seq = inputs["input_ids"].shape[1] + max_new_tokens
+        # modify embed positions in place
+        _embed_pos = model.text_model.model.embed_positions
+        _required_size = _max_seq + _embed_pos.padding_idx + 1
+        if _required_size > _embed_pos.weights.size(0):
+            _embed_pos.make_weights(
+                _required_size + _embed_pos.offset,
+                _embed_pos.embedding_dim,
+                _embed_pos.padding_idx,
+            )
+            logger.debug(f"expanded position embedding table to {_required_size + _embed_pos.offset} entries")
+
         # disable gradient computation to prevent memory accumulation
         with no_grad():
-            generated_ids = model.generate(**inputs, max_new_tokens=4096)
+            generated_ids = model.generate(**inputs, max_new_tokens=max_new_tokens)
         
         generated_text = processor.batch_decode(generated_ids, skip_special_tokens=True)
         output = post_process_kosmos(generated_text[0], scale_height, scale_width)
@@ -180,10 +200,11 @@ def _run_ocr_on_pil_image(image: PIL_Image.Image, model, processor, device: str,
         return output
     except Exception as e:
         logger.error(f"Failed to run OCR on image: {e}")
-        # Return a minimal result structure that matches what post_process_kosmos would return
+        # Return a minimal result structure in the v2-compatible OCR shape.
         return {
             "lines": [f"Could not extract text. {str(e)}"],
             "original_annotated": [],
+            "line_map": [],
             "image_path": None,  # Will be set to correct path by calling function
             "error": str(e)
         }
@@ -243,6 +264,7 @@ def run_kosmos_single_image(image_path: str, output_dir: str, page_num: int = 1,
                 results.append({
                     "lines": [f"processing error: {str(e)}"],
                     "original_annotated": [],
+                    "line_map": [],
                     "page_id": info["page_id"],
                     "image_path": info["image_path"],
                     "error": str(e)
@@ -295,6 +317,7 @@ def run_kosmos_image_folder(folder_path: str, output_dir: str, language: str = "
                 results.append({
                     "lines": [f"processing error: {str(e)}"],
                     "original_annotated": [],
+                    "line_map": [],
                     "page_id": info["page_id"],
                     "image_path": info["image_path"],
                     "error": str(e)
@@ -386,6 +409,7 @@ def run_kosmos_pdf(pdf_path: str, output_dir: str, language: str = "Unset", doub
                 results.append({
                     "lines": [f"processing error: {str(e)}"],
                     "original_annotated": [],
+                    "line_map": [],
                     "page_id": info["page_id"],
                     "image_path": info["image_path"],
                     "error": str(e)

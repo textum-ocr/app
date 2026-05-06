@@ -174,6 +174,7 @@ def _run_trocr_on_lines(lines: List[Dict[str, Any]], model, processor, device: s
         final_result = {
             "lines": text_lines,
             "original_annotated": results,
+            "line_map": [result["line_id"] for result in results],
             "image_path": None,  # will be set by calling function
             "error": None
         }
@@ -188,6 +189,7 @@ def _run_trocr_on_lines(lines: List[Dict[str, Any]], model, processor, device: s
         return {
             "lines": [f"trocr processing error: {str(e)}"],
             "original_annotated": [],
+            "line_map": [],
             "image_path": None,
             "error": str(e)
         }
@@ -261,6 +263,7 @@ def _process_page_info(page_info: List[Dict[str, Any]], model, processor, device
             results.append({
                 "lines": [f"processing error: {str(e)}"],
                 "original_annotated": [],
+                "line_map": [],
                 "page_id": info["page_id"],
                 "image_path": info["image_path"],
                 "error": str(e)
@@ -303,6 +306,7 @@ def run_trocr_single_image(image_path: str, output_dir: str, page_num: int = 1, 
         return [{
             "lines": [f"trocr processing error: {str(e)}"],
             "original_annotated": [],
+            "line_map": [],
             "page_id": f"PAGE{page_num}",
             "image_path": image_path,
             "error": str(e)
