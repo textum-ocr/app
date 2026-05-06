@@ -122,6 +122,16 @@ class JobControlView(QWidget):
 
         self._build_ui()
         self._configure_timers()
+        self._connect_controller_signals()
+
+    def _connect_controller_signals(self) -> None:
+        """Subscribe to controller events that require a visible list refresh."""
+        if self.job_controller is None:
+            return
+
+        refresh_signal = getattr(self.job_controller, "refresh_requested", None)
+        if refresh_signal is not None:
+            refresh_signal.connect(self._on_controller_refresh_requested)
 
     def _build_ui(self) -> None:
         """Construct the jobs panel, list, and header controls."""
@@ -277,6 +287,10 @@ class JobControlView(QWidget):
 
         self.job_delegate.advance_running_animation()
         self.jobs_list.viewport().update()
+
+    def _on_controller_refresh_requested(self) -> None:
+        """Force a fresh jobs snapshot after controller-side state changes."""
+        self.force_immediate_refresh()
 
     def force_immediate_refresh(self, reset_pagination: bool = False) -> None:
         """Request an immediate refresh, optionally resetting pagination."""

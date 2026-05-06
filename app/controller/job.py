@@ -180,6 +180,8 @@ class JobWorker(QThread):
 
 class JobController(QObject):
     """Controller for managing job workers"""
+    refresh_requested = Signal()
+
     def __init__(self, settings=None):
         super().__init__()
         self.settings = settings or Settings()
@@ -309,6 +311,7 @@ class JobController(QObject):
             except Exception:
                 pass
             self.try_start_pending_jobs()
+            self.refresh_requested.emit()
             return
         # set json_path as well
         cache_dir = os.path.join(self.settings.working_directory, "jobs")
@@ -322,6 +325,7 @@ class JobController(QObject):
             pass
 
         self.try_start_pending_jobs()
+        self.refresh_requested.emit()
         
         # play notification sound if enabled
         self._play_notification_sound()
@@ -353,6 +357,7 @@ class JobController(QObject):
             pass
 
         self.try_start_pending_jobs()
+        self.refresh_requested.emit()
 
     def _play_notification_sound(self) -> None:
         """play notification sound when job completes"""
