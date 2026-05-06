@@ -18,7 +18,9 @@ from app.views.settings_view import SettingsView
 from app.utils.resource_path import get_resource_path
 import sys
 import logging
+from logging.handlers import RotatingFileHandler
 from app.controller.job import JobController
+from app.utils.log_context import JobIdFilter
 from app.models.settings import Settings
 from app.models.job_db import JobDB
 
@@ -87,8 +89,8 @@ if __name__ == "__main__":
         pass
 
     root_logger = logging.getLogger()
-    root_logger.setLevel(logging.INFO)
-    formatter = logging.Formatter('[%(asctime)s] %(name)s %(levelname)s: %(message)s')
+    root_logger.setLevel(logging.DEBUG if settings.debug_logging else logging.INFO)
+    formatter = logging.Formatter('[%(asctime)s] [%(job_id)s] %(name)s %(levelname)s: %(message)s')
 
     # stdout handler
     has_stdout = any(
@@ -98,17 +100,19 @@ if __name__ == "__main__":
     if not has_stdout:
         stdout_handler = logging.StreamHandler(sys.stdout)
         stdout_handler.setFormatter(formatter)
+        stdout_handler.addFilter(JobIdFilter())
         root_logger.addHandler(stdout_handler)
 
-    # file handler
+    # rotating file handler (5 MB per file, keep 3 backups)
     log_path = os.path.join(settings.working_directory, 'log.txt')
     has_file = any(
-        isinstance(h, logging.FileHandler) and getattr(h, 'baseFilename', None) == log_path
+        isinstance(h, logging.FileHandler) and getattr(h, 'baseFilename', None) == os.path.abspath(log_path)
         for h in root_logger.handlers
     )
     if not has_file:
-        file_handler = logging.FileHandler(log_path)
+        file_handler = RotatingFileHandler(log_path, maxBytes=5 * 1024 * 1024, backupCount=3)
         file_handler.setFormatter(formatter)
+        file_handler.addFilter(JobIdFilter())
         root_logger.addHandler(file_handler)
 
     logging.getLogger("main").info(f"===== NEW APP RUN =====")

@@ -122,3 +122,12 @@ class Settings:
     def enable_notification_sound(self, value: bool) -> None:
         self.settings["enable_notification_sound"] = bool(value)
         self.save()
+
+    @property
+    def debug_logging(self) -> bool:
+        return self.settings.get("debug_logging", False)
+
+    @debug_logging.setter
+    def debug_logging(self, value: bool) -> None:
+        self.settings["debug_logging"] = bool(value)
+        self.save()

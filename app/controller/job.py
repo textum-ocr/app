@@ -6,6 +6,7 @@ from app.modules.kosmos import run_kosmos_single_image, run_kosmos_image_folder,
 from app.modules.trocr import run_trocr_single_image, run_trocr_image_folder, run_trocr_pdf
 from app.utils.resource_path import get_resource_path
 from app.utils.file_io import atomic_write_json
+from app.utils.log_context import set_job_id, reset_job_id
 from app.models.job_result import save_job, build_fresh_page_result
 import os
 import json
@@ -39,10 +40,17 @@ class JobWorker(QThread):
         self._should_stop = True
 
     def run(self):
-        logger.info(f"[JobWorker] Starting job {self.job_id} (type: {self.job_type}) on input path {self.input_path}")
+        token = set_job_id(self.job_id)
+        try:
+            self._run()
+        finally:
+            reset_job_id(token)
+
+    def _run(self):
+        logger.info(f"starting job (type: {self.job_type}) on input path {self.input_path}")
         try:
             if self._should_stop:
-                logger.info(f"[JobWorker] Job {self.job_id} was cancelled before start.")
+                logger.info("job was cancelled before start.")
                 self.finished.emit(self.job_id)
                 return
 
@@ -54,7 +62,7 @@ class JobWorker(QThread):
             # route to appropriate engine based on job type
             if self.job_type == "handwritten":
                 # TrOCR with YOLO segmentation for handwritten text
-                logger.info(f"[JobWorker] Using TrOCR for handwritten text recognition")
+                logger.info("using TrOCR for handwritten text recognition")
                 if self.input_type == "single_image":
                     result = run_trocr_single_image(
                         self.input_path, 
@@ -90,7 +98,7 @@ class JobWorker(QThread):
                     raise RuntimeError(f"unknown input_type: {self.input_type}")
             else:
                 # Kosmos for printed text
-                logger.info(f"[JobWorker] Using Kosmos for printed text recognition")
+                logger.info("using Kosmos for printed text recognition")
                 if self.input_type == "single_image":
                     result = run_kosmos_single_image(
                         self.input_path, 
@@ -123,7 +131,7 @@ class JobWorker(QThread):
                     raise RuntimeError(f"unknown input_type: {self.input_type}")
 
             if result is None or self._should_stop:
-                logger.info(f"[JobWorker] Job {self.job_id} cancelled; skipping result write.")
+                logger.info("job cancelled; skipping result write.")
                 self.finished.emit(self.job_id)
                 return
             
@@ -133,7 +141,7 @@ class JobWorker(QThread):
             import psutil
             process = psutil.Process(os.getpid())
             mem_before_write = process.memory_info().rss / 1024 / 1024  # MB
-            logger.info(f"[JobWorker] Job {self.job_id} writing results to disk (RAM: {mem_before_write:.1f}MB)")
+            logger.debug(f"writing results to disk (RAM: {mem_before_write:.1f}MB)")
             
             # Wrap raw OCR page list into the v2 schema.
             # Each page is freshly OCR'd (no user edits) so line_map is identity.
@@ -161,15 +169,13 @@ class JobWorker(QThread):
             gc.collect()
             
             mem_after_result_free = process.memory_info().rss / 1024 / 1024  # MB
-            logger.info(f"[JobWorker] Job {self.job_id} freed results from memory, freed {mem_before_write - mem_after_result_free:.1f}MB, now at {mem_after_result_free:.1f}MB")
+            logger.debug(f"freed results from memory, freed {mem_before_write - mem_after_result_free:.1f}MB, now at {mem_after_result_free:.1f}MB")
             
             
-            logger.info(f"[JobWorker] Job {self.job_id} completed successfully. Result written to {result_path}")
+            logger.info(f"job completed successfully. Result written to {result_path}")
             self.finished.emit(self.job_id)
         except Exception as e:
-            # valuable for debugging
-            import traceback
-            logger.error(f"[JobWorker] Job {self.job_id} failed: {e}\n" + traceback.format_exc())
+            logger.error(f"job failed: {e}", exc_info=True)
             self.failed.emit(self.job_id, str(e))
 
 class JobController(QObject):
@@ -189,7 +195,7 @@ class JobController(QObject):
         try:
             jobs = self.job_db.list_jobs()
         except Exception as e:
-            logger.warning(f"[JobController] Could not load jobs for startup recovery: {e}")
+            logger.warning(f"Could not load jobs for startup recovery: {e}")
             return
 
         orphaned = [j for j in jobs if getattr(j, 'status', None) == 'running']
@@ -203,10 +209,10 @@ class JobController(QObject):
                     "json_path": None,
                 })
             except Exception as e:
-                logger.warning(f"[JobController] Failed to recover orphaned running job {getattr(job, 'id', '?')}: {e}")
+                logger.warning(f"Failed to recover orphaned running job {getattr(job, 'id', '?')}: {e}")
 
         if orphaned:
-            logger.info(f"[JobController] Recovered {len(orphaned)} orphaned running job(s) to pending on startup.")
+            logger.info(f"Recovered {len(orphaned)} orphaned running job(s) to pending on startup.")
 
     def try_start_pending_jobs(self) -> int:
         """fill free worker slots with pending jobs"""
@@ -237,14 +243,14 @@ class JobController(QObject):
                 started_count += 1
 
         if started_count > 0:
-            logger.info(f"[JobController] Auto-started {started_count} pending job(s).")
+            logger.info(f"Auto-started {started_count} pending job(s).")
         return started_count
 
     def start_job(self, job_id) -> bool:
-        logger.info(f"[JobController] Request to start job {job_id}")
+        logger.info(f"request to start job {job_id}")
         job = self.job_db.get_job(job_id)
         if not job:
-            logger.error(f"[JobController] Job {job_id} not found in DB.")
+            logger.error(f"job {job_id} not found in DB.")
             return False
         # enforce max concurrent jobs
         # reload settings to pick up changes made from settings view
@@ -255,7 +261,7 @@ class JobController(QObject):
         running_count = sum(1 for j in self.job_db.list_jobs() if getattr(j, 'status', None) == 'running')
         max_allowed = self.settings.max_concurrent_jobs
         if running_count >= max_allowed:
-            logger.info(f"[JobController] Concurrency limit reached ({running_count}/{max_allowed}). Not starting job {job_id}.")
+            logger.info(f"concurrency limit reached ({running_count}/{max_allowed}). Not starting job {job_id}.")
             return False
         self.job_db.update_job(job_id, {
             "status": "running",
@@ -274,7 +280,7 @@ class JobController(QObject):
         self.workers[job_id] = worker
         worker.finished.connect(lambda jid: self._on_job_finished(jid))
         worker.failed.connect(lambda jid, err: self._on_job_failed(jid, err))
-        logger.info(f"[JobController] Starting worker thread for job {job_id}")
+        logger.info(f"starting worker thread for job {job_id}")
         worker.start()
         return True
 
@@ -282,17 +288,17 @@ class JobController(QObject):
         worker = self.workers.get(job_id)
         if worker is not None:
             # do not remove worker from self.workers here; cleanup is handled in _on_job_finished
-            logger.info(f"[JobController] Sending stop signal to worker for job {job_id} and setting status=cancelled.")
+            logger.info(f"sending stop signal to worker for job {job_id} and setting status=cancelled.")
             self.job_db.update_job(job_id, {"status": "cancelled", "end_time": datetime.now().isoformat()})
             worker.stop()
-            logger.info(f"[JobController] Job {job_id} was stopped. QThread returned.")
+            logger.info(f"job {job_id} was stopped. QThread returned.")
         else:
             self.job_db.update_job(job_id, {"status": "cancelled", "end_time": datetime.now().isoformat()})
-            logger.warning(f"[JobController] No running worker found for job {job_id} to stop. set status=cancelled anyways.")
+            logger.warning(f"no running worker found for job {job_id} to stop. set status=cancelled anyways.")
             self.try_start_pending_jobs()
 
     def _on_job_finished(self, job_id):
-        logger.info(f"[JobController] Job {job_id} marked as complete.")
+        logger.info(f"job {job_id} marked as complete.")
         job = self.job_db.get_job(job_id)
         # if job was cancelled or already marked error, don't overwrite
         if job and getattr(job, 'status', None) in {"cancelled", "error"}:
@@ -321,7 +327,7 @@ class JobController(QObject):
         self._play_notification_sound()
 
     def _on_job_failed(self, job_id, error):
-        logger.error(f"[JobController] Job {job_id} failed with error: {error}")
+        logger.error(f"job {job_id} failed with error: {error}")
         job = self.job_db.get_job(job_id)
         if job and getattr(job, 'status', None) == "cancelled":
             worker = self.workers.pop(job_id, None)

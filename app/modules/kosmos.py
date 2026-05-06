@@ -10,6 +10,17 @@ from app.utils.model_lock import acquire_model_lock_with_cancellation
 
 logger = logging.getLogger("Kosmos")
 
+
+class _SuppressGenerationMixinWarning(logging.Filter):
+    def filter(self, record: logging.LogRecord) -> bool:
+        message = record.getMessage()
+        return "has generative capabilities, as `prepare_inputs_for_generation` is explicitly defined" not in message
+
+
+# Transformers emits this future deprecation warning from its own logger during Kosmos
+# model class inspection. patch out the noise from stdout until it's fixed upstream
+logging.getLogger("transformers.modeling_utils").addFilter(_SuppressGenerationMixinWarning())
+
 # global lock to prevent concurrent model loading (prevents meta tensor race condition)
 _model_load_lock = Lock()
 
@@ -297,7 +308,7 @@ def run_kosmos_image_folder(folder_path: str, output_dir: str, language: str = "
         
         # track object counts to detect leaks
         initial_obj_count = len(gc.get_objects())
-        logger.info(f"run_kosmos_image_folder: starting with {initial_obj_count} python objects")
+        logger.debug(f"run_kosmos_image_folder: starting with {initial_obj_count} python objects")
         
         for i, info in enumerate(page_info, start=1):
             if should_stop_check and should_stop_check():
@@ -305,7 +316,7 @@ def run_kosmos_image_folder(folder_path: str, output_dir: str, language: str = "
                 break
 
             mem_before = process.memory_info().rss / 1024 / 1024  # MB
-            logger.info(f"run_kosmos_image_folder: running ocr on image {i}/{len(page_info)}: {info['image_path']} (RAM: {mem_before:.1f}MB)")
+            logger.debug(f"run_kosmos_image_folder: running ocr on image {i}/{len(page_info)}: {info['image_path']} (RAM: {mem_before:.1f}MB)")
             
             try:
                 result = _run_ocr_on_image_path(info["image_path"], model, processor, device, dtype, language)
@@ -324,7 +335,7 @@ def run_kosmos_image_folder(folder_path: str, output_dir: str, language: str = "
                 })
             
             mem_after = process.memory_info().rss / 1024 / 1024  # MB
-            logger.info(f"run_kosmos_image_folder: completed image {i}, RAM: {mem_after:.1f}MB (delta: +{mem_after-mem_before:.1f}MB)")
+            logger.debug(f"run_kosmos_image_folder: completed image {i}, RAM: {mem_after:.1f}MB (delta: +{mem_after-mem_before:.1f}MB)")
             
             # light cleanup after every image
             gc.collect()
@@ -333,7 +344,7 @@ def run_kosmos_image_folder(folder_path: str, output_dir: str, language: str = "
             if i % 5 == 0:
                 mem_before_cleanup = process.memory_info().rss / 1024 / 1024
                 obj_count = len(gc.get_objects())
-                logger.info(f"run_kosmos_image_folder: cleaning up memory after processing {i} images (RAM: {mem_before_cleanup:.1f}MB, objects: {obj_count})")
+                logger.debug(f"run_kosmos_image_folder: cleaning up memory after processing {i} images (RAM: {mem_before_cleanup:.1f}MB, objects: {obj_count})")
                 
                 # clear model caches if they exist
                 if hasattr(model, 'clear_cache'):
@@ -351,11 +362,11 @@ def run_kosmos_image_folder(folder_path: str, output_dir: str, language: str = "
                 
                 mem_after_cleanup = process.memory_info().rss / 1024 / 1024
                 obj_count_after = len(gc.get_objects())
-                logger.info(f"run_kosmos_image_folder: cleanup freed {mem_before_cleanup - mem_after_cleanup:.1f}MB, now at {mem_after_cleanup:.1f}MB, objects: {obj_count_after} (+{obj_count_after - initial_obj_count})")
+                logger.debug(f"run_kosmos_image_folder: cleanup freed {mem_before_cleanup - mem_after_cleanup:.1f}MB, now at {mem_after_cleanup:.1f}MB, objects: {obj_count_after} (+{obj_count_after - initial_obj_count})")
         
         final_obj_count = len(gc.get_objects())
         final_mem = process.memory_info().rss / 1024 / 1024
-        logger.info(f"run_kosmos_image_folder: finished, RAM: {final_mem:.1f}MB, objects: {final_obj_count} (+{final_obj_count - initial_obj_count} from start)")
+        logger.debug(f"run_kosmos_image_folder: finished, RAM: {final_mem:.1f}MB, objects: {final_obj_count} (+{final_obj_count - initial_obj_count} from start)")
         
         return results
     finally:
@@ -390,7 +401,7 @@ def run_kosmos_pdf(pdf_path: str, output_dir: str, language: str = "Unset", doub
         
         # track object counts to detect leaks
         initial_obj_count = len(gc.get_objects())
-        logger.info(f"run_kosmos_pdf: starting with {initial_obj_count} python objects")
+        logger.debug(f"run_kosmos_pdf: starting with {initial_obj_count} python objects")
         
         for i, info in enumerate(page_info, start=1):
             if should_stop_check and should_stop_check():
@@ -398,7 +409,7 @@ def run_kosmos_pdf(pdf_path: str, output_dir: str, language: str = "Unset", doub
                 break
 
             mem_before = process.memory_info().rss / 1024 / 1024  # MB
-            logger.info(f"run_kosmos_pdf: running ocr on image {i}/{len(page_info)}: {info['image_path']} (RAM: {mem_before:.1f}MB)")
+            logger.debug(f"run_kosmos_pdf: running ocr on image {i}/{len(page_info)}: {info['image_path']} (RAM: {mem_before:.1f}MB)")
             try:
                 result = _run_ocr_on_image_path(info["image_path"], model, processor, device, dtype, language)
                 result["page_id"] = info["page_id"]
@@ -416,7 +427,7 @@ def run_kosmos_pdf(pdf_path: str, output_dir: str, language: str = "Unset", doub
                 })
         
             mem_after = process.memory_info().rss / 1024 / 1024  # MB
-            logger.info(f"run_kosmos_pdf: completed image {i}, RAM: {mem_after:.1f}MB (delta: +{mem_after-mem_before:.1f}MB)")
+            logger.debug(f"run_kosmos_pdf: completed image {i}, RAM: {mem_after:.1f}MB (delta: +{mem_after-mem_before:.1f}MB)")
             
             # light cleanup after every image - clear model internal state
             if hasattr(model, 'clear_cache'):
@@ -431,7 +442,7 @@ def run_kosmos_pdf(pdf_path: str, output_dir: str, language: str = "Unset", doub
             if i % 5 == 0:
                 mem_before_cleanup = process.memory_info().rss / 1024 / 1024
                 obj_count = len(gc.get_objects())
-                logger.info(f"run_kosmos_pdf: cleaning up memory after processing {i} images (RAM: {mem_before_cleanup:.1f}MB, objects: {obj_count})")
+                logger.debug(f"run_kosmos_pdf: cleaning up memory after processing {i} images (RAM: {mem_before_cleanup:.1f}MB, objects: {obj_count})")
                 
                 # force model to release any cached computations
                 import torch
@@ -445,11 +456,11 @@ def run_kosmos_pdf(pdf_path: str, output_dir: str, language: str = "Unset", doub
                 
                 mem_after_cleanup = process.memory_info().rss / 1024 / 1024
                 obj_count_after = len(gc.get_objects())
-                logger.info(f"run_kosmos_pdf: cleanup freed {mem_before_cleanup - mem_after_cleanup:.1f}MB, now at {mem_after_cleanup:.1f}MB, objects: {obj_count_after} (+{obj_count_after - initial_obj_count})")
+                logger.debug(f"run_kosmos_pdf: cleanup freed {mem_before_cleanup - mem_after_cleanup:.1f}MB, now at {mem_after_cleanup:.1f}MB, objects: {obj_count_after} (+{obj_count_after - initial_obj_count})")
         
         final_obj_count = len(gc.get_objects())
         final_mem = process.memory_info().rss / 1024 / 1024
-        logger.info(f"run_kosmos_pdf: finished, RAM: {final_mem:.1f}MB, objects: {final_obj_count} (+{final_obj_count - initial_obj_count} from start)")
+        logger.debug(f"run_kosmos_pdf: finished, RAM: {final_mem:.1f}MB, objects: {final_obj_count} (+{final_obj_count - initial_obj_count} from start)")
         
         return results
     finally:

@@ -1,3 +1,4 @@
+import logging
 from PySide6.QtWidgets import QWidget, QVBoxLayout, QHBoxLayout, QFileDialog, QSizePolicy, QFrame
 from PySide6.QtCore import Qt, QUrl
 from PySide6.QtGui import QDesktopServices
@@ -35,6 +36,7 @@ class SettingsView(QWidget):
             "notification_sound",
             "max_concurrent_jobs",
             "application_log",
+            "debug_logging",
             "divider_advanced",  # divider before advanced options
             "working_directory",
             "review_help_dialog",
@@ -72,6 +74,9 @@ class SettingsView(QWidget):
         
         # notification sound card
         self.cards["notification_sound"] = self._create_notification_sound_card()
+
+        # debug logging card
+        self.cards["debug_logging"] = self._create_debug_logging_card()
         
         # advanced options divider
         self.cards["divider_advanced"] = self._create_advanced_divider()
@@ -279,7 +284,35 @@ class SettingsView(QWidget):
         layout.addStretch()
         layout.addWidget(self.notification_sound_switch, 0, Qt.AlignVCenter)
         return card
-    
+
+    def _create_debug_logging_card(self) -> CardWidget:
+        """create debug logging card"""
+        card = CardWidget(self)
+        card.setSizePolicy(QSizePolicy.Preferred, QSizePolicy.Fixed)
+        layout = QHBoxLayout(card)
+        layout.setContentsMargins(12, 8, 12, 8)
+        layout.setSpacing(12)
+
+        text_layout = QVBoxLayout()
+        text_layout.setContentsMargins(0, 0, 0, 0)
+        text_layout.setSpacing(2)
+
+        title = StrongBodyLabel("Debug Logging", self)
+        desc = BodyLabel("Enable verbose debug-level logging. Includes per-image memory stats and internal algorithm details.", self)
+
+        text_layout.addWidget(title)
+        text_layout.addWidget(desc)
+
+        self.debug_logging_switch = SwitchButton(self)
+        self.debug_logging_switch.setToolTip("Enable debug logging")
+        self.debug_logging_switch.setChecked(self.settings.debug_logging)
+        self.debug_logging_switch.checkedChanged.connect(self._on_debug_logging_changed)
+
+        layout.addLayout(text_layout)
+        layout.addStretch()
+        layout.addWidget(self.debug_logging_switch, 0, Qt.AlignVCenter)
+        return card
+
     def _create_advanced_divider(self) -> QWidget:
         """create advanced options divider"""
         container = QWidget(self)
@@ -335,6 +368,20 @@ class SettingsView(QWidget):
         InfoBar.success(
             title="Settings Updated",
             content=f"{'Enabled' if is_checked else 'Disabled'} notification sound for job completion.",
+            position=InfoBarPosition.TOP,
+            parent=self,
+            duration=5000
+        )
+
+    def _on_debug_logging_changed(self, is_checked: bool) -> None:
+        self.settings.debug_logging = is_checked
+        import logging
+        root_logger = logging.getLogger()
+        root_logger.setLevel(logging.DEBUG if is_checked else logging.INFO)
+        root_logger.info(f"debug logging {'enabled' if is_checked else 'disabled'} via settings")
+        InfoBar.success(
+            title="Settings Updated",
+            content=f"Debug logging {'enabled' if is_checked else 'disabled'}.",
             position=InfoBarPosition.TOP,
             parent=self,
             duration=5000
