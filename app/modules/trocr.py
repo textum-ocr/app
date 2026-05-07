@@ -8,6 +8,7 @@ from PIL import Image as PIL_Image
 from transformers import TrOCRProcessor, VisionEncoderDecoderModel
 from app.utils.resource_path import get_resource_path
 from app.utils.model_lock import acquire_model_lock_with_cancellation
+from app.utils.log_context import set_page_id, reset_page_id
 from .postprocessing import apply_language_processing
 from .preprocessing import enhance_contrast_for_ocr, preprocess_single_image, preprocess_image_folder, preprocess_pdf_file, add_page_identifiers
 from .yolo_segmentation import segment_lines_from_path_yolo
@@ -222,9 +223,11 @@ def _process_page_info(page_info: List[Dict[str, Any]], model, processor, device
             logger.info("trocr page processing cancelled")
             return results
 
+        page_token = set_page_id(str(info["page_id"]))
         logger.info(f"{log_prefix} {i}/{len(page_info)}: {info['image_path']}")
 
         try:
+            logger.info(f"page OCR started: {info['image_path']}")
             # segment lines using YOLO on ORIGINAL image (not OCR-enhanced)
             # yolo uses its own stroke enhancement, OCR enhancement comes later
             # lower line_confidence to catch more weak/faint handwritten lines
@@ -256,6 +259,7 @@ def _process_page_info(page_info: List[Dict[str, Any]], model, processor, device
             result["page_id"] = info["page_id"]
             result["image_path"] = info["image_path"]
             results.append(result)
+            logger.info(f"page OCR finished ({len(result.get('lines') or [])} line(s))")
 
         except Exception as e:
             logger.error(f"failed to process page {info['image_path']}: {e}")
@@ -268,6 +272,9 @@ def _process_page_info(page_info: List[Dict[str, Any]], model, processor, device
                 "image_path": info["image_path"],
                 "error": str(e)
             })
+            logger.warning("page OCR finished with error")
+        finally:
+            reset_page_id(page_token)
 
     return results
 

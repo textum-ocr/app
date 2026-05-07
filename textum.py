@@ -90,7 +90,7 @@ if __name__ == "__main__":
 
     root_logger = logging.getLogger()
     root_logger.setLevel(logging.DEBUG if settings.debug_logging else logging.INFO)
-    formatter = logging.Formatter('[%(asctime)s] [%(job_id)s] %(name)s %(levelname)s: %(message)s')
+    formatter = logging.Formatter('[%(asctime)s] [%(job_scope)s] %(name)s %(levelname)s: %(message)s')
 
     # stdout handler
     has_stdout = any(

@@ -58,6 +58,10 @@ class JobWorker(QThread):
                 return self._should_stop
 
             os.makedirs(self.images_out_dir, exist_ok=True)
+            if self.selected_rotation > 0:
+                logger.info(f"applying user-specified rotation for job: {self.selected_rotation} degrees")
+            else:
+                logger.info("no user-specified rotation for job")
             
             # route to appropriate engine based on job type
             if self.job_type == "handwritten":

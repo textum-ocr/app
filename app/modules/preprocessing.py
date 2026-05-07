@@ -77,18 +77,12 @@ def correct_orientation_and_skew(img: np.ndarray, selected_rotation: int = 0) ->
     """
     # apply user-specified rotation if requested
     if selected_rotation > 0:
-        logger.info(f"applying user-specified rotation: {selected_rotation} degrees")
-        
         if selected_rotation == 90:
             img = cv2.rotate(img, cv2.ROTATE_90_COUNTERCLOCKWISE)
         elif selected_rotation == 180:
             img = cv2.rotate(img, cv2.ROTATE_180)
         elif selected_rotation == 270:
             img = cv2.rotate(img, cv2.ROTATE_90_CLOCKWISE)
-        
-        logger.info(f"user rotation applied successfully")
-    else:
-        logger.info("no rotation applied (user selected 0 degrees)")
     
     return img
 

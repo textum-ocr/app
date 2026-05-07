@@ -7,6 +7,7 @@ import logging
 from threading import Lock
 from app.utils.resource_path import get_resource_path
 from app.utils.model_lock import acquire_model_lock_with_cancellation
+from app.utils.log_context import set_page_id, reset_page_id
 
 logger = logging.getLogger("Kosmos")
 
@@ -265,11 +266,14 @@ def run_kosmos_single_image(image_path: str, output_dir: str, page_num: int = 1,
             if should_stop_check and should_stop_check():
                 logger.info("kosmos page processing cancelled")
                 break
+            page_token = set_page_id(str(info["page_id"]))
             try:
+                logger.info(f"page OCR started: {info['image_path']}")
                 result = _run_ocr_on_image_path(info["image_path"], model, processor, device, dtype, language)
                 result["page_id"] = info["page_id"]
                 result["image_path"] = info["image_path"]
                 results.append(result)
+                logger.info(f"page OCR finished ({len(result.get('lines') or [])} line(s))")
             except Exception as e:
                 logger.error(f"failed to process page {info['image_path']}: {e}")
                 results.append({
@@ -280,6 +284,9 @@ def run_kosmos_single_image(image_path: str, output_dir: str, page_num: int = 1,
                     "image_path": info["image_path"],
                     "error": str(e)
                 })
+                logger.warning("page OCR finished with error")
+            finally:
+                reset_page_id(page_token)
         
         return results
     finally:
@@ -315,14 +322,17 @@ def run_kosmos_image_folder(folder_path: str, output_dir: str, language: str = "
                 logger.info("kosmos page processing cancelled")
                 break
 
+            page_token = set_page_id(str(info["page_id"]))
             mem_before = process.memory_info().rss / 1024 / 1024  # MB
             logger.debug(f"run_kosmos_image_folder: running ocr on image {i}/{len(page_info)}: {info['image_path']} (RAM: {mem_before:.1f}MB)")
             
             try:
+                logger.info(f"page OCR started: {info['image_path']}")
                 result = _run_ocr_on_image_path(info["image_path"], model, processor, device, dtype, language)
                 result["page_id"] = info["page_id"]
                 result["image_path"] = info["image_path"]
                 results.append(result)
+                logger.info(f"page OCR finished ({len(result.get('lines') or [])} line(s))")
             except Exception as e:
                 logger.error(f"failed to process page {info['image_path']}: {e}")
                 results.append({
@@ -333,9 +343,11 @@ def run_kosmos_image_folder(folder_path: str, output_dir: str, language: str = "
                     "image_path": info["image_path"],
                     "error": str(e)
                 })
+                logger.warning("page OCR finished with error")
             
             mem_after = process.memory_info().rss / 1024 / 1024  # MB
             logger.debug(f"run_kosmos_image_folder: completed image {i}, RAM: {mem_after:.1f}MB (delta: +{mem_after-mem_before:.1f}MB)")
+            reset_page_id(page_token)
             
             # light cleanup after every image
             gc.collect()
@@ -408,13 +420,16 @@ def run_kosmos_pdf(pdf_path: str, output_dir: str, language: str = "Unset", doub
                 logger.info("kosmos page processing cancelled")
                 break
 
+            page_token = set_page_id(str(info["page_id"]))
             mem_before = process.memory_info().rss / 1024 / 1024  # MB
             logger.debug(f"run_kosmos_pdf: running ocr on image {i}/{len(page_info)}: {info['image_path']} (RAM: {mem_before:.1f}MB)")
             try:
+                logger.info(f"page OCR started: {info['image_path']}")
                 result = _run_ocr_on_image_path(info["image_path"], model, processor, device, dtype, language)
                 result["page_id"] = info["page_id"]
                 result["image_path"] = info["image_path"]
                 results.append(result)
+                logger.info(f"page OCR finished ({len(result.get('lines') or [])} line(s))")
             except Exception as e:
                 logger.error(f"failed to process page {info['image_path']}: {e}")
                 results.append({
@@ -425,9 +440,11 @@ def run_kosmos_pdf(pdf_path: str, output_dir: str, language: str = "Unset", doub
                     "image_path": info["image_path"],
                     "error": str(e)
                 })
+                logger.warning("page OCR finished with error")
         
             mem_after = process.memory_info().rss / 1024 / 1024  # MB
             logger.debug(f"run_kosmos_pdf: completed image {i}, RAM: {mem_after:.1f}MB (delta: +{mem_after-mem_before:.1f}MB)")
+            reset_page_id(page_token)
             
             # light cleanup after every image - clear model internal state
             if hasattr(model, 'clear_cache'):
