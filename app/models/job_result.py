@@ -371,11 +371,16 @@ def build_fresh_page_result(
     line_map is set to one-to-one with original_annotated because OCR output
     has not been edited yet.
     """
+    oa_map = _identity_line_map(original_annotated)
+    # Pad with None for any lines that have no original_annotated entry
+    # (e.g. error-message lines produced when OCR fails on a page).
+    if len(oa_map) < len(lines):
+        oa_map = oa_map + [None] * (len(lines) - len(oa_map))
     return {
         "page_id":            page_id,
         "image_path":         image_path,
         "done":               False,
         "lines":              lines,
-        "line_map":           _identity_line_map(original_annotated),
+        "line_map":           oa_map,
         "original_annotated": original_annotated,
     }
