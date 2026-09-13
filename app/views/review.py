@@ -1,3 +1,5 @@
+from typing import Callable
+
 from qfluentwidgets import (
     FluentWindow,
     PlainTextEdit,
@@ -14,8 +16,9 @@ from qfluentwidgets import (
 )
 from PySide6.QtWidgets import QWidget, QHBoxLayout, QVBoxLayout, QGraphicsView, QGraphicsScene, QFrame, QSizePolicy, QSplitter
 from PySide6.QtGui import QFont, QColor, QPainter, QPixmap, QImage, QPen, QIcon, QFontMetrics, QTransform, QSyntaxHighlighter, QTextCharFormat
-from PySide6.QtCore import Qt, QSize, QRegularExpression, QTimer
+from PySide6.QtCore import Qt, QSize, QRegularExpression, QTimer, QObject, Signal, Slot
 import os
+from app.controller.review.review import ReviewController
 from app.models.settings import Settings
 from app.models.job_result import load_job, save_job, line_groups_to_line_map, line_map_to_line_groups, sync_live_line_groups
 from app.views.export_dialog import choose_export_path_and_format
@@ -110,9 +113,23 @@ class LineNumberArea(QWidget):
             bottom = top + int(self.editor.blockBoundingRect(block).height())
             block_number += 1
 
+
+class CallbackBridge(QObject):
+    call = Signal(object)
+
+    def __init__(self):
+        super().__init__()
+        self.call.connect(self._run, Qt.QueuedConnection)
+
+    @Slot(object)
+    def _run(self, callback):
+        callback()
+
 class JobReviewWindow(FluentWindow):
-    def __init__(self, json_path: str, image_path: str | None = None, job_name: str | None = None, parent=None) -> None:
+    def __init__(self, json_path: str, image_path: str | None = None, job_name: str | None = None, reload_callback: Callable | None = None, parent=None) -> None:
         super().__init__(parent)
+        self.reload_callback = reload_callback
+        self.callback_bridge = CallbackBridge()
         self.setWindowTitle(f"Job Review: {job_name}" if job_name else "Job Review")
         self.setWindowIcon(QIcon(get_resource_path("resources/branding/textum-T-icon.png")))
         self.setMinimumSize(1400, 900)
@@ -262,13 +279,16 @@ class JobReviewWindow(FluentWindow):
         export_menu.addAction(Action(FluentIcon.DOCUMENT, 'Export current page', triggered=self._export_current_page))
         export_menu.addAction(Action(FluentIcon.DICTIONARY, 'Export all pages', triggered=self._export_all_pages))
         self.export_btn.setMenu(export_menu)
-
         self.font_size_btn = DropDownPushButton(FluentIcon.FONT_SIZE, "Editor Font Size", self)
         self.font_size_btn.setCursor(Qt.CursorShape.PointingHandCursor)
         font_menu = RoundMenu(parent=self.font_size_btn)
         font_menu.addAction(Action(text="Increase Editor Font Size", triggered=lambda: self._change_editor_font_size(2)))
         font_menu.addAction(Action(text="Decrease Editor Font Size", triggered=lambda: self._change_editor_font_size(-2)))
         self.font_size_btn.setMenu(font_menu)
+        self.interactive_review_btn = PushButton("LLM", self)
+        self.interactive_review_btn.setIcon(FluentIcon.CHAT)
+        self.interactive_review_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.interactive_review_btn.clicked.connect(self._run_interactive_review)
         self.show_boxes_switch = SwitchButton(self)
         self.show_boxes_switch.setChecked(True)  # show bboxes by default
         self.show_boxes_label = BodyLabel("Show bounding boxes", self)
@@ -288,6 +308,7 @@ class JobReviewWindow(FluentWindow):
             self.mark_done_btn,
             self.export_btn,
             getattr(self, 'font_size_btn', None),
+            self.interactive_review_btn,
             self.show_boxes_switch,
             self.show_boxes_label,
         ):
@@ -323,6 +344,7 @@ class JobReviewWindow(FluentWindow):
         ribbon_layout.addWidget(self.mark_done_btn)
         ribbon_layout.addWidget(self.export_btn)
         ribbon_layout.addWidget(self.font_size_btn)
+        ribbon_layout.addWidget(self.interactive_review_btn)
 
         divider2 = QFrame(self)
         divider2.setFrameShape(QFrame.VLine)
@@ -686,6 +708,18 @@ class JobReviewWindow(FluentWindow):
                     save_job(self.json_path, self._job)
         except Exception:
             pass
+
+    def _run_interactive_review(self) -> None:
+        page = self._pages[self._current_page_index]
+
+        self.interactive_review_btn.setDisabled(True)
+
+        ReviewController.review(
+            self.json_path,
+            page["lines"],
+            self._current_page_index,
+            lambda: self.callback_bridge.call.emit(self.reload_callback)
+        )
 
     def closeEvent(self, event) -> None:
         self._is_closing = True

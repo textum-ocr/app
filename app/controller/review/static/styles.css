@@ -1,0 +1,53 @@
+.legend {
+    display: flex;
+    gap: 20px;
+    align-items: center;
+    margin-bottom: 20px;
+    font-family: Arial, sans-serif;
+}
+
+.legend-item {
+    display: flex;
+    align-items: center;
+}
+
+.legend-color {
+    width: 20px;
+    height: 20px;
+    margin-right: 8px;
+    border: 2px solid black;
+    border-radius: 6px;
+}
+
+.orig {
+    background-color: #3E576F;
+}
+
+.wordlist {
+    background-color: #E41A1C;
+}
+
+.llm {
+    background-color: #FF7F00;
+}
+
+.confidence-scale {
+    display: flex;
+    margin-right: 8px;
+}
+
+.confidence-scale .legend-color {
+    margin-right: 2px;
+}
+
+.alt-high {
+    background-color: #08519C;
+}
+
+.alt-mid {
+    background-color: #6BAED6;
+}
+
+.alt-low {
+    background-color: #C6DBEF;
+}

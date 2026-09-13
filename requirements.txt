@@ -83,3 +83,4 @@ ultralytics==8.3.209
 ultralytics-thop==2.0.17
 urllib3==2.5.0
 zstandard==0.24.0
+ollama==0.6.2

@@ -1,0 +1,29 @@
+<!doctype html>
+<html>
+    <head>
+        <meta charset="UTF-8">
+        <link
+            rel="stylesheet"
+            href="lib/TRAViz-master/traviz.css"
+            type="text/css"
+        />
+        <link rel="stylesheet" href="styles.css" type="text/css" />
+        <script src="lib/TRAViz-master/traviz.js"></script>
+    </head>
+    <body>
+        <div style="display: flex; align-items: center; justify-content:  space-between;">
+            <h2>Seite <span id="page-id"></span></h2>
+            <button id="save">Speichern</button>
+        </div>
+        <div id="legend-container"></div>
+        <script src="legend.js"></script>
+        <script>
+            document.getElementById("legend-container").innerHTML = legendHTML;
+        </script>
+
+        <div id="TRAVizContainerDiv"></div>
+        <!-- <script src="visualizationTexts.js"></script> -->
+        <!-- <script src="start.js"></script> -->
+        <script src="suggestionText.js"></script>
+    </body>
+</html>

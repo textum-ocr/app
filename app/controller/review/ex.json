@@ -1,0 +1,214 @@
+{
+    "image": "Page 1",
+    "path": "/home/dortje/.cache/textum-data/processed_images/8544b599-5b96-4bc4-95c4-da297636bc71/PAGE1.jpg",
+    "page_id": "1",
+    "original_annotated": [
+        { "line_id": 0, "text": "18", "bbox": [3656, 672, 3739, 769] },
+        {
+            "line_id": 1,
+            "text": "(im Original deutsch; d.U.)",
+            "bbox": [1901, 918, 3227, 1014]
+        },
+        {
+            "line_id": 2,
+            "text": "Donnerstag,5. April1945 -Transport nach Woffleben.",
+            "bbox": [385, 1086, 3120, 1182]
+        },
+        {
+            "line_id": 3,
+            "text": "Montag,11. April1945 -Ankunft in Bergen-Belsen.",
+            "bbox": [385, 1249, 3120, 1345]
+        },
+        {
+            "line_id": 4,
+            "text": "Sonntag,15. April1945 -Nachmittag: Ankunft der Amerikaner.",
+            "bbox": [385, 1417, 3627, 1514]
+        },
+        {
+            "line_id": 5,
+            "text": "(Original Seite 13) Dienstag, 7. November 1944.",
+            "bbox": [404, 1754, 2720, 1850]
+        },
+        {
+            "line_id": 6,
+            "text": "Ich glaube, der Winter ist gerade angebrochen. Schon seit einigen",
+            "bbox": [390, 1917, 3763, 2014]
+        },
+        {
+            "line_id": 7,
+            "text": "Tagen nimmt der Schlamm auf dem Weg und im Lager kein Ende, aber",
+            "bbox": [385, 2042, 3758, 2139]
+        },
+        {
+            "line_id": 8,
+            "text": "wir hatten noch kein solches Wetter zu ertragen wie heute.",
+            "bbox": [385, 2167, 3271, 2263]
+        },
+        {
+            "line_id": 9,
+            "text": "Schon beim 'Antreten' (im Original deutsch; d.U.) empfangen uns",
+            "bbox": [385, 2336, 3758, 2432]
+        },
+        {
+            "line_id": 10,
+            "text": "ein eisiger Wind und strßmender Regen. Als sei es Absicht, verlas-",
+            "bbox": [385, 2461, 3739, 2557]
+        },
+        {
+            "line_id": 11,
+            "text": "sen wir das Lager erst um 5 Uhr statt um 20 vor 5; aufgestanden",
+            "bbox": [385, 2586, 3763, 2682]
+        },
+        {
+            "line_id": 12,
+            "text": "sind wir wie immer um 20 vor 4, nach einer kalten Nacht drängen",
+            "bbox": [385, 2711, 3763, 2807]
+        },
+        {
+            "line_id": 13,
+            "text": "sich die 'Hßftlinge' (im Original deutsch; d.U.) vor Kßlte zit-",
+            "bbox": [385, 2835, 3739, 2932]
+        },
+        {
+            "line_id": 14,
+            "text": "ternd eng zusammen, die Hßnde in den Taschen, den Kopf gebeugt,",
+            "bbox": [385, 2960, 3744, 3057]
+        },
+        {
+            "line_id": 15,
+            "text": "wie Spatzen im Regen. Mit großer Zufriedenheit klettern wir auf",
+            "bbox": [385, 3085, 3758, 3182]
+        },
+        {
+            "line_id": 16,
+            "text": "unsere Viehwaggons, wo die Mßnner jetzt nicht mehr dagegen prote-",
+            "bbox": [385, 3210, 3739, 3307]
+        },
+        {
+            "line_id": 17,
+            "text": "stieren, zu 100 zu sein. Woffleben empfängt uns mit der Fortset-",
+            "bbox": [390, 3335, 3739, 3432]
+        },
+        {
+            "line_id": 18,
+            "text": "zung des Festes - die etwa 900 Hßftlinge (im Original - wie prak-",
+            "bbox": [385, 3460, 3739, 3556]
+        },
+        {
+            "line_id": 19,
+            "text": "tisch im gesamten weiteren Text -abgekÜrzt: 'Hftlg'; d.U.) kom-",
+            "bbox": [390, 3585, 3739, 3681]
+        },
+        {
+            "line_id": 20,
+            "text": "men untergehakt, in engen FÜnferreihen, zum Arbeitslager heran. -",
+            "bbox": [385, 3710, 3739, 3806]
+        },
+        {
+            "line_id": 21,
+            "text": "Ein Wetter, daß man keinen Hund hinausjagen wUrde. - Ich eile so-",
+            "bbox": [390, 3835, 3739, 3931]
+        },
+        {
+            "line_id": 22,
+            "text": "fort ins BÜro und preise den Himmel, der mir erlaubt, dem Auf-",
+            "bbox": [390, 3960, 3739, 4056]
+        },
+        {
+            "line_id": 23,
+            "text": "marsch der Arbeitskommandos zu entgehen und sofort einen warmen",
+            "bbox": [385, 4085, 3763, 4181]
+        },
+        {
+            "line_id": 24,
+            "text": "Ofen vorzufinden.- Und als es Tag wird, betrachten wir traurig",
+            "bbox": [385, 4210, 3768, 4306]
+        },
+        {
+            "line_id": 25,
+            "text": "die Regenschauer, die die Rauchfahnen in die Waagrechte drücken,",
+            "bbox": [390, 4335, 3744, 4431]
+        },
+        {
+            "line_id": 26,
+            "text": "da die Kappen unserer Schornsteine wegfliegen.",
+            "bbox": [390, 4460, 2676, 4556]
+        },
+        {
+            "line_id": 27,
+            "text": "Und unsere Kameraden mÜssen, nur halb bekleidet, trotzdem ihre Ar-",
+            "bbox": [385, 4628, 3739, 4725]
+        },
+        {
+            "line_id": 28,
+            "text": "beit weitermachen -die meisten haben viele Lßcher in Hose und",
+            "bbox": [385, 4753, 3763, 4850]
+        },
+        {
+            "line_id": 29,
+            "text": "Jacke, etliche eine Unterhose und Fetzen von Hemden, manche einen",
+            "bbox": [390, 4878, 3768, 4974]
+        },
+        {
+            "line_id": 30,
+            "text": "Pullover! Die Schuhe sind zum Glück vor einer guten Wocheausge-",
+            "bbox": [385, 5003, 3739, 5099]
+        },
+        {
+            "line_id": 31,
+            "text": "tauscht worden, aber der Stoff nutzt sich so schnell ab, auch die",
+            "bbox": [390, 5128, 3763, 5224]
+        },
+        {
+            "line_id": 32,
+            "text": "Holzsohle,daß vieleihre Halbstiefel voller Schlammhaben.",
+            "bbox": [390, 5253, 3612, 5349]
+        },
+        {
+            "line_id": 33,
+            "text": "Diese Bekleidung, dazu das Pfund Brot, das wir am Morgen erhalten",
+            "bbox": [390, 5378, 3739, 5474]
+        }
+    ],
+    "lines": [
+        "18",
+        "(im Original deutsch; d.U.)",
+        "Donnerstag,5. ==April1945== -Transport nach Woffleben.",
+        "Montag,11. ==April1945== -Ankunft in Bergen-Belsen.",
+        "Sonntag,15. ==April1945== -Nachmittag: Ankunft der Amerikaner.",
+        "(Original Seite 13) Dienstag, 7. November 1944.",
+        "Ich glaube, der Winter ist gerade angebrochen. Schon seit einigen",
+        "Tagen nimmt der Schlamm auf dem Weg und im Lager kein Ende, aber",
+        "wir hatten noch kein solches Wetter zu ertragen wie heute.",
+        "Schon beim Antreten (im Original deutsch; d.U.) empfangen uns",
+        "ein eisiger Wind und ==strßmender== Regen. Als sei es Absicht, verlas-",
+        "sen wir das Lager erst um 5 Uhr statt um 20 vor 5; aufgestanden",
+        "sind wir wie immer um 20 vor 4, nach einer kalten Nacht drängen",
+        "sich die '==Hßftlinge==' (im Original deutsch; d.U.) vor ==Kßlte== zit-",
+        "ternd eng zusammen, die ==Hßnde== in den Taschen, den Kopf gebeugt,",
+        "wie Spatzen im Regen. Mit großer Zufriedenheit klettern wir auf",
+        "unsere Viehwaggons, wo die ==Mßnner== jetzt nicht mehr dagegen ==prote==-",
+        "stieren, zu ==100== zu sein. Woffleben empfängt uns mit der ==Fortset==-",
+        "zung des Festes - die etwa 900 ==Hßftlinge== (im Original - wie prak-",
+        "tisch im gesamten weiteren Text -abgekÜrzt: '==Hftlg=='; d.U.) kom-",
+        "men untergehakt, in engen ==FÜnferreihen==, zum Arbeitslager heran. -",
+        "Ein Wetter, daß man keinen Hund ==hinausjagen== wUrde. - Ich eile so-",
+        "fort ins BÜro und preise den Himmel, der mir erlaubt, dem Auf-",
+        "marsch der Arbeitskommandos zu entgehen und sofort einen warmen",
+        "Ofen vorzufinden.- Und als es Tag wird, betrachten wir traurig",
+        "die Regenschauer, die die Rauchfahnen in die Waagrechte drücken,",
+        "da die Kappen unserer Schornsteine wegfliegen.",
+        "Und unsere Kameraden mÜssen, nur halb bekleidet, trotzdem ihre Ar-",
+        "beit weitermachen -die meisten haben viele ==Lßcher== in Hose und",
+        "Jacke, etliche eine Unterhose und Fetzen von Hemden, manche einen",
+        "Pullover! Die Schuhe sind zum Glück vor einer guten ==Wocheausge==-",
+        "tauscht worden, aber der Stoff nutzt sich so schnell ab, auch die",
+        "==Holzsohle==,daß ==vieleihre== ==Halbstiefel== voller ==Schlammhaben==.",
+        "Diese Bekleidung, dazu das Pfund Brot, das wir am Morgen erhalten"
+    ],
+    "line_map": [
+        0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19,
+        20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33
+    ],
+    "done": false
+}

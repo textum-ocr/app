@@ -538,9 +538,53 @@ class JobControlView(QWidget):
                 except Exception:
                     self._remove_review_window(job_id)
 
-        review_window = JobReviewWindow(json_path, image_path=getattr(job, "input_path", None), job_name=getattr(job, "name", None))
+        # review_window = JobReviewWindow(
+        #     json_path,
+        #     getattr(job, "input_path", None),
+        #     getattr(job, "name", None),
+        #     lambda: self._reload_review_window(
+        #         job_id, job, json_path
+        #     )
+        # )
+
+        # self._review_windows_by_job_id[job_id] = review_window
+        # self._review_windows.append(review_window)
+        # review_window.destroyed.connect(lambda: self._remove_review_window(job_id))
+        # review_window.show()
+
+        # review_window = JobReviewWindow(json_path, image_path=getattr(job, "input_path", None), job_name=getattr(job, "name", None))
+        # self._review_windows_by_job_id[job_id] = review_window
+        # self._review_windows.append(review_window)
+        # review_window.destroyed.connect(lambda: self._remove_review_window(job_id))
+        # review_window.show()
+
+        self._reload_review_window(job_id, job, json_path)
+
+    def _reload_review_window(self, job_id, job, json_path):
+        print("reloading window")
+
+        old = self._review_windows_by_job_id.get(job_id)
+
+        print(old)
+
+        if old:
+            self._remove_review_window(job_id)
+            print("closing old window")
+            old.close()
+            print("old window closed")
+
+        print("new window")
+
+        review_window = JobReviewWindow(
+            json_path,
+            getattr(job, "input_path", None),
+            getattr(job, "name", None),
+            lambda: self._reload_review_window(job_id, job, json_path)
+        )
+
+        print("setting up new window")
         self._review_windows_by_job_id[job_id] = review_window
-        self._review_windows.append(review_window)
+        self._review_windows.append(review_window)    
         review_window.destroyed.connect(lambda: self._remove_review_window(job_id))
         review_window.show()
 
