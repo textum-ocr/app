@@ -11281,9 +11281,16 @@ TRAViz.prototype.visualize = function(){
 		sal.reset();
 		sal.visualize();
 	}
+
+    /**
+     * 
+     * @param {String} originalToken 
+     * @param {String} variantToken 
+     * @returns html to show the charwise difference between the original and the suggested word 
+     */
     function buildDiff(originalToken, variantToken) {
         function cleanToken(token) {
-            return token.replace(/\s*\(\d+\)(?=[.!?,;:]?$|$)/, "").trim();
+            return token.replace(/\s\(\d{1,3}%?\)/, "").trim();
         }
         var original = cleanToken(originalToken);
         var variant = cleanToken(variantToken);
@@ -11308,7 +11315,7 @@ TRAViz.prototype.visualize = function(){
         }
         var similarity = dp[0][0] / Math.max(m, n);
         if (similarity < 0.3) {
-            return "<span style='background:#fbb4ae;'>" + variant + "</span>";
+            return "<span style='background:" + sal.config.options.charwiseDifference + ";'>" + variant + "</span>";
         }
         var i = 0;
         var j = 0;
@@ -11317,7 +11324,7 @@ TRAViz.prototype.visualize = function(){
         while (i < m && j < n) {
             if (original[i] === variant[j]) {
                 if (missing.length > 0) {
-                    html += "<span style='background:#fbb4ae;'>_</span>";
+                    html += "<span style='background:" + sal.config.options.charwiseDifference + ";'>_</span>";
                     missing = "";
                 }
                 html += variant[j];
@@ -11326,10 +11333,10 @@ TRAViz.prototype.visualize = function(){
             }
             else if (i + 1 <= m && j + 1 <= n && dp[i + 1][j + 1] >= dp[i + 1][j] && dp[i + 1][j + 1] >= dp[i][j + 1]) {
                 if (missing.length > 0) {
-                    html += "<span style='background:#fbb4ae;'>_</span>";
+                    html += "<span style='background:" + sal.config.options.charwiseDifference + ";'>_</span>";
                     missing = "";
                 }
-                html += "<span style='background:#fbb4ae;'>" + variant[j] + "</span>";
+                html += "<span style='background:" + sal.config.options.charwiseDifference + ";'>" + variant[j] + "</span>";
                 i++;
                 j++;
             }
@@ -11338,7 +11345,7 @@ TRAViz.prototype.visualize = function(){
                 i++;
             }
             else {
-                html += "<span style='background:#fbb4ae;'>" + variant[j] + "</span>";
+                html += "<span style='background:" + sal.config.options.charwiseDifference + ";'>" + variant[j] + "</span>";
                 j++;
             }
         }
@@ -11347,10 +11354,10 @@ TRAViz.prototype.visualize = function(){
             i++;
         }
         if (missing.length > 0) {
-            html += "<span style='background:#fbb4ae;'>_</span>";
+            html += "<span style='background:" + sal.config.options.charwiseDifference + ";'>_</span>";
         }
         while (j < n) {
-            html += "<span style='background:#fbb4ae;'>" + variant[j] + "</span>";
+            html += "<span style='background:" + sal.config.options.charwiseDifference + ";'>" + variant[j] + "</span>";
             j++;
         }
         return html;
@@ -11424,12 +11431,10 @@ TRAViz.prototype.visualize = function(){
             if (v.sources && v.sources.length > 0) {
                 editionLabel = sal.editions[v.sources[0].sourceId];
             }
-            var tokenText = v.token
-                .replace(/^===/, "")
-                .replace(/===(?=[!?.,:;]?$)/, "")
-                .replace(/^==/, "")
-                .replace(/==(?=[!?.,:;]?$)/, "");
-            tokenText = tokenText.replace(/\((\d+)\)([.!?,;:]?)$/,"($1%)$2");
+
+            var tokenText = v.token.replaceAll(/===?/g, "");
+            tokenText = tokenText.replace(/\((\d+)\)(.*)$/,"($1%)$2");
+
             var displayColor = v.printColor;
             if (i > 0 && v.sources && v.sources.length > 0) {
                 displayColor = sal.colorMap[sal.editions[v.sources[0].sourceId]];
@@ -11462,7 +11467,7 @@ TRAViz.prototype.visualize = function(){
                         "</div>" +
                     "</div>";
 
-        var titleText = vertex.token.replace(/\((\d+)\)([.!?,;:]?)$/,"($1% Confidence)$2");
+        var titleText = vertex.token.replace(/\((\d+)\)(.*)$/,"($1% Confidence)$2");
         vertex.pinned = false;
 		$(node).qtip({
 			content: {	
@@ -12030,18 +12035,22 @@ TRAViz.prototype.visualize = function(){
 			v.fs = fs;
             
             v.printColor = this.config.options.baseColor;
-            if(/^===[^=]+===[!?.,:;]?$/.test(v.token)){
-                v.printColor = this.config.options.llmHighlightColor;
-                v.token = v.token
-                         .replace(/^===/, "")
-                         .replace(/===(?=[!?.,:;]?$)/, "");
-            }
-            if(/^==[^=]+==[!?.,:;]?$/ .test(v.token)){
-                v.printColor = this.config.options.wordlistHighlightColor;
-                v.token = v.token
-                         .replace(/^==/, "")
-                         .replace(/==(?=[!?.,:;]?$)/, "");
-            }
+            if (/===/.test(v.token)) v.printColor = this.config.options.llmHighlightColor;
+            else if (/==/.test(v.token)) v.printColor = this.config.options.wordlistHighlightColor;
+            v.token = v.token.replaceAll(/===?/g, "");
+
+            // if(/^===[^=]+===[!?.,:;]?$/.test(v.token)){
+            //     v.printColor = this.config.options.llmHighlightColor;
+            //     // v.token = v.token
+            //     //          .replace(/^===/, "")
+            //     //          .replace(/===(?=[!?.,:;]?$)/, "");
+            // }
+            // if(/^==[^=]+==[!?.,:;]?$/ .test(v.token)){
+            //     v.printColor = this.config.options.wordlistHighlightColor;
+            //     // v.token = v.token
+            //             //  .replace(/^==/, "")
+            //             //  .replace(/==(?=[!?.,:;]?$)/, "");
+            // }
             
 			v.textNode = r.text(( v.x1 + v.x2 )/2, ( v.y1 + v.y2 )/2, v.token).attr({font: fs+"px "+this.config.options.font,fill: v.printColor,"text-anchor":"middle","cursor":"pointer"});
 			v.originalToken = v.token;
@@ -12133,7 +12142,7 @@ function TRAVizConfig(options) {
 		/* General */
 		// colors: [ "red", "blue", "green", "rgb(230,230,0)", "orange",
         //               "#996600", "purple", "#FF00FF", "#66FFFF", "#339999" ], // colors used to identify the various edition flows		
-		colors:["#3E576F", "#3E576F", "#08519C","#3182BD", "#6BAED6", "#9ECAE1", "#C6DBEF", "#EFF3FF"],
+		colors:["#3E576F", "#3E576F", "#3E576F" ,"#08519C","#3182BD", "#6BAED6", "#9ECAE1", "#C6DBEF", "#EFF3FF"],
         normalize: true, // if the sentences shall be normalized or not (remove special characters)
 		lineBreaks: true, // if line breaks are allowed or not (if true, only the width of the given div is used)
 		lineNumbering: true, // if line numbers are shown when lineBreaks are used
@@ -12150,6 +12159,7 @@ function TRAVizConfig(options) {
 		vertexBackground: 'rgba(242,242,242,0.75)', // false or a CSS color for the text backgrounds
         selectedVariantBackground: "#ffffcc",	
         customVariantBackground: "#ccebc5",
+        charwiseDifference: "#fbb4ae",
         selectedVariantOutline: "2px solid #3E576F",
         showVariantDiff: true,	
 		font: 'Georgia', // text font		

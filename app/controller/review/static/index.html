@@ -1,7 +1,7 @@
 <!doctype html>
 <html>
     <head>
-        <meta charset="UTF-8">
+        <meta charset="UTF-8" />
         <link
             rel="stylesheet"
             href="lib/TRAViz-master/traviz.css"
@@ -11,15 +11,58 @@
         <script src="lib/TRAViz-master/traviz.js"></script>
     </head>
     <body>
-        <div style="display: flex; align-items: center; justify-content:  space-between;">
+        <div
+            style="
+                display: flex;
+                align-items: center;
+                justify-content: space-between;
+            "
+        >
             <h2>Seite <span id="page-id"></span></h2>
             <button id="save">Speichern</button>
         </div>
         <div id="legend-container"></div>
-        <script src="legend.js"></script>
-        <script>
-            document.getElementById("legend-container").innerHTML = legendHTML;
-        </script>
+
+        <div class="legend">
+            <h3>Legende</h3>
+
+            <div class="legend-item">
+                <div class="legend-color orig"></div>
+                <span>Originaltext</span>
+            </div>
+
+            <div class="legend-item">
+                <div class="legend-color wordlist"></div>
+                <span>Fehler anhand statischer Wortliste</span>
+            </div>
+
+            <div class="legend-item">
+                <div class="legend-color llm"></div>
+                <span>Fehler laut LLM</span>
+            </div>
+
+            <div class="legend-item">
+                <div class="confidence-scale">
+                    <div class="legend-color alt-high"></div>
+                    <div class="legend-color alt-mid"></div>
+                    <div class="legend-color alt-low"></div>
+                </div>
+                <span>
+                    Alternativvorschläge (dunkel = höchste, hell = niedrigste
+                    Confidence)
+                </span>
+            </div>
+
+            <div class="legend-item">
+                <div class="legend-color suggestion"></div>
+                <span>Ausgewählter Vorschlag</span>
+            </div>
+
+            <div class="legend-item">
+                <div class="legend-color custom"></div>
+                <span>Eigene Eingabe</span>
+            </div>
+        </div>
 
         <div id="TRAVizContainerDiv"></div>
         <!-- <script src="visualizationTexts.js"></script> -->

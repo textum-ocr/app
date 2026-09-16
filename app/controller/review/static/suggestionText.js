@@ -428,7 +428,7 @@ function addMarkersToText(text, enrichedData) {
                 lineIndex++;
             }
 
-            lines[lineIndex][wordIndex - count] = word.replace(/\s\(\d{1,3}\)$/, "");
+            lines[lineIndex][wordIndex - count] = word.replace(/\s\(\d{1,3}\)/, "");
         }
         
         await fetch(endpoint, {

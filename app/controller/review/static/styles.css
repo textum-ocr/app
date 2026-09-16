@@ -31,6 +31,14 @@
     background-color: #FF7F00;
 }
 
+.suggestion {
+    background-color: #ffffcc;
+}
+
+.custom {
+    background-color: #ccebc5;
+}
+
 .confidence-scale {
     display: flex;
     margin-right: 8px;
