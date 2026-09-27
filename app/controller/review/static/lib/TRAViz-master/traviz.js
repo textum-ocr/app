@@ -5920,6 +5920,7 @@ a){var b=F.exec(a);b&&(b[1]=(b[1]||"").toLowerCase(),b[3]=b[3]&&new RegExp("(?:^
         };
     })();
     
+    //is currently working
     R.ninja = function () {
         oldRaphael.was ? (g.win.Raphael = oldRaphael.is) : delete Raphael;
         return R;
@@ -11294,6 +11295,8 @@ TRAViz.prototype.visualize = function(){
         }
         var original = cleanToken(originalToken);
         var variant = cleanToken(variantToken);
+
+        //based on the longest common subsequence method
         var m = original.length;
         var n = variant.length;
         var dp = [];
@@ -11314,6 +11317,7 @@ TRAViz.prototype.visualize = function(){
             }
         }
         var similarity = dp[0][0] / Math.max(m, n);
+        //if the similarity is lower than 30%, highlight the entire word since emphasizing the charwise differences no longer conveys any meaningful information
         if (similarity < 0.3) {
             return "<span style='background:" + sal.config.options.charwiseDifference + ";'>" + variant + "</span>";
         }
@@ -11364,6 +11368,7 @@ TRAViz.prototype.visualize = function(){
     }
 	var setTooltip = function(node,vertex,paper){
         var variants = sal.variantMap[vertex.variantGroup];
+        console.log("vertex.variantGroup", vertex.variantGroup);
 
         if (!variants) {
             variants = [vertex];
@@ -11413,6 +11418,7 @@ TRAViz.prototype.visualize = function(){
 			}
 		}
 		$(node).mouseenter(function(){
+            //do not show connection when hovering
 			//showConnections();
 		});
 		$(node).mouseleave(function(){
@@ -11432,6 +11438,7 @@ TRAViz.prototype.visualize = function(){
                 editionLabel = sal.editions[v.sources[0].sourceId];
             }
 
+            //do not show = in the tooltip text
             var tokenText = v.token.replaceAll(/===?/g, "");
             tokenText = tokenText.replace(/\((\d+)\)(.*)$/,"($1%)$2");
 
@@ -11467,6 +11474,7 @@ TRAViz.prototype.visualize = function(){
                         "</div>" +
                     "</div>";
 
+        //display ...% Confidence in the title text of the tooltip
         var titleText = vertex.token.replace(/\((\d+)\)(.*)$/,"($1% Confidence)$2");
         vertex.pinned = false;
 		$(node).qtip({
@@ -12037,21 +12045,8 @@ TRAViz.prototype.visualize = function(){
             v.printColor = this.config.options.baseColor;
             if (/===/.test(v.token)) v.printColor = this.config.options.llmHighlightColor;
             else if (/==/.test(v.token)) v.printColor = this.config.options.wordlistHighlightColor;
+            //do not show the = in the visualization
             v.token = v.token.replaceAll(/===?/g, "");
-
-            // if(/^===[^=]+===[!?.,:;]?$/.test(v.token)){
-            //     v.printColor = this.config.options.llmHighlightColor;
-            //     // v.token = v.token
-            //     //          .replace(/^===/, "")
-            //     //          .replace(/===(?=[!?.,:;]?$)/, "");
-            // }
-            // if(/^==[^=]+==[!?.,:;]?$/ .test(v.token)){
-            //     v.printColor = this.config.options.wordlistHighlightColor;
-            //     // v.token = v.token
-            //             //  .replace(/^==/, "")
-            //             //  .replace(/==(?=[!?.,:;]?$)/, "");
-            // }
-            
 			v.textNode = r.text(( v.x1 + v.x2 )/2, ( v.y1 + v.y2 )/2, v.token).attr({font: fs+"px "+this.config.options.font,fill: v.printColor,"text-anchor":"middle","cursor":"pointer"});
 			v.originalToken = v.token;
             setTooltip(v.textNode.node,v,r);
@@ -12087,7 +12082,7 @@ TRAViz.prototype.visualize = function(){
 	if( this.config.options.lineBreaks && this.config.options.lineNumbering ){
 		this.insertLineNumbering(w,gap);
 	}
-	$("<a class='TRAViz-copyright-link' target=_blank href='http://traviz.vizcovery.org'><div class='TRAViz-copyright'></div></a>").appendTo($('#'+this.div));
+	$("<a class='TRAViz-copyright-link' target=_blank href='http://traviz.vizcovery.org' style='display: flex; align-items: right; text-decoration: none;'><p style='margin-right: 10px; color: black;'>Made with TRAVIz</p><div class='TRAViz-copyright'></div></a>").appendTo($('#'+this.div));
     }
 /*
 
@@ -12141,7 +12136,9 @@ function TRAVizConfig(options) {
 
 		/* General */
 		// colors: [ "red", "blue", "green", "rgb(230,230,0)", "orange",
-        //               "#996600", "purple", "#FF00FF", "#66FFFF", "#339999" ], // colors used to identify the various edition flows		
+        //               "#996600", "purple", "#FF00FF", "#66FFFF", "#339999" ], // colors used to identify the various edition flows	
+        
+        //first three colors for the three original text versions
 		colors:["#3E576F", "#3E576F", "#3E576F" ,"#08519C","#3182BD", "#6BAED6", "#9ECAE1", "#C6DBEF", "#EFF3FF"],
         normalize: true, // if the sentences shall be normalized or not (remove special characters)
 		lineBreaks: true, // if line breaks are allowed or not (if true, only the width of the given div is used)

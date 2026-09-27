@@ -1,3 +1,4 @@
+from time import sleep
 from typing import Callable
 
 from qfluentwidgets import (
@@ -14,7 +15,7 @@ from qfluentwidgets import (
     MessageBox,
     BodyLabel,
 )
-from PySide6.QtWidgets import QWidget, QHBoxLayout, QVBoxLayout, QGraphicsView, QGraphicsScene, QFrame, QSizePolicy, QSplitter
+from PySide6.QtWidgets import QApplication, QWidget, QHBoxLayout, QVBoxLayout, QGraphicsView, QGraphicsScene, QFrame, QSizePolicy, QSplitter
 from PySide6.QtGui import QFont, QColor, QPainter, QPixmap, QImage, QPen, QIcon, QFontMetrics, QTransform, QSyntaxHighlighter, QTextCharFormat
 from PySide6.QtCore import Qt, QSize, QRegularExpression, QTimer, QObject, Signal, Slot
 import os
@@ -156,9 +157,9 @@ class JobReviewWindow(FluentWindow):
         self._last_live_lines: list[str] = []  # editor lines as of last line_map update
         self._line_id_to_oa_index: dict = {}  # line_id -> index in original_annotated
         # create the review page widget
-        review_page = QWidget(self)
-        review_page.setObjectName("reviewJob")
-        root_layout = QVBoxLayout(review_page)
+        self.review_page = QWidget(self)
+        self.review_page.setObjectName("reviewJob")
+        root_layout = QVBoxLayout(self.review_page)
         root_layout.setContentsMargins(0, 0, 0, 0)
         root_layout.setSpacing(8)
         content_layout = QHBoxLayout()
@@ -371,9 +372,9 @@ class JobReviewWindow(FluentWindow):
         content_layout.addWidget(self.splitter)
         root_layout.addWidget(self.ribbon)
         root_layout.addLayout(content_layout)
-        review_page.setLayout(root_layout)
+        self.review_page.setLayout(root_layout)
         # add as a single subinterface
-        self.addSubInterface(review_page, FluentIcon.DOCUMENT, "JSON Review")
+        self.addSubInterface(self.review_page, FluentIcon.DOCUMENT, "JSON Review")
         self._pages: list[dict] | None = None
         self._current_page_index: int = 0
         self._splitter_inited: bool = False
@@ -713,12 +714,19 @@ class JobReviewWindow(FluentWindow):
         page = self._pages[self._current_page_index]
 
         self.interactive_review_btn.setDisabled(True)
+        self.review_page.setDisabled(True)
+
+        QApplication.setOverrideCursor(Qt.CursorShape.WaitCursor)
+
+        def callback():
+            QApplication.restoreOverrideCursor()
+            self.reload_callback()
 
         ReviewController.review(
             self.json_path,
             page["lines"],
             self._current_page_index,
-            lambda: self.callback_bridge.call.emit(self.reload_callback)
+            lambda: self.callback_bridge.call.emit(callback)
         )
 
     def closeEvent(self, event) -> None:

@@ -135,7 +135,7 @@ class ReviewController:
                 logger.info("pipeline: generating errors")
                  
                 errors = chat(
-                    model="gemma3",
+                    model="gemma3:12b",
                     messages=[
                         {
                             "role": "user",
@@ -150,7 +150,7 @@ class ReviewController:
                 logger.info("pipeline: generating suggestions")
                  
                 suggestions = chat(
-                    model="gemma3",
+                    model="gemma3:12b",
                     messages=[
                         {
                             "role": "user",

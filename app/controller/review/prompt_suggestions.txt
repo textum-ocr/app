@@ -18,7 +18,7 @@ Your tasks are divided into 4 steps.
 2. Preserve the exact order in which the marked words appear in the text.
 - If the same marked word appears multiple times, list each occurrence separately.
 - Number the words in the order in which they appear.
-3. For each extracted word, propose likely correct German words(maximum 3).
+3. For each extracted word, propose likely correct German words(maximum 5).
 - Do NOT output duplicate entries. Each word must be unique.
 - Do NOT include alternatives that differ only by punctuation marks. For example, if the word is "Mühe", alternatives like "Mühe!", "Mühe.", "Mühe?" should be rejected.
 - Words marked as incorrect may sometimes be correct, nevertheless suggest 1-5 alternatives.

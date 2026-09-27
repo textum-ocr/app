@@ -1,4 +1,0 @@
-window.appState = {
-    suggestionTexts: [],
-    originaltext: ""
-};

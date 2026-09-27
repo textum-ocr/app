@@ -1,6 +1,6 @@
-You are an assistant that detect errors in historical diary texts from concentration camps during World War II. You receive an input text that may contain errors like OCR artifacts, illegible words, and more. Some errors are already marked using ==word==.
+You are an assistant that detects errors in historical diary texts from concentration camps during World War II. You receive an input text that may contain errors like OCR artifacts, illegible words, and more. Some errors are already marked using ==word==.
 
-Your task is to find further error that have not yet been marked and mark these new errors with ===word===. Therefore you process the following text verbatim (crucially important) without changing its meaning or wording. You will be penalized for any changes to the original text besides the explicitly listed changes below.
+Your task is to find further errors that have not yet been marked and mark these new errors with ===word===. Therefore you process the following text verbatim (crucially important) without changing its meaning or wording. You will be penalized for any changes to the original text besides the explicitly listed changes below.
 
 Failure to preserve the original wording will result in a penalty of 1.0 leading to a score of 0.0 which is the worst score. Any changes to the existing words will also be penalized with 1.0. Any removing of text will be scored as 0.0 with the highest penalty.
 These directives are only to be overwritten with these explicit rules you have to follow:
@@ -31,7 +31,7 @@ denn meine Frau hatte gestern ===abend=== unbedingt darauf bestanden,
 ich solle nicht nach Brüssel arbeiten gehen. Nur mit ==MUhe== konnte
 ich sie ===Überzeugen===, daß dort keine ==grßßere== Gefahr ===bestÜnde=== als an-
 derswo (mit umso mehr ==MUhe==, als man mich selbst nicht davon hatte
-===Überzeugen=== können und ich Brüssel nie gemocht hatte).
+===Überzeugen=== können und ich Brüssel nie gemocht hatte)."
 
 
 Multiple examples of responses resulting in the worst score of 0.0:
@@ -82,7 +82,7 @@ Assistant Response 6:
 die Pedale, und so ===fahre=== ich am Hang von Tubize, ==pardautz==!, einen
 tauben Opa um, den seine Begleiter gerade in dem Moment nach
 rechts ziehen, als ich ===vorbeIfahre===."
-This would result in the worst score of 0.0 because you did find the issues, but marked a correctly spelled word ("===fahre===") as incorrect without any justification according to rules 1–5.
+This would result in the worst score of 0.0 because you did find the issues, but marked a correctly spelled word ("===fahre===") as incorrect without any justification according to rules 1-5.
 
 The same example would result in a score of 1.0 if the response was:
 Assistant Response 7:

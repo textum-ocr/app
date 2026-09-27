@@ -1,119 +1,38 @@
 /**
- * data constists of the original text and the JSON from the LLM with suggestions for each error word
+ * JSON structure:
+*   [
+        {
+            "index": 1,
+            "error": "...",
+            "suggestions": [
+            ["...", XX],
+            ["...", XX]
+            ]
+        },
+        {
+            "index": 2,
+            "error": "...",
+            "suggestions": [
+            ["...", XX],
+            ["...", XX]
+            ]
+        }
+    ]
+ * 
+ * @param {JSON} data 
+ * @returns array that contains the cleaned suggestion for each error word
  */
-// const data_ = {
-//     text: 'Gestern hatte meine Frau Geburtstag, ein Grund mehr, in Urlaub zu- rÜckzukehren. Dummerweise muß ich ausgerechnet heute nach Brüssel, denn gegen Mittag muß ich am Bon Marché sein. Danach treffe ich mich um halb zwei mit meinem Cousin am Square ==Ambiorix==, und dann um zwei mit Alphonse, dem ==Bataillonskommandanten==, den ich letzten Donnerstag zum ersten Mal getroffen habe, und mit dem ich dieses Treffen vereinbart habe, um in engeren Kontakt zu kommen. Und da ich für kommenden Montag (Ostern) Urlaub nehmen möchte, war der Urlaub gestern ==erschummelt==. Ich verlasse ==Herchies== gegen 7 Uhr mit einem schlechten GefUhl, denn meine Frau hatte gestern abend unbedingt darauf bestanden, ich solle nicht nach Brüssel arbeiten gehen. Nur mit ==MUhe== konnte ich sie Überzeugen, daß dort keine ==grßßere== Gefahr bestÜnde als an- derswo (mit umso mehr ==MUhe==, als man mich selbst nicht davon hatte Überzeugen können und ich Brüssel nie gemocht hatte). Außerdem hatte meine Frau heute morgen, gerade bevor sie aufstand, nichts besseres zu sagen gehabt - sicher ohne darüber nachzudenken - als: "Jetzt ist Schluß damit, zu zweit zu schlafen, Milou". Ich hatte nichts darauf geantwortet, da ich mir sagte, für sie hätten diese Worte nicht dieselbe Bedeutung, aber später konnte ich diesen Satz nicht mehr aus meinen Gedanken verbannen.',
-//     errors: [
-//         {
-//             index: 1,
-//             error: "rÜckzukehren",
-//             suggestions: [
-//                 ["zurückzukehren", 95],
-//                 ["zurückkehren", 5],
-//             ],
-//         },
-//         {
-//             index: 2,
-//             error: "Ambiorix",
-//             suggestions: [["Ambiorix", 100]],
-//         },
-//         {
-//             index: 3,
-//             error: "Bataillonskommandanten",
-//             suggestions: [
-//                 ["Bataillonskommandanten", 90],
-//                 ["Bataillonsbefehlshaber", 10],
-//                 ["Bataillonsmann", 5],
-//                 ["Bataillonskollege", 3],
-//             ],
-//         },
-//         {
-//             index: 4,
-//             error: "erschummelt",
-//             suggestions: [
-//                 ["verschummelt", 50],
-//                 ["erschummelt", 50],
-//             ],
-//         },
-//         {
-//             index: 5,
-//             error: "Herchies",
-//             suggestions: [["Herchies", 100]],
-//         },
-//         {
-//             index: 6,
-//             error: "GefUhl",
-//             suggestions: [["Gefühl", 100]],
-//         },
-//         {
-//             index: 7,
-//             error: "abend",
-//             suggestions: [
-//                 ["Abend", 100],
-//                 ["Xabende", 5],
-//                 ["Aben", 3],
-//                 ["aend", 3],
-//                 ["Nacht", 3],
-                
-//             ],
-//         },
-//         {
-//             index: 8,
-//             error: "MUhe",
-//             suggestions: [
-//                 ["Mühe", 90],
-//                 ["Muhe", 10],
-//             ],
-//         },
-//         {
-//             index: 9,
-//             error: "Überzeugen",
-//             suggestions: [
-//                 ["überzeugen", 95],
-//                 ["überzeugen", 5],
-//             ],
-//         },
-//         {
-//             index: 10,
-//             error: "grßßere",
-//             suggestions: [["größere", 100]],
-//         },
-//         {
-//             index: 11,
-//             error: "bestÜnde",
-//             suggestions: [
-//                 ["bestünde", 95],
-//                 ["bestünde", 5],
-//             ],
-//         },
-//         {
-//             index: 12,
-//             error: "MUhe",
-//             suggestions: [
-//                 ["Mühe", 90],
-//                 ["Muhe", 10],
-//             ],
-//         },
-//         {
-//             index: 13,
-//             error: "Überzeugen",
-//             suggestions: [
-//                 ["überzeugen", 95],
-//                 ["überzeugen", 5],
-//             ],
-//         },
-//     ],
-// };
-
 function cleanSuggestions(data) {
     return data.errors.map((entry) => {
         const map = new Map();
 
         for (const [word, score] of entry.suggestions) {
-            if (map.has(word)) {
-                map.set(word, map.get(word) + score);
+            const cleanedWord = word.replace(/ /g, "&nbsp;");
+
+            if (map.has(cleanedWord)) {
+                map.set(cleanedWord, map.get(cleanedWord) + score);
             } else {
-                map.set(word, score);
+                map.set(cleanedWord, score);
             }
         }
 
@@ -137,7 +56,7 @@ function cleanSuggestions(data) {
 /**
  * @param {String} text
  * @param {Array} data
- * @returns
+ * @returns array that contains the added indices for each error word
  */
 
 function addIndices(text, data) {
@@ -164,10 +83,10 @@ function addIndices(text, data) {
 
             // is not in the text
             if (firstIndex === -1) {
-                console.log(word + "is not included in the text");
+                console.log(word + " is not included in the text");
                 continue;
             }
-            console.log(word + "was not found in the text in the given order");
+            console.log(word + " was not found in the text in the given order");
         }
 
         // next valid word
@@ -217,7 +136,7 @@ function addIndices(text, data) {
  *
  * @param {String} text
  * @param {Array} enrichedData
- * @returns results (an array with different text versions including different suggested words for errors in the original text)
+ * @returns array with different text versions including different suggested words for errors in the original text
  */
 function generateTexts(text, enrichedData) {
     //maximal number of entries in the suggestions array
@@ -277,21 +196,11 @@ function generateTexts(text, enrichedData) {
                     ")" +
                     newText.slice(err.endIndex + markerLength);
             }
-
-            // if word is not marked but has suggestions
-            else if (hasSuggestion && normalSlice === originalWord) {
+            else if (hasSuggestion  && normalSlice === originalWord) {
                 const replacement = err.suggestions[i][0];
-                const confidence = err.suggestions[i][1];
-
-                newText =
-                    newText.slice(0, err.startIndex) +
-                    replacement +
-                    "&nbsp;(" +
-                    confidence +
-                    ")" +
-                    newText.slice(err.endIndex);
+                console.log(originalWord + " is not included in the text, suggestion was " + replacement);
+                continue;
             }
-
             // no suggestions -> change nothing
         }
         results.push(newText);
@@ -308,11 +217,12 @@ function addMarkersToText(text, enrichedData) {
     sortedErrors.forEach((err) => {
         const { startIndex, endIndex } = err;
 
-        const hasDoubleMarker =
-            text.slice(startIndex - 2, startIndex) === "==" &&
+        const hasDoubleMarkerInFront =
+            text.slice(startIndex - 2, startIndex) === "=="; 
+        const hasDoubleMarkerAtTheEnd =
             text.slice(endIndex, endIndex + 2) === "==";
 
-        if (!hasDoubleMarker) {
+        if (!hasDoubleMarkerInFront && !hasDoubleMarkerAtTheEnd) {
             const word = text.slice(startIndex, endIndex);
 
             text =
@@ -357,7 +267,7 @@ function addMarkersToText(text, enrichedData) {
 
     const enrichedData2 = addIndices(enrichedText, cleanedData);
 
-    // generate texts with the suggestions and safe it in the suggestionTexts array
+    // generate texts with the suggestions and save it in the suggestionTexts array
     window.appState.suggestionTexts = generateTexts(enrichedText, enrichedData2);
 
     var traviz = new TRAViz("TRAVizContainerDiv", {
@@ -371,8 +281,7 @@ function addMarkersToText(text, enrichedData) {
 
     let originaltext = window.appState.originaltext;
 
-    console.log(originaltext)
-
+    //use 3 copies of the original text so that TRAViz's majority visualization works 
     let visualizationData = [
         {
             edition: "Original",
@@ -388,6 +297,8 @@ function addMarkersToText(text, enrichedData) {
         },
     ];
 
+    console.log(window.appState, JSON.parse(JSON.stringify(lines)));
+
     for (let i = 0; i < window.appState.suggestionTexts.length; i++) {
         let text = window.appState.suggestionTexts[i];
         let visualizationText = {
@@ -400,6 +311,7 @@ function addMarkersToText(text, enrichedData) {
     traviz.align(visualizationData);
     traviz.visualize();
 
+    //save changes
     document.getElementById("save").addEventListener("click", async () => {
         const map = traviz.variantMap;
         const customs = traviz.customVariantText;
@@ -408,14 +320,13 @@ function addMarkersToText(text, enrichedData) {
         const wordsPerLine = lines.map(line => line.length);
 
         for (const [index, variations] of Object.entries(map)) {
-            const word = customs[index]
+            if (!(index in customs) && !(index in selections))
+                continue;
+
+            const word = index in customs
                 ? customs[index]
-                : variations[
-                    (index in selections)
-                        ? selections[index]
-                        : 0
-                  ].token;
-            
+                : variations[selections[index]].token;
+                              
             const wordIndex = index - 1;
             let lineIndex = 0;
             let count = 0;
@@ -430,11 +341,11 @@ function addMarkersToText(text, enrichedData) {
 
             lines[lineIndex][wordIndex - count] = word.replace(/\s\(\d{1,3}\)/, "");
         }
-        
+
         await fetch(endpoint, {
             method: "post",
             body: JSON.stringify({
-                lines: lines.map(line => line.join(" "))
+                lines: lines.map(line => line.join(" ").replaceAll(/\u00A0/g, " "))
             })
         });
 
