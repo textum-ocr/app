@@ -23,6 +23,26 @@ sadly, we do not have hosting for the compiled binaries yet, because it's quite 
 - provides interactive side-by-side review interface for corrections
 - exports results as plain text, DOCX, PDF
 
+### extension
+
+- detects potential transcription errors using a locally running LLM (Gemma 3 12B)
+- generates multiple context-aware correction suggestions with confidence scores
+- visualizes errors and suggestions in an interactive text-flow view based on TRAViz
+- distinguishes between word-list and LLM-based error detection
+- allows users to select suggestions or enter manual corrections
+- is optimized for German-language historical transcriptions
+
+### how to use the extension
+
+- select a text page in Textum and click the LLM button to start the LLM-based post-correction
+- potential transcription errors are detected in the first step, followed by the generation of correction suggestions for the detected errors
+- once processing is complete, the guidance view opens automatically in a browser window
+- error markers indicate whether an error was identified by the word-list validation (red) or the LLM (orange)
+- correction suggestions display their confidence values and can be inspected by hovering over the corresponding word
+- select a suggested correction in the tooltip or enter a manual correction
+- click Speichern to apply the changes and return to Textum's review view, where the transcription can be further edited
+
+
 ## system requirements
 
 - python to run app in dev environment. 3.13 should be fine on linux. on windows prefer 3.12.x (like 3.12.10). python 3.14 is untested.
@@ -31,12 +51,14 @@ sadly, we do not have hosting for the compiled binaries yet, because it's quite 
 - ~25GB disk space for dependencies and models
 - linux or windows 10/11
 - for building for windows, more than 16GB of RAM is strongly recommended! past builds have failed because 16 GB was not enough.
+- system requirements may vary depending on the model selected for the extension
 
 ## setup environment
 
 ### extension requirements
 
 The extension requires [Ollama](https://ollama.com/download) to be installed.
+
 To install the model (size: ~8.1 GB) used by the extension, run `ollama pull gemma3:12b`
 
 ### linux
@@ -90,6 +112,8 @@ from the repository root, run `python scripts/fetch_models.py -p resources` to d
 building takes a long time due to complex dependency trees and large packages (torch, transformers). nuitka compiles python to C then to native machine code.
 
 installing ccache can help with build time. consider using the cluster build scripts if available.
+
+! The build process currently does not include the extension components.
 
 ### linux build
 
