@@ -70,11 +70,10 @@ SQLAlchemy==2.0.43
 sympy==1.14.0
 tifffile==2025.9.20
 tokenizers==0.22.0
-# torch with cuda support
-# on linux: installed from pypi with separate nvidia-* packages
+# on linux: torch from PyPI with separate nvidia-* CUDA packages
 # on windows: installed separately from pytorch cuda index in build script
-torch==2.8.0 ; platform_system == 'Linux'
-torchvision==0.23.0 ; platform_system == 'Linux' # causes Qt file dialog regression (forces Qt dialogs instead of native)
+torch==2.8.0 ; platform_system == 'Linux' or platform_system == 'Darwin'
+torchvision==0.23.0 ; platform_system == 'Linux' or platform_system == 'Darwin' # causes Qt file dialog regression (forces Qt dialogs instead of native)
 tqdm==4.67.1
 transformers==4.56.1
 triton==3.4.0 ; platform_system == 'Linux'
