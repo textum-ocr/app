@@ -147,7 +147,14 @@ resident during the next page's detection, at the cost of reloading per page.
 Cancellable load-lock waits, partial line results, annotations/boxes, contrast
 and optional debug images remain supported. Exception tracebacks may temporarily
 retain inference objects. Actual VRAM usage and reload speed need hardware checks;
-automatic page retries and general error hardening remain later integration items.
+automatic page retries remain a later integration item.
+
+Unrecovered TrOCR encoding/inference, crop/contrast/debug-output, model-loading
+or page-processing failures now propagate through the worker's failure outcome,
+with line/page context and original exception causes. They are never inserted as
+recognized text or returned as a successful partial job; no result file is written
+for the failed run. Cancellation still skips result writing normally. A genuinely
+recognized phrase such as "recognition error" is ordinary text, not an error signal.
 
 ### TrOCR
 - custom model finetuned on 105 diary pages from concentration camps

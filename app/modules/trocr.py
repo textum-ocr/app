@@ -83,10 +83,9 @@ def _run_trocr_on_image(image: PIL_Image.Image, model, processor, device: str, d
         return generated_text.strip()
 
     except Exception as e:
-        if report_cuda_fault(e):
-            raise
+        report_cuda_fault(e)
         logger.error(f"failed to run trocr on image: {e}")
-        return f"recognition error: {str(e)}"
+        raise
 
 def _run_trocr_on_line(line_data: Dict[str, Any], model, processor, device: str, dtype, language: str = "Unset", enhance_contrast: str = "auto", save_line_images: bool = False, output_dir: str = None, line_index: int = 0) -> Dict[str, Any]:
     """run trocr on a single line and return structured result
@@ -117,10 +116,7 @@ def _run_trocr_on_line(line_data: Dict[str, Any], model, processor, device: str,
             # already PIL image
             line_pil = line_image
         else:
-            return {
-                "text": f"error: unexpected line_image type {type(line_image)}",
-                "bbox": line_data.get('bbox', (0, 0, 0, 0))
-            }
+            raise TypeError(f"unexpected line_image type {type(line_image)}")
 
         # apply OCR-specific contrast enhancement to line crop
         if enhance_contrast != "none":
@@ -147,14 +143,9 @@ def _run_trocr_on_line(line_data: Dict[str, Any], model, processor, device: str,
         return result
 
     except Exception as e:
-        if report_cuda_fault(e):
-            raise
+        report_cuda_fault(e)
         logger.error(f"failed to process line {line_data.get('line_number', 'unknown')}: {e}")
-        bbox = line_data.get('bbox', (0, 0, 0, 0))
-        return {
-            "text": f"recognition error: {str(e)}",
-            "bbox": list(bbox) if isinstance(bbox, tuple) else bbox
-        }
+        raise RuntimeError(f"TrOCR line {line_index} (source line {line_data.get('line_number', 'unknown')}) failed: {e}") from e
 
 def _run_trocr_on_lines(lines: List[Dict[str, Any]], language: str = "Unset", enhance_contrast: str = "auto",
                         save_line_images: bool = False, output_dir: str = None,
@@ -206,16 +197,9 @@ def _run_trocr_on_lines(lines: List[Dict[str, Any]], language: str = "Unset", en
         return final_result
 
     except Exception as e:
-        if report_cuda_fault(e):
-            raise
+        report_cuda_fault(e)
         logger.error(f"failed to run trocr on lines: {e}")
-        return {
-            "lines": [f"trocr processing error: {str(e)}"],
-            "original_annotated": [],
-            "line_map": [],
-            "image_path": None,
-            "error": str(e)
-        }
+        raise
     finally:
         # Release before cache cleanup/next page, without GPU-to-CPU transfer.
         model = processor = None
@@ -280,25 +264,21 @@ def _process_page_info(page_info: List[Dict[str, Any]], language: str, enhance_c
                                          should_stop_check)
             if result is None:
                 return None  # Cancelled during load/lock wait; never turn into an OCR error.
+            if result.get("error"):
+                # Defensive boundary for structured failures from page helpers.
+                raise RuntimeError(str(result["error"]))
             result["page_id"] = info["page_id"]
             result["image_path"] = info["image_path"]
             results.append(result)
             logger.info(f"page OCR finished ({len(result.get('lines') or [])} line(s))")
 
         except Exception as e:
-            if report_cuda_fault(e):
-                raise
+            report_cuda_fault(e)
             logger.error(f"failed to process page {info['image_path']}: {e}")
-            # add error result
-            results.append({
-                "lines": [f"processing error: {str(e)}"],
-                "original_annotated": [],
-                "line_map": [],
-                "page_id": info["page_id"],
-                "image_path": info["image_path"],
-                "error": str(e)
-            })
-            logger.warning("page OCR finished with error")
+            raise RuntimeError(
+                f"TrOCR page {i}/{len(page_info)} page_id={info['page_id']} "
+                f"path={info['image_path']} failed: {e}"
+            ) from e
         finally:
             reset_page_id(page_token)
 
@@ -329,17 +309,9 @@ def run_trocr_single_image(image_path: str, output_dir: str, page_num: int = 1, 
         return _process_page_info(page_info, language, enhance_contrast, "processing image",
                                   save_line_images, output_dir, should_stop_check)
     except Exception as e:
-        if report_cuda_fault(e):
-            raise
+        report_cuda_fault(e)
         logger.error(f"failed to run trocr on single image {image_path}: {e}")
-        return [{
-            "lines": [f"trocr processing error: {str(e)}"],
-            "original_annotated": [],
-            "line_map": [],
-            "page_id": f"PAGE{page_num}",
-            "image_path": image_path,
-            "error": str(e)
-        }]
+        raise
 
 def run_trocr_image_folder(folder_path: str, output_dir: str, language: str = "Unset", double_pages: bool = False, selected_rotation: int = 0, enhance_contrast: str = "auto", save_line_images: bool = False, should_stop_check=None) -> Optional[List[Dict[str, Any]]]:
     """run trocr on all images in a folder with yolo segmentation
@@ -365,10 +337,9 @@ def run_trocr_image_folder(folder_path: str, output_dir: str, language: str = "U
         return _process_page_info(page_info, language, enhance_contrast, "processing image",
                                   save_line_images, output_dir, should_stop_check)
     except Exception as e:
-        if report_cuda_fault(e):
-            raise
+        report_cuda_fault(e)
         logger.error(f"failed to run trocr on image folder {folder_path}: {e}")
-        return []
+        raise
 
 def run_trocr_pdf(pdf_path: str, output_dir: str, language: str = "Unset", double_pages: bool = False, selected_rotation: int = 0, enhance_contrast: str = "auto", save_line_images: bool = False, should_stop_check=None) -> Optional[List[Dict[str, Any]]]:
     """run trocr on a PDF file with yolo segmentation
@@ -403,7 +374,6 @@ def run_trocr_pdf(pdf_path: str, output_dir: str, language: str = "Unset", doubl
         return _process_page_info(page_info, language, enhance_contrast, "processing pdf page",
                                   save_line_images, output_dir, should_stop_check)
     except Exception as e:
-        if report_cuda_fault(e):
-            raise
+        report_cuda_fault(e)
         logger.error(f"failed to run trocr on PDF {pdf_path}: {e}")
-        return []
+        raise

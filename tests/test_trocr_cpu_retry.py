@@ -8,6 +8,7 @@ import unittest
 import weakref
 from tempfile import TemporaryDirectory
 from unittest.mock import patch
+from types import SimpleNamespace
 
 import numpy as np
 from PIL import Image
@@ -166,7 +167,8 @@ class TrOCRPageLifetimeTests(unittest.TestCase):
 
     def test_preprocessing_failure_does_not_load_models(self):
         with patch.object(self.trocr, "preprocess_image_folder", side_effect=RuntimeError("preprocessing failed")):
-            self.assertEqual(self.trocr.run_trocr_image_folder("input", self.directory), [])
+            with self.assertRaisesRegex(RuntimeError, "preprocessing failed"):
+                self.trocr.run_trocr_image_folder("input", self.directory)
         self.construct.assert_not_called()
 
     def test_full_image_fallback_and_debug_options_reach_line_recognizer(self):
@@ -206,9 +208,158 @@ class TrOCRPageLifetimeTests(unittest.TestCase):
 
     def test_page_processing_error_releases_models(self):
         with patch.object(self.trocr, "apply_language_processing", side_effect=RuntimeError("postprocess failed")):
-            result = self.process()
-        self.assertEqual([page["error"] for page in result], ["postprocess failed"] * 2)
+            with self.assertRaisesRegex(RuntimeError, "page 1/2 page_id=1.1.*postprocess failed"):
+                self.process()
+        gc.collect()
         self.assert_released()
+        self.assertEqual(self.construct.call_count, 1)
+
+    def test_image_processing_stage_errors_preserve_original_exception(self):
+        for stage in ("encode", "transfer", "generate", "decode"):
+            with self.subTest(stage=stage):
+                error = ValueError(f"{stage} failed")
+                def perform(name, result):
+                    if stage == name:
+                        raise error
+                    return result
+                class Processor:
+                    def __call__(self, *args, **kwargs):
+                        return perform("encode", SimpleNamespace(pixel_values=SimpleNamespace(
+                            to=lambda device: perform("transfer", "pixels"))))
+                    def batch_decode(self, *args, **kwargs):
+                        return perform("decode", ["text"])
+                model = SimpleNamespace(generate=lambda pixels: perform("generate", "tokens"))
+                with self.assertRaises(ValueError) as caught:
+                    self.trocr._run_trocr_on_image(Image.fromarray(self.crop), model, Processor(), "cpu", None)
+                self.assertIs(caught.exception, error)
+                self.assertIsNone(resources.cuda_fault_reason())
+
+    def test_invalid_crop_is_a_line_failure_not_ocr_text(self):
+        with self.assertRaisesRegex(RuntimeError, "line 3.*unexpected line_image type") as caught:
+            self.original_line_runner({"line_image": object(), "bbox": (0, 0, 1, 1)}, None, None, "cpu", None, line_index=3)
+        self.assertIsInstance(caught.exception.__cause__, TypeError)
+
+    def test_contrast_and_debug_write_failures_propagate(self):
+        for stage in ("contrast", "debug"):
+            with self.subTest(stage=stage):
+                target = "enhance_contrast_for_ocr" if stage == "contrast" else None
+                context = patch.object(self.trocr, target, side_effect=OSError(f"{stage} failed")) if target else patch.object(Image.Image, "save", side_effect=OSError("debug failed"))
+                with context:
+                    with self.assertRaisesRegex(RuntimeError, f"line 0.*{stage} failed") as caught:
+                        self.original_line_runner(self.lines[0], None, None, "cpu", None,
+                                                  enhance_contrast="auto" if target else "none",
+                                                  save_line_images=True, output_dir=self.directory)
+                self.assertIsInstance(caught.exception.__cause__, OSError)
+
+    def test_line_failure_keeps_cause_page_identity_and_stops_later_pages(self):
+        failure = ValueError("decoder failed")
+        def fail(*args):
+            raise failure
+        with patch.object(self.trocr, "_run_trocr_on_line", new=self.original_line_runner), \
+             patch.object(self.trocr, "_run_trocr_on_image", new=fail):
+            with self.assertRaisesRegex(RuntimeError, "page 1/2 page_id=1.1.*line 0.*decoder failed") as caught:
+                self.process()
+        self.assertIn(self.path, str(caught.exception))
+        self.assertIs(caught.exception.__cause__.__cause__, failure)
+        self.assertEqual(self.segment.call_count, 1)
+        self.assertIsNone(log_context._page_id_var.get())
+
+    def test_structured_page_error_cannot_be_success(self):
+        with patch.object(self.trocr, "_run_trocr_on_lines", return_value={"lines": ["incorrect success"], "error": "page failed"}):
+            with self.assertRaisesRegex(RuntimeError, "page_id=1.1.*page failed"):
+                self.process()
+        self.assertEqual(self.segment.call_count, 1)
+
+    def test_second_page_failure_does_not_return_successful_prefix(self):
+        calls = 0
+        def segment(**kwargs):
+            nonlocal calls
+            calls += 1
+            if calls == 2:
+                raise OSError("second page failed")
+            return self.lines
+        self.segment.side_effect = segment
+        with self.assertRaisesRegex(RuntimeError, "page 2/2 page_id=1.2.*second page failed"):
+            self.process()
+        self.assertEqual(self.construct.call_count, 1)
+        self.assert_released()
+
+    def test_load_failure_has_page_context_and_stops_processing(self):
+        self.construct.side_effect = OSError("missing weights")
+        with self.assertRaisesRegex(RuntimeError, "page 1/2.*missing weights") as caught:
+            self.process()
+        self.assertIsInstance(caught.exception.__cause__, OSError)
+        self.assertFalse(self.trocr._model_load_lock.locked())
+        self.assertEqual(self.segment.call_count, 1)
+
+    def test_all_public_modes_propagate_preprocessing_and_page_errors(self):
+        for entry, preprocessing in (("run_trocr_single_image", "preprocess_single_image"),
+                                     ("run_trocr_image_folder", "preprocess_image_folder"),
+                                     ("run_trocr_pdf", "preprocess_pdf_file")):
+            with self.subTest(entry=entry):
+                with patch.object(self.trocr, preprocessing, side_effect=OSError("input failed")):
+                    with self.assertRaisesRegex(OSError, "input failed"):
+                        getattr(self.trocr, entry)(self.path, self.directory)
+                with patch.object(self.trocr, preprocessing, return_value=[self.path]), \
+                     patch.object(self.trocr, "add_page_identifiers", return_value=self.pages), \
+                     patch.object(self.trocr, "_process_page_info", side_effect=RuntimeError("page failed")):
+                    with self.assertRaisesRegex(RuntimeError, "page failed"):
+                        getattr(self.trocr, entry)(self.path, self.directory)
+
+    def test_wrapped_cuda_oom_propagates_without_poisoning_or_retry(self):
+        def fail(*args):
+            raise RuntimeError("CUDA out of memory")
+        with patch.object(self.trocr, "_run_trocr_on_line", new=self.original_line_runner), \
+             patch.object(self.trocr, "_run_trocr_on_image", new=fail):
+            with self.assertRaisesRegex(RuntimeError, "CUDA out of memory") as caught:
+                self.process()
+        self.assertTrue(resources.is_cuda_error(caught.exception))
+        self.assertIsNone(resources.cuda_fault_reason())
+        self.assertEqual(self.construct.call_count, 1)
+
+    def test_recognized_error_like_text_is_not_rejected(self):
+        with patch.object(self.trocr, "_run_trocr_on_line", new=self.original_line_runner), \
+             patch.object(self.trocr, "_run_trocr_on_image", new=lambda *args: "recognition error: quoted in document"):
+            result = self.process()
+        self.assertEqual(result[0]["lines"][0], "recognition error: quoted in document")
+        self.assertIsNone(result[0]["error"])
+
+    def test_actual_worker_fails_all_handwritten_input_modes_without_writing_results(self):
+        from PySide6.QtWidgets import QApplication
+        from test_job_scheduling import MemoryJobDB
+        with patch.dict(os.environ, {"QT_QPA_PLATFORM": "offscreen"}):
+            app = QApplication.instance() or QApplication([])
+            jobs = importlib.import_module("app.controller.job")
+        settings = SimpleNamespace(working_directory=self.directory, auto_start_jobs=False,
+                                   max_concurrent_jobs=1, enable_notification_sound=False)
+        db = MemoryJobDB()
+        with patch.object(jobs, "JobDB", return_value=db):
+            controller = jobs.JobController(settings)
+        for input_type, preprocessing in (("single_image", "preprocess_single_image"),
+                                          ("folder", "preprocess_image_folder"), ("pdf", "preprocess_pdf_file")):
+            with self.subTest(input_type=input_type):
+                worker = jobs.JobWorker("failed-job", input_type, self.path, self.directory, self.directory, job_type="handwritten")
+                failed, completed = [], []
+                db.jobs["failed-job"] = SimpleNamespace(id="failed-job", status="running")
+                worker.failed.connect(controller._on_job_failed)
+                worker.failed.connect(lambda *args: failed.append(args))
+                worker.completed.connect(lambda *args: completed.append(args))
+                with patch.object(self.trocr, preprocessing, return_value=[self.path]), \
+                     patch.object(self.trocr, "add_page_identifiers", return_value=self.pages), \
+                     patch.object(self.trocr, "_run_trocr_on_line", new=self.original_line_runner), \
+                     patch.object(self.trocr, "_run_trocr_on_image", side_effect=ValueError("inference failed")), \
+                     patch.object(jobs, "save_job") as save:
+                    worker.run()
+                self.assertEqual(len(failed), 1)
+                self.assertEqual(failed[0][0], "failed-job")
+                self.assertIn("page_id=1.1", failed[0][1])
+                self.assertIn("line 0", failed[0][1])
+                self.assertEqual(completed, [])
+                self.assertEqual(db.jobs["failed-job"].status, "error")
+                self.assertIn("inference failed", db.jobs["failed-job"].error_message)
+                save.assert_not_called()
+                self.assertFalse(os.path.exists(os.path.join(self.directory, "failed-job.json")))
+                gc.collect()
 
     def test_context_fault_skips_cache_and_propagates(self):
         self.device = "cuda"
