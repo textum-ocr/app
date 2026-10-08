@@ -6,6 +6,8 @@ R-03 edits only existing `app/utils/gpu_resource_manager.py`, `app/controller/jo
 
 R-04 edits only existing `app/modules/yolo_segmentation.py` and `app/utils/gpu_resource_manager.py`, creates the already-proposed `tests/test_yolo_cpu_retry.py`, and updates README/status documents. Its generated images live only in test temporary directories; no fixture/model asset or other source path is added. No TrOCR/Kosmos retry implementation, screening policy or third-party patch is included.
 
+R-05 edits only existing `app/modules/trocr.py`, creates the already-proposed `tests/test_trocr_cpu_retry.py`, and updates README/status documents. Images, including debug JPEG output, are generated only in temporary test directories; no tracked fixture, weights, dependency, persistence/schema or obsolete source file is restored. This commit owns page lifetime only, not automatic retries or general error hardening.
+
 Sections 1–3 are the proposed source-file scope. Test/helper names are proposed, not facts already frozen by implemented code. Do not silently add files outside this manifest: document the reason and ask before expanding it. Existing files must be edited selectively, never replaced with old branch snapshots. No tracked file deletion or rename is currently planned.
 
 ## 1. Existing tracked files expected to be modified

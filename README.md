@@ -137,6 +137,18 @@ from the repository root, run `python scripts/fetch_models.py -p resources` to d
 - size: ~5GB
 - used for: multimodal printed document understanding
 
+### TrOCR page lifetime
+
+TrOCR loads its recognition model and processor after YOLO segmentation for each
+page, shares them across that page's lines, then releases references and collects
+garbage before the next page. CUDA cache cleanup is guarded against poisoned
+contexts; CPU pages do not request CUDA cleanup. This avoids keeping TrOCR weights
+resident during the next page's detection, at the cost of reloading per page.
+Cancellable load-lock waits, partial line results, annotations/boxes, contrast
+and optional debug images remain supported. Exception tracebacks may temporarily
+retain inference objects. Actual VRAM usage and reload speed need hardware checks;
+automatic page retries and general error hardening remain later integration items.
+
 ### TrOCR
 - custom model finetuned on 105 diary pages from concentration camps
 - location: `resources/models/trocr/`

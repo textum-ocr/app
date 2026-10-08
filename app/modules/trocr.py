@@ -1,4 +1,5 @@
 from os import environ, remove
+import gc
 import logging
 from numpy import array, ndarray
 from typing import Dict, List, Any, Optional
@@ -34,6 +35,7 @@ def _load_trocr_model_and_processor(should_stop_check=None, *, fallback_callback
     if not acquired:
         return None  # cancelled while waiting for lock
 
+    model = processor = device = None
     try:
         device, _ = select_model_device("trocr", fallback_callback)
         dtype = float16 if device == "cuda" else float32
@@ -48,6 +50,10 @@ def _load_trocr_model_and_processor(should_stop_check=None, *, fallback_callback
         return model, processor, device, dtype
     except Exception as e:
         report_cuda_fault(e)
+        model = processor = None
+        gc.collect()
+        if device == "cuda":
+            safe_cuda_cleanup(cuda_empty_cache, cuda_is_available)
         logger.error(f"failed to load trocr model: {e}")
         raise
     finally:
@@ -150,25 +156,29 @@ def _run_trocr_on_line(line_data: Dict[str, Any], model, processor, device: str,
             "bbox": list(bbox) if isinstance(bbox, tuple) else bbox
         }
 
-def _run_trocr_on_lines(lines: List[Dict[str, Any]], model, processor, device: str, dtype,
-                        language: str = "Unset", enhance_contrast: str = "auto",
+def _run_trocr_on_lines(lines: List[Dict[str, Any]], language: str = "Unset", enhance_contrast: str = "auto",
                         save_line_images: bool = False, output_dir: str = None,
-                        should_stop_check=None) -> Dict[str, Any]:
-    """run trocr on a list of segmented lines
+                        should_stop_check=None) -> Optional[Dict[str, Any]]:
+    """Recognize one page's lines with a page-owned model/processor.
 
     Args:
         lines: list of line dictionaries with 'line_image', 'bbox', 'line_number'
-        model: TrOCR model
-        processor: TrOCR processor
-        device: device to run on
-        dtype: data type for model
         language: language for postprocessing
         enhance_contrast: contrast enhancement method for OCR
         save_line_images: if True, save processed line images before OCR
         output_dir: directory to save line images (required if save_line_images=True)
         should_stop_check: optional callable returning True when job is cancelled
     """
+    if should_stop_check and should_stop_check():
+        return None
+    load_result = _load_trocr_model_and_processor(should_stop_check)
+    if load_result is None:
+        return None
+    model, processor, device, dtype = load_result
+    del load_result  # Do not retain a second ownership reference during cleanup.
     try:
+        if should_stop_check and should_stop_check():
+            return None
         results = []
         for idx, line_data in enumerate(lines):
             if should_stop_check and should_stop_check():
@@ -206,19 +216,20 @@ def _run_trocr_on_lines(lines: List[Dict[str, Any]], model, processor, device: s
             "image_path": None,
             "error": str(e)
         }
+    finally:
+        # Release before cache cleanup/next page, without GPU-to-CPU transfer.
+        model = processor = None
+        gc.collect()
+        if device == "cuda" and safe_cuda_cleanup(cuda_empty_cache, cuda_is_available):
+            logger.debug("cleared cuda cache after trocr page")
 
-def _process_page_info(page_info: List[Dict[str, Any]], model, processor, device: str, dtype,
-                       language: str, enhance_contrast: str, log_prefix: str = "processing",
+def _process_page_info(page_info: List[Dict[str, Any]], language: str, enhance_contrast: str, log_prefix: str = "processing",
                        save_line_images: bool = False, output_dir: str = None,
-                       should_stop_check=None) -> List[Dict[str, Any]]:
+                       should_stop_check=None) -> Optional[List[Dict[str, Any]]]:
     """process a list of page info dictionaries with HTR
 
     Args:
         page_info: list of page info dictionaries with image_path and page_id
-        model: TrOCR model
-        processor: TrOCR processor
-        device: device to run on
-        dtype: data type for model
         language: language for postprocessing
         enhance_contrast: contrast enhancement method
         log_prefix: prefix for logging messages
@@ -254,20 +265,21 @@ def _process_page_info(page_info: List[Dict[str, Any]], model, processor, device
                 # fallback: treat entire image as single line
                 logger.warning(f"no lines segmented from {info['image_path']}, treating as single line")
 
-                image = PIL_Image.open(info["image_path"])
-                lines = [{
-                    'line_image': array(image),
-                    'bbox': (0, 0, image.width, image.height),
-                    'line_number': 0,
-                    'y_start': 0,
-                    'y_end': image.height,
-                    'confidence': 0.0
-                }]
+                with PIL_Image.open(info["image_path"]) as image:
+                    lines = [{
+                        'line_image': array(image),
+                        'bbox': (0, 0, image.width, image.height),
+                        'line_number': 0,
+                        'y_start': 0,
+                        'y_end': image.height,
+                        'confidence': 0.0
+                    }]
 
             # run trocr on lines with OCR enhancement applied to each line crop
-            result = _run_trocr_on_lines(lines, model, processor, device, dtype,
-                                         language, enhance_contrast, save_line_images, output_dir,
+            result = _run_trocr_on_lines(lines, language, enhance_contrast, save_line_images, output_dir,
                                          should_stop_check)
+            if result is None:
+                return None  # Cancelled during load/lock wait; never turn into an OCR error.
             result["page_id"] = info["page_id"]
             result["image_path"] = info["image_path"]
             results.append(result)
@@ -306,11 +318,6 @@ def run_trocr_single_image(image_path: str, output_dir: str, page_num: int = 1, 
         save_line_images: if True, save processed line images before OCR (for debugging)
         should_stop_check: optional callable returning True when job is cancelled
     """
-    load_result = _load_trocr_model_and_processor(should_stop_check)
-    if load_result is None:
-        return None  # cancelled while waiting for lock
-    model, processor, device, dtype = load_result
-
     try:
         # preprocess the image (split if double pages) - same as Kosmos
         processed_paths = preprocess_single_image(image_path, output_dir, page_num, double_pages, selected_rotation)
@@ -319,8 +326,7 @@ def run_trocr_single_image(image_path: str, output_dir: str, page_num: int = 1, 
         page_info = add_page_identifiers(processed_paths, double_pages)
 
         # process all pages using shared logic
-        return _process_page_info(page_info, model, processor, device, dtype,
-                                  language, enhance_contrast, "processing image",
+        return _process_page_info(page_info, language, enhance_contrast, "processing image",
                                   save_line_images, output_dir, should_stop_check)
     except Exception as e:
         if report_cuda_fault(e):
@@ -334,11 +340,6 @@ def run_trocr_single_image(image_path: str, output_dir: str, page_num: int = 1, 
             "image_path": image_path,
             "error": str(e)
         }]
-    finally:
-        del model
-        del processor
-        if safe_cuda_cleanup(cuda_empty_cache, cuda_is_available):
-            logger.debug("cleared cuda cache after trocr job")
 
 def run_trocr_image_folder(folder_path: str, output_dir: str, language: str = "Unset", double_pages: bool = False, selected_rotation: int = 0, enhance_contrast: str = "auto", save_line_images: bool = False, should_stop_check=None) -> Optional[List[Dict[str, Any]]]:
     """run trocr on all images in a folder with yolo segmentation
@@ -353,11 +354,6 @@ def run_trocr_image_folder(folder_path: str, output_dir: str, language: str = "U
         save_line_images: if True, save processed line images before OCR (for debugging)
         should_stop_check: optional callable returning True when job is cancelled
     """
-    load_result = _load_trocr_model_and_processor(should_stop_check)
-    if load_result is None:
-        return None  # cancelled while waiting for lock
-    model, processor, device, dtype = load_result
-
     try:
         # preprocess all images (split if double pages) - same as Kosmos
         processed_paths = preprocess_image_folder(folder_path, output_dir, double_pages, selected_rotation)
@@ -366,19 +362,13 @@ def run_trocr_image_folder(folder_path: str, output_dir: str, language: str = "U
         page_info = add_page_identifiers(processed_paths, double_pages)
 
         # process all pages using shared logic
-        return _process_page_info(page_info, model, processor, device, dtype,
-                                  language, enhance_contrast, "processing image",
+        return _process_page_info(page_info, language, enhance_contrast, "processing image",
                                   save_line_images, output_dir, should_stop_check)
     except Exception as e:
         if report_cuda_fault(e):
             raise
         logger.error(f"failed to run trocr on image folder {folder_path}: {e}")
         return []
-    finally:
-        del model
-        del processor
-        if safe_cuda_cleanup(cuda_empty_cache, cuda_is_available):
-            logger.debug("cleared cuda cache after trocr job")
 
 def run_trocr_pdf(pdf_path: str, output_dir: str, language: str = "Unset", double_pages: bool = False, selected_rotation: int = 0, enhance_contrast: str = "auto", save_line_images: bool = False, should_stop_check=None) -> Optional[List[Dict[str, Any]]]:
     """run trocr on a PDF file with yolo segmentation
@@ -393,11 +383,6 @@ def run_trocr_pdf(pdf_path: str, output_dir: str, language: str = "Unset", doubl
         save_line_images: if True, save processed line images before OCR (for debugging)
         should_stop_check: optional callable returning True when job is cancelled
     """
-    load_result = _load_trocr_model_and_processor(should_stop_check)
-    if load_result is None:
-        return None  # cancelled while waiting for lock
-    model, processor, device, dtype = load_result
-
     try:
         # preprocess pdf file (extract and split if double pages) - same as Kosmos
         processed_paths = preprocess_pdf_file(
@@ -415,16 +400,10 @@ def run_trocr_pdf(pdf_path: str, output_dir: str, language: str = "Unset", doubl
         page_info = add_page_identifiers(processed_paths, double_pages)
 
         # process all pages using shared logic
-        return _process_page_info(page_info, model, processor, device, dtype,
-                                  language, enhance_contrast, "processing pdf page",
+        return _process_page_info(page_info, language, enhance_contrast, "processing pdf page",
                                   save_line_images, output_dir, should_stop_check)
     except Exception as e:
         if report_cuda_fault(e):
             raise
         logger.error(f"failed to run trocr on PDF {pdf_path}: {e}")
         return []
-    finally:
-        del model
-        del processor
-        if safe_cuda_cleanup(cuda_empty_cache, cuda_is_available):
-            logger.debug("cleared cuda cache after trocr job")
