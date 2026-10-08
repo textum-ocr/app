@@ -1,5 +1,6 @@
 import logging
-from PySide6.QtCore import QObject, QThread, Signal, QUrl
+from PySide6.QtCore import QObject, QThread, Signal, Slot, QUrl
+from torch.cuda import is_available as cuda_is_available
 from app.models.job_db import JobDB
 from app.models.settings import Settings
 from app.modules.kosmos import run_kosmos_single_image, run_kosmos_image_folder, run_kosmos_pdf
@@ -18,9 +19,25 @@ if platform.system() == "Windows":
 
 logger = logging.getLogger("JobController")
 
+def _effective_max_concurrent_jobs(configured_max: int) -> int:
+    """Richard's process-wide CUDA cap; do not mutate the saved setting.
+
+    Conservatively serialize jobs on CUDA hosts, even if a model's preflight
+    later selects CPU. Per-process forced CPU policy is added in R-03.
+    """
+    try:
+        if cuda_is_available():
+            return 1
+    except Exception:
+        # Unknown device state must not permit overlapping GPU-capable jobs.
+        logger.warning("Cannot query CUDA availability; serializing jobs", exc_info=True)
+        return 1
+    return configured_max
+
+
 class JobWorker(QThread):
     """Worker thread for processing a job"""
-    finished = Signal(str)
+    completed = Signal(str)  # OCR outcome, not QThread's native finished signal.
     failed = Signal(str, str)
 
     def __init__(self, job_id, input_type, input_path, cache_dir, images_out_dir, main_language="Unset", double_pages=False, selected_rotation=0, job_type="printed"):
@@ -51,7 +68,7 @@ class JobWorker(QThread):
         try:
             if self._should_stop:
                 logger.info("job was cancelled before start.")
-                self.finished.emit(self.job_id)
+                self.completed.emit(self.job_id)
                 return
 
             def _should_stop_check():
@@ -136,7 +153,7 @@ class JobWorker(QThread):
 
             if result is None or self._should_stop:
                 logger.info("job cancelled; skipping result write.")
-                self.finished.emit(self.job_id)
+                self.completed.emit(self.job_id)
                 return
             
             os.makedirs(self.cache_dir, exist_ok=True)
@@ -177,7 +194,7 @@ class JobWorker(QThread):
             
             
             logger.info(f"job completed successfully. Result written to {result_path}")
-            self.finished.emit(self.job_id)
+            self.completed.emit(self.job_id)
         except Exception as e:
             logger.error(f"job failed: {e}", exc_info=True)
             self.failed.emit(self.job_id, str(e))
@@ -231,8 +248,8 @@ class JobController(QObject):
             return 0
 
         jobs = self.job_db.list_jobs()
-        running_count = sum(1 for j in jobs if getattr(j, 'status', None) == 'running')
-        max_allowed = self.settings.max_concurrent_jobs
+        running_count = self._active_job_count(jobs)
+        max_allowed = _effective_max_concurrent_jobs(self.settings.max_concurrent_jobs)
         available_slots = max(0, max_allowed - running_count)
         if available_slots <= 0:
             return 0
@@ -252,11 +269,27 @@ class JobController(QObject):
             logger.info(f"Auto-started {started_count} pending job(s).")
         return started_count
 
+    def _active_job_count(self, jobs) -> int:
+        """Reserve each job once until its thread actually exits.
+
+        Cancelled/error/complete DB status does not mean GPU cleanup is done.
+        Retained worker entries include startup and exiting workers. Preserve
+        capacity accounting for running DB rows with no registered worker too.
+        """
+        running_ids = {j.id for j in jobs if getattr(j, 'status', None) == 'running'}
+        return len(running_ids | self.workers.keys())
+
     def start_job(self, job_id) -> bool:
         logger.info(f"request to start job {job_id}")
+        if job_id in self.workers:
+            logger.info(f"worker for job {job_id} is still retained; not starting a duplicate.")
+            return False
         job = self.job_db.get_job(job_id)
         if not job:
             logger.error(f"job {job_id} not found in DB.")
+            return False
+        if getattr(job, 'status', None) == 'running':
+            logger.info(f"job {job_id} is already marked running; not starting a duplicate.")
             return False
         # enforce max concurrent jobs
         # reload settings to pick up changes made from settings view
@@ -264,8 +297,8 @@ class JobController(QObject):
             self.settings.reload()
         except Exception:
             pass
-        running_count = sum(1 for j in self.job_db.list_jobs() if getattr(j, 'status', None) == 'running')
-        max_allowed = self.settings.max_concurrent_jobs
+        running_count = self._active_job_count(self.job_db.list_jobs())
+        max_allowed = _effective_max_concurrent_jobs(self.settings.max_concurrent_jobs)
         if running_count >= max_allowed:
             logger.info(f"concurrency limit reached ({running_count}/{max_allowed}). Not starting job {job_id}.")
             return False
@@ -284,8 +317,9 @@ class JobController(QObject):
         job_type = getattr(job, 'job_type', 'printed') or 'printed'
         worker = JobWorker(job_id, job.input_type, job.input_path, cache_dir, images_out_dir, main_language, double_pages, selected_rotation, job_type)
         self.workers[job_id] = worker
-        worker.finished.connect(lambda jid: self._on_job_finished(jid))
-        worker.failed.connect(lambda jid, err: self._on_job_failed(jid, err))
+        worker.completed.connect(self._on_job_finished)
+        worker.failed.connect(self._on_job_failed)
+        worker.finished.connect(self._on_worker_thread_finished)
         logger.info(f"starting worker thread for job {job_id}")
         worker.start()
         return True
@@ -293,58 +327,52 @@ class JobController(QObject):
     def stop_job(self, job_id):
         worker = self.workers.get(job_id)
         if worker is not None:
-            # do not remove worker from self.workers here; cleanup is handled in _on_job_finished
+            # Retain the slot until the native QThread.finished notification.
             logger.info(f"sending stop signal to worker for job {job_id} and setting status=cancelled.")
             self.job_db.update_job(job_id, {"status": "cancelled", "end_time": datetime.now().isoformat()})
             worker.stop()
-            logger.info(f"job {job_id} was stopped. QThread returned.")
+            logger.info(f"stop requested for job {job_id}; retaining worker until thread exit.")
         else:
             self.job_db.update_job(job_id, {"status": "cancelled", "end_time": datetime.now().isoformat()})
             logger.warning(f"no running worker found for job {job_id} to stop. set status=cancelled anyways.")
             self.try_start_pending_jobs()
 
+    @Slot()
+    def _on_worker_thread_finished(self):
+        """Release capacity only on Qt's native thread-exit notification."""
+        worker = self.sender()
+        if worker is None:
+            return
+        job_id = worker.job_id
+        if self.workers.get(job_id) is not worker:
+            return
+        self.workers.pop(job_id)
+        worker.deleteLater()
+        self.try_start_pending_jobs()
+        self.refresh_requested.emit()
+
+    @Slot(str)
     def _on_job_finished(self, job_id):
         logger.info(f"job {job_id} marked as complete.")
         job = self.job_db.get_job(job_id)
         # if job was cancelled or already marked error, don't overwrite
         if job and getattr(job, 'status', None) in {"cancelled", "error"}:
-            worker = self.workers.pop(job_id, None)
-            try:
-                if worker is not None:
-                    worker.wait(5000)
-            except Exception:
-                pass
-            self.try_start_pending_jobs()
             self.refresh_requested.emit()
             return
         # set json_path as well
         cache_dir = os.path.join(self.settings.working_directory, "jobs")
         result_path = os.path.join(cache_dir, f"{job_id}.json")
         self.job_db.update_job(job_id, {"status": "complete", "end_time": datetime.now().isoformat(), "json_path": result_path})
-        worker = self.workers.pop(job_id, None)
-        try:
-            if worker is not None:
-                worker.wait(5000)
-        except Exception:
-            pass
-
-        self.try_start_pending_jobs()
         self.refresh_requested.emit()
         
         # play notification sound if enabled
         self._play_notification_sound()
 
+    @Slot(str, str)
     def _on_job_failed(self, job_id, error):
         logger.error(f"job {job_id} failed with error: {error}")
         job = self.job_db.get_job(job_id)
         if job and getattr(job, 'status', None) == "cancelled":
-            worker = self.workers.pop(job_id, None)
-            try:
-                if worker is not None:
-                    worker.wait(5000)
-            except Exception:
-                pass
-            self.try_start_pending_jobs()
             return
         
         # provide user-friendly error message for common issues
@@ -353,14 +381,6 @@ class JobController(QObject):
             user_error = "The input pages are too large, please crop them into separate regions and try again. (index out of range in self)"
         
         self.job_db.update_job(job_id, {"status": "error", "error_message": user_error, "end_time": datetime.now().isoformat()})
-        worker = self.workers.pop(job_id, None)
-        try:
-            if worker is not None:
-                worker.wait(5000)
-        except Exception:
-            pass
-
-        self.try_start_pending_jobs()
         self.refresh_requested.emit()
 
     def _play_notification_sound(self) -> None:

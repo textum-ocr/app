@@ -66,8 +66,19 @@ binary/PTX compatibility: PTX-only or non-exact entries are not accepted.
 These estimates are heuristics, not memory reservations or protection against
 every out-of-memory error. Different models within one job can select different
 devices. Real Windows/CUDA memory validation and per-job UI notices are separate
-integration steps; this preflight does not yet provide fault recovery or GPU job
-scheduling.
+integration steps; this preflight does not yet provide fault recovery.
+
+### Job concurrency
+
+The saved maximum-concurrent-jobs setting applies on CPU-only hosts. On CUDA
+hosts the effective limit is one job, including jobs whose individual model
+preflight later selects CPU. If the CUDA availability query itself fails, jobs
+are also serialized conservatively; a normal CPU-only result uses the saved
+limit. The saved setting is never overwritten by the CUDA cap.
+Manual and automatic starts share this policy; automatic starts remain
+oldest-pending-first. A cancelled, failed or completed worker holds its slot
+until its QThread actually finishes. Duplicate starts cannot replace a retained
+worker. Process-wide forced CPU after a CUDA fault is a later integration step.
 
 pretrained models are required, are not included in this repository, and must be placed in `resources/models/`.
 
