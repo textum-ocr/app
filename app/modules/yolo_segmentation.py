@@ -4,17 +4,34 @@ from typing import List, Dict, Any
 
 import numpy as np
 import cv2
+import torch
 from PIL import Image as PIL_Image
 from ultralytics import YOLO
 
 from app.utils.resource_path import get_resource_path
-from app.utils.gpu_resource_manager import select_model_device, report_cuda_fault, ensure_device_usable
+from app.utils.gpu_resource_manager import (
+    select_model_device, report_cuda_fault, ensure_device_usable, is_cuda_error, safe_cuda_cleanup,
+)
 from app.modules.postprocessing import fix_yolo_line_bboxes, filter_vertical_boxes
 from app.modules.preprocessing import enhance_weak_strokes_for_yolo
 
 logger = logging.getLogger("YOLOSegmentation")
 
-def _load_yolo_model(model_name: str, *, fallback_callback=None):
+def _get_result_label(names, class_id, prefix):
+    try:
+        class_id = int(class_id)
+    except (TypeError, ValueError, OverflowError):
+        return f"{prefix}_unknown"
+    if isinstance(names, dict):
+        label = names.get(class_id)
+    elif isinstance(names, (list, tuple)) and 0 <= class_id < len(names):
+        label = names[class_id]
+    else:
+        label = None
+    return str(label) if label else f"{prefix}_{class_id}"
+
+
+def _load_yolo_model(model_name: str, *, fallback_callback=None, force_cpu: bool = False):
     """load yolo model for region or line detection using ultralytics"""
     
     model_path = get_resource_path(f"resources/models/yolo/{model_name}")
@@ -22,13 +39,18 @@ def _load_yolo_model(model_name: str, *, fallback_callback=None):
     if not exists(model_path):
         raise FileNotFoundError(f"model file not found: {model_path}")
     
-    device, _ = select_model_device("yolo", fallback_callback)
+    device, _ = select_model_device("yolo", fallback_callback, force_cpu=force_cpu)
     try:
         ensure_device_usable(device)
         model = YOLO(model_path)
+        ensure_device_usable(device)
+        model.float()  # Both detectors use full precision, including saved fp16 weights.
+        ensure_device_usable(device)
         model.to(device)
     except Exception as e:
         report_cuda_fault(e)
+        if device == "cuda":
+            safe_cuda_cleanup(torch.cuda.empty_cache)
         raise
     
     logger.info(f"yolo model {model_name} loaded successfully on {device}")
@@ -40,7 +62,7 @@ def _detect_regions(image: np.ndarray, model, confidence_threshold: float = 0.5)
     detect text regions in image using yolo model
     
     Args:
-        image: input image (RGB or BGR)
+        image: input image in RGB (converted to BGR only at the predictor boundary)
         model: loaded yolo model
         confidence_threshold: minimum confidence for detections
         
@@ -50,12 +72,15 @@ def _detect_regions(image: np.ndarray, model, confidence_threshold: float = 0.5)
     try:
         # run inference using ultralytics
         ensure_device_usable(model.device)
-        results = model(image, conf=confidence_threshold, verbose=False)
+        # Our images/crops remain RGB; Ultralytics ndarray inputs are BGR.
+        results = model(np.ascontiguousarray(image[..., ::-1]), conf=confidence_threshold,
+                        verbose=False, device=str(model.device), half=False)
         
         regions = []
         for result in results:
             if result.boxes is not None:
                 ensure_device_usable(model.device)
+                names = getattr(result, "names", None) or getattr(model, "names", None) or {}
                 boxes = result.boxes.xyxy.cpu().numpy()  # x1, y1, x2, y2
                 confidences = result.boxes.conf.cpu().numpy()
                 class_ids = result.boxes.cls.cpu().numpy()
@@ -74,7 +99,7 @@ def _detect_regions(image: np.ndarray, model, confidence_threshold: float = 0.5)
                     regions.append({
                         "bbox": (int(x1), int(y1), int(x2), int(y2)),  # (x1, y1, x2, y2) format
                         "confidence": float(conf),
-                        "label": f"region_{int(class_id)}",
+                        "label": _get_result_label(names, class_id, "region"),
                         "x1": int(x1),
                         "y1": int(y1), 
                         "x2": int(x2),
@@ -88,7 +113,8 @@ def _detect_regions(image: np.ndarray, model, confidence_threshold: float = 0.5)
         return regions
     
     except Exception as e:
-        if report_cuda_fault(e):
+        report_cuda_fault(e)
+        if is_cuda_error(e):
             raise
         logger.error(f"failed to detect regions: {e}")
         return []
@@ -118,12 +144,14 @@ def _detect_lines_in_region(image: np.ndarray, region: Dict[str, Any], model, co
         # region image is already RGB from PIL loading
         # run inference using ultralytics
         ensure_device_usable(model.device)
-        results = model(region_image, conf=confidence_threshold, verbose=False)
+        results = model(np.ascontiguousarray(region_image[..., ::-1]), conf=confidence_threshold,
+                        verbose=False, device=str(model.device), half=False)
         
         lines = []
         for result in results:
             if result.boxes is not None:
                 ensure_device_usable(model.device)
+                names = getattr(result, "names", None) or getattr(model, "names", None) or {}
                 boxes = result.boxes.xyxy.cpu().numpy()  # x1, y1, x2, y2
                 confidences = result.boxes.conf.cpu().numpy()
                 class_ids = result.boxes.cls.cpu().numpy()
@@ -159,7 +187,7 @@ def _detect_lines_in_region(image: np.ndarray, region: Dict[str, Any], model, co
                     lines.append({
                         "bbox": (x1_abs, y1_abs, x2_abs, y2_abs),
                         "confidence": float(conf),
-                        "label": f"line_{int(class_id)}",
+                        "label": _get_result_label(names, class_id, "line"),
                         "x1": x1_abs,
                         "y1": y1_abs,
                         "x2": x2_abs,
@@ -190,7 +218,8 @@ def _detect_lines_in_region(image: np.ndarray, region: Dict[str, Any], model, co
         return lines
     
     except Exception as e:
-        if report_cuda_fault(e):
+        report_cuda_fault(e)
+        if is_cuda_error(e):
             raise
         logger.error(f"failed to detect lines in region: {e}")
         return []
@@ -200,7 +229,7 @@ def _segment_text_with_yolo(image: np.ndarray, region_model, line_model, region_
     segment text using loaded yolo models for region and line detection
     
     Args:
-        image: input image as numpy array (RGB or BGR) - enhanced for YOLO detection
+        image: RGB numpy array enhanced for YOLO detection; crops remain RGB
         region_model: loaded region detection model
         line_model: loaded line detection model
         region_confidence: confidence threshold for region detection
@@ -303,12 +332,17 @@ def _segment_text_with_yolo(image: np.ndarray, region_model, line_model, region_
         return result_lines
     
     except Exception as e:
-        if report_cuda_fault(e):
+        report_cuda_fault(e)
+        if is_cuda_error(e):
             raise
         logger.error(f"yolo segmentation failed: {e}")
         return []
 
-def segment_lines_from_path_yolo(image_path: str, region_confidence: float = 0.5, line_confidence: float = 0.2, apply_stroke_enhancement: bool = True, include_enhanced_crops: bool = False) -> List[Dict[str, Any]]:
+def segment_lines_from_path_yolo(
+    image_path: str, region_confidence: float = 0.5, line_confidence: float = 0.2,
+    apply_stroke_enhancement: bool = True, include_enhanced_crops: bool = False,
+    *, force_cpu: bool = False, fallback_callback=None,
+) -> List[Dict[str, Any]]:
     """
     segment text lines from an image file using yolo models
     
@@ -316,17 +350,19 @@ def segment_lines_from_path_yolo(image_path: str, region_confidence: float = 0.5
         image_path: path to image file
         region_confidence: confidence threshold for region detection
         line_confidence: confidence threshold for line detection
+        force_cpu: explicitly reload both detectors on CPU for a caller-owned retry
+        fallback_callback: per-load (model, reason) callback; otherwise use worker scope
         
     Returns:
         list of line dictionaries with numpy array images and metadata
     """
+    pil_image = region_model = line_model = None
+    used_cuda = False
     try:
-        pil_image = PIL_Image.open(image_path)
-        
-        # force RGB conversion - critical for Windows where PIL might save/load as grayscale
-        if pil_image.mode != "RGB":
-            logger.warning(f"image loaded as {pil_image.mode}, converting to RGB")
-            pil_image = pil_image.convert("RGB")
+        with PIL_Image.open(image_path) as source_image:
+            if source_image.mode != "RGB":
+                logger.warning(f"image loaded as {source_image.mode}, converting to RGB")
+            pil_image = source_image.convert("RGB")
         
         # verify it's truly RGB before converting to numpy
         if pil_image.mode != "RGB":
@@ -343,10 +379,14 @@ def segment_lines_from_path_yolo(image_path: str, region_confidence: float = 0.5
             enhanced_for_yolo = original_image
         
         # load region detection model
-        region_model, _ = _load_yolo_model("yolov9-regions.pt")
+        region_model, region_device = _load_yolo_model(
+            "yolov9-regions.pt", force_cpu=force_cpu, fallback_callback=fallback_callback)
+        used_cuda = region_device == "cuda"
         
         # load line detection model
-        line_model, _ = _load_yolo_model("yolov9-lines.pt")
+        line_model, line_device = _load_yolo_model(
+            "yolov9-lines.pt", force_cpu=force_cpu, fallback_callback=fallback_callback)
+        used_cuda = used_cuda or line_device == "cuda"
         
         # perform segmentation: use enhanced for detection, original for crop extraction
         lines = _segment_text_with_yolo(
@@ -362,7 +402,18 @@ def segment_lines_from_path_yolo(image_path: str, region_confidence: float = 0.5
         return lines
     
     except Exception as e:
-        if report_cuda_fault(e):
-            raise
+        report_cuda_fault(e)
+        if is_cuda_error(e):
+            raise RuntimeError(f"CUDA segmentation failure: {e}") from e
         logger.error(f"failed to segment lines from {image_path}: {e}")
         return []
+    finally:
+        if pil_image is not None:
+            try:
+                pil_image.close()
+            except Exception:
+                logger.warning("Could not close segmentation image", exc_info=True)
+        # Drop references; never transfer poisoned GPU models back to CPU.
+        region_model = line_model = None
+        if used_cuda:
+            safe_cuda_cleanup(torch.cuda.empty_cache)

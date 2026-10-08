@@ -87,6 +87,26 @@ def report_cuda_fault(error: Exception | str) -> bool:
     return True
 
 
+def is_cuda_error(error: Exception | str) -> bool:
+    """CUDA failures need propagation/retry, but do not all poison the process."""
+    if is_cuda_context_fault(error):
+        return True
+    seen = set()
+    while error is not None and id(error) not in seen:
+        seen.add(id(error))
+        if (isinstance(error, torch.OutOfMemoryError) or
+                isinstance(error, getattr(torch, "AcceleratorError", ()))):
+            return True
+        message = str(error).lower()
+        if any(signature in message for signature in (
+            "cuda error", "cuda runtime error", "cuda out of memory", "torch.acceleratorerror",
+            "cublas_status", "cudnn_status",
+        )):
+            return True
+        error = getattr(error, "__cause__", None) or getattr(error, "__context__", None)
+    return False
+
+
 def ensure_device_usable(device) -> None:
     """Fence already-loaded CUDA models/tensors before subsequent operations."""
     reason = cuda_fault_reason()
@@ -189,6 +209,7 @@ def _preflight_model_device(model_name: str) -> tuple[str, str | None]:
 
 def select_model_device(
     model_name: str, fallback_callback: FallbackCallback | None = None,
+    *, force_cpu: bool = False,
 ) -> tuple[str, str | None]:
     """Choose CUDA when its architecture and free memory pass preflight.
 
@@ -199,8 +220,14 @@ def select_model_device(
     Normal CPU-only operation never queries capability or CUDA memory. Reject
     architectures absent from the build's exact sm_* list before querying memory.
     Query failures choose CPU with a reason instead of preventing model loading.
+    Explicit CPU retry mode bypasses CUDA preflight and uses the same notice route.
     """
-    device, reason = _preflight_model_device(model_name)
+    if force_cpu:
+        fault = cuda_fault_reason()
+        device = "cpu"
+        reason = f"CUDA disabled until app restart: {fault}" if fault else "Forced CPU mode for retry"
+    else:
+        device, reason = _preflight_model_device(model_name)
     if device == "cuda":
         return device, reason
     logger.info("Using CPU for %s: %s", model_name, reason)

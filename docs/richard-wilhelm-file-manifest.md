@@ -4,6 +4,8 @@ Updated 2026-10-08. This is a reviewable **scope manifest**, not a completed int
 
 R-03 edits only existing `app/utils/gpu_resource_manager.py`, `app/controller/job.py`, the three OCR/detector modules, `app/views/job_control_view.py`, and the existing resource/scheduling/notice tests, plus README and planning-status documents. No new file, dependency, settings/database field, model asset or third-party patch is added. Process fault state stays in the resource helper as planned. The restart-notice ownership is explicitly recorded under R-03 in the tables below.
 
+R-04 edits only existing `app/modules/yolo_segmentation.py` and `app/utils/gpu_resource_manager.py`, creates the already-proposed `tests/test_yolo_cpu_retry.py`, and updates README/status documents. Its generated images live only in test temporary directories; no fixture/model asset or other source path is added. No TrOCR/Kosmos retry implementation, screening policy or third-party patch is included.
+
 Sections 1–3 are the proposed source-file scope. Test/helper names are proposed, not facts already frozen by implemented code. Do not silently add files outside this manifest: document the reason and ask before expanding it. Existing files must be edited selectively, never replaced with old branch snapshots. No tracked file deletion or rename is currently planned.
 
 ## 1. Existing tracked files expected to be modified
@@ -54,7 +56,7 @@ These paths reuse contributor naming where useful; **none authorizes copying the
 | New file | Purpose and constraints |
 | --- | --- |
 | `app/modules/churro3b.py` | W-04/05/06: new engine adapted to current v2/annotation/cancellation contracts, corrected imports/errors and CPU retry. |
-| `app/utils/gpu_resource_manager.py` | R-01/03, W-01: tested resource/capability/fault policy; not the old callback singleton or post-fault CUDA cleanup. Keep state here unless another file is explicitly justified. |
+| `app/utils/gpu_resource_manager.py` | R-01/03/04, W-01: tested resource/capability/fault policy and forced CPU/error interfaces; not the old callback singleton or post-fault CUDA cleanup. Keep state here unless another file is explicitly justified. |
 | `app/utils/ocr_integrity.py` | Proposed R-16 shared metadata-only builder/validation for worker, review and scripts; create only if those consumers justify extracting it. Filename is provisional. |
 | `scripts/audit_broken_jobs.py` | R-17a: v2-aware corruption audit with validated job paths and explicit apply/quarantine/purge/requeue. |
 | `scripts/reset_jobs_with_final_truncation.py` | R-17b: safe log-driven reset; portable selected data root and explicit apply/dry-run. |

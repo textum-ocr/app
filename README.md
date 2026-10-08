@@ -111,6 +111,22 @@ automatic engine-specific page retry is still pending. Restarting a controller
 or job cannot reset the process latch. Hardware CUDA recovery and real-model
 CPU execution still need validation; mocked errors are not hardware proof.
 
+### YOLO CPU retry support
+
+Segmentation exposes keyword-only `force_cpu=True` to reload both detectors on
+CPU without CUDA preflight. The owning OCR engine controls when to retry; this
+interface does not introduce an automatic retry loop. CUDA failures (including
+OOM) propagate with their cause, while ordinary non-CUDA segmentation failures
+keep the existing empty-list/full-image-fallback contract. Only known context
+faults latch process CPU mode; OOM alone does not.
+
+Both detectors use float32 with explicit device and `half=False`. Internal
+images and OCR crops stay RGB; only arrays handed to Ultralytics become BGR,
+matching its preprocessing. Labels use model class names with numeric fallbacks.
+Images close on success/failure, model references are released, and CUDA cache
+cleanup is guarded against context poisoning. Full-page TrOCR/Kosmos automatic
+retry and persisted recovery diagnostics remain later integration items.
+
 pretrained models are required, are not included in this repository, and must be placed in `resources/models/`.
 
 from the repository root, run `python scripts/fetch_models.py -p resources` to download all required model files from Hugging Face into the expected directories.
