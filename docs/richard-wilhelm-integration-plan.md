@@ -1,0 +1,235 @@
+# Richard and Wilhelm integration: assessment and commit plan
+
+## Objective and current state
+
+Preserve all existing functionality of refactored `main` and all distinct intended functionality contributed by Richard and Wilhelm. Implement the assessed changes as a linear sequence of semantic commits on `integration/richard-wilhelm-port`, then rebase that sequence onto current `main` and merge by fast-forward through the normal reviewed PR workflow. Do not squash the series.
+
+**Reset completed on 2026-10-01.** The previous prototype has been removed from the active application tree. `app/` and `scripts/` match `main`; no integration feature commits exist. As verified on 2026-10-02, the branch points at the user's `59c8178` macOS development-environment commit, based on main `2a3ae6f`; preserve that commit and its `.gitignore` change. The prototype's seven source files, tracked-file patch, and previous plan are backed up locally under `agent-plans/richard-wilhelm-prototype-2026-10-01/`. That directory is ignored by Git and is reference material, not approved implementation.
+
+This document is the plan for assessing and implementing the port. The source-level inventory and architecture mapping are recorded in the assessment notes. The [semantic inventory](richard-wilhelm-semantic-inventory.md) now defines the authoritative dependency-ordered commit series, superseding the original candidate table below. Product decisions are recorded in [the decision context](richard-wilhelm-decision-context.md). No functionality is currently marked ported.
+
+The [proposed file manifest](richard-wilhelm-file-manifest.md) separates existing-file edits, new source/tests/docs, conditional edits, and explicitly excluded historical assets. Review it before implementation; update and explain any new path before adding it, and ask before ambiguous restoration or scope expansion.
+
+Assessment started on 2026-10-01. Source-backed findings, candidate behavior IDs, current-main dispositions, merge reconciliation, and remaining decisions are recorded in [the assessment notes](richard-wilhelm-assessment-notes.md). A "port" disposition means missing behavior, not implementation status.
+
+## 1. Establish the evidence and scope
+
+### Source snapshots
+
+These are the locally inspected tips; verify remote tips before freezing the implementation baseline.
+
+| Source | Snapshot | Purpose |
+| --- | --- | --- |
+| Refactored Codeberg main | `2a3ae6f656cb7c2a57b3362afd40aa6234356ec6` | Architecture and existing functionality to preserve |
+| Old SDU main, clone at `/Users/nils/SDU_TEXTUM` | `551b2c3d583faef12181c94aea4857d4a9177dc7` | Old-host source baseline |
+| Codeberg equivalent for SDU application/scripts | `ffa80af7922d263ddd483e1330973c3c8f03808a` | Every tracked `app/` and `scripts/` blob matches the SDU tip |
+| Richard's May snapshot | `b4ab04335f1491965d6d1e659270d3667c22e7eb` | Mixed snapshot containing additions and reversals of refactored files |
+| Wilhelm before Richard's merge | `ed67362c073f1ebdb48de4672d8fe1f410407344` | Initial Churro series and per-page fallback |
+| Richard's merge | `ddd1f41`, parents `2233f3c` and `ed67362` | Inspect resolution choices as well as both parents |
+| Richard branch tip | `3b30b01fcc026371879a36e740ae8a0a06ae4036` | Final Richard-branch behavior |
+| Wilhelm branch tip | `6ba7aadefaaf4f53b708cddd86bf0d554d8a332e` | Final Wilhelm-branch behavior |
+
+`b4ab043` has only one parent, refactored `main`. Its history does not identify Richard's old working-tree base. The SDU baseline is available, but another deleted origin or local edits could account for some differences. Mark such attribution as uncertain rather than inventing an ancestor.
+
+The SDU and `ffa80af` complete trees differ in README/model assets; their equality is verified only for `app/` and `scripts/`. Use the SDU tree itself for other paths.
+
+Richard's branch contains Wilhelm's earlier commits through the merge. `3b30b01`, although on Richard's branch, is authored by Wilhelm. The two final Churro module blobs match; the whole branches do not.
+
+### Assessment sequence — before application edits
+
+1. Record worktree state and freeze the baseline/tip SHAs. Read applicable repository instructions. Keep unrelated user edits outside the integration series.
+2. Enumerate **every changed path** across SDU, refactored main, Richard's May snapshot, each subsequent non-merge commit, the merge, and both final tips. Include build files, dependencies, settings, scripts, tests, docs, resources, and deletions.
+3. For Richard's May snapshot, compare old SDU code to `b4ab043`, then compare both with refactored `main`. A raw `ffa80af..b4ab043` diff includes refactoring artifacts too; it is not automatically a pure Richard patch.
+4. For Wilhelm's series, inspect parent-to-child patches from `9f83f27` through `ed67362`, and both later OOM commits. Read bodies and code, not just titles.
+5. For Richard's later commits, inspect each against its actual parent. Do not compare `ed67362` directly to Richard's pre-merge commit and interpret all differences as Richard's additions.
+6. Inspect `ddd1f41` against both parents, using a remerge diff where available. Identify behavior introduced, discarded, or modified during conflict resolution.
+7. Reconcile both final tips. Count shared work once and record whether follow-up commits supersede earlier implementations. Intermediate bugs need not be recreated to reproduce history.
+8. Trace each behavior from trigger through model/controller/storage/UI/export. Identify both intended functionality and bugs in the source implementation. Run small source probes where feasible; inability to run old code is an evidence limitation, not proof that a feature is unnecessary.
+9. Map each behavior into current main and define observable acceptance checks. Resolve source conflicts and product choices that would change user-visible behavior before implementing the affected item.
+
+**Deliverable:** a versioned semantic inventory with no unexplained changed paths or merge resolutions. Every relevant diff hunk must map to a behavior or a documented non-functional/history-only change. Commit messages alone cannot establish completeness.
+
+## 2. Define the semantic inventory and parity requirements
+
+Give every distinct behavior a stable ID (`R-...`, `W-...`, or a shared ID retaining both authors). Each inventory record must contain:
+
+- Source commit(s), author(s), paths/functions, final source behavior, and attribution confidence.
+- Concrete trigger and observable result, including defaults, settings, error behavior, fallback, persistence, UI messages, and export effects.
+- What current main already does; evidence for any claimed equivalent implementation.
+- Target modules and interfaces in the refactored architecture.
+- Dependencies on other semantic changes.
+- Acceptance scenarios, fixtures, required platforms/hardware, and comparison evidence.
+- Disposition, planned commit title, implementation SHA, and verification status.
+- Any deliberate implementation difference and proof that it preserves functionality, or the explicit decision needed if behavior conflicts.
+
+Allowed dispositions:
+
+| Disposition | Required evidence |
+| --- | --- |
+| Port | Missing behavior, defined target and tests |
+| Already provided by main | Specific current code plus a matching acceptance scenario |
+| Shared or superseded | Link to the final behavior's inventory ID and all contributing commits |
+| Internal/storage adaptation | Same observable capability through current architecture; migration/round-trip checks where needed |
+| Source defect | Record the intended behavior and regression test; fix while preserving the capability |
+| Needs decision | State the conflict and impact; leave the affected item open |
+| Non-functional artifact | Explain why it adds no capability, or where an equivalent resource/tool is supplied |
+
+“Too hard,” “large diff,” or “old architecture” are not reasons to drop functionality. A missing implementation is not “excluded” just because the prototype omitted it.
+
+### What 100% functionality means for this port
+
+The target is current main's functionality plus the contributors' distinct intended capabilities, subject to main's deliberate removals and security fixes. It is not the union of every historical script, asset or implementation. It includes all input modes, model choices, line overlays, settings/defaults, cancellation/restart, errors/retries, metadata, diagnostics, review actions, export, and platform behavior.
+
+Preserve the existing schema v2, immutable original annotations, line mapping and editable text, atomic result writes, cancellable model locks, job/page logging context, and virtualized job list. Extend their contracts where needed to carry new behavior. Check schema normalization, save/reload, review, and export so new integrity or skip metadata is not silently dropped.
+
+Do not restore pickle dictionaries/loading or `txt2pickle.py` (deliberately removed in main `54e2dd6`), the 13 test JPEGs (deleted in `6f003cd`), or model weights. Preserve TXT-only dictionary loading and external model delivery. Use generated small inputs and opt-in external documents for testing; preserving a test scenario does not require recommitting old binaries.
+
+Do not silently change Wilhelm's default model, discard Churro line boxes, reduce error visibility, alter retry semantics, or declare dependency upgrades unnecessary. Each needs an explicit comparison and resolution. OCR output need not be byte-identical where inference is nondeterministic, but any accepted output/quality tolerance must be documented with representative fixtures.
+
+“100% preserved” is a completion criterion, not a claim available from syntax checks. Untested Windows/CUDA behavior remains an open gate.
+
+## 3. Map behavior into the refactored architecture
+
+| Area | Current owner | Integration requirement |
+| --- | --- | --- |
+| Scheduling and worker lifetime | `app/controller/job.py` | Preserve cancellation, startup recovery, thread lifecycle, refresh, logging; add resource/fault policies without duplicated state machines |
+| Model resource choice and retry | OCR modules and a justified GPU utility | Distinguish no GPU, unsupported hardware, insufficient memory, recoverable OOM, and poisoned context; define per-page/per-job policy |
+| Model-load coordination | `app/utils/model_lock.py` | Retain cancellable acquisition and bounded waits; verify release on every exit |
+| OCR page contract | OCR modules → `build_fresh_page_result` | Preserve text, immutable annotations, boxes, page IDs, line mapping, errors, skip/recovery metadata |
+| Persistence | `app/models/job_result.py`, `app/utils/file_io.py` | Extend validation/normalization intentionally; atomic writes and backwards-compatible loading |
+| Job summaries and notices | `JobDB`, `JobSummary`, list model/delegate, job view | Surface fallback/integrity status in the current virtualized UI; preserve refresh/performance/accessibility |
+| Review and export | `app/views/review.py`, `app/controller/export.py` | Preserve edits and overlays; implement skipped-page actions and metadata updates without data loss |
+| Model settings and delivery | Settings, settings view, fetch/build scripts | Define defaults and existing-install migration; verify model/package/offline availability on supported platforms |
+| Diagnostics and recovery scripts | `scripts/` and tests | Use current schema and safe job targeting; retain every useful audit/recovery capability |
+
+For each inventory item, inspect actual callers and data flow before choosing a helper or abstraction. A common GPU helper is justified only by the assessed consumers; its presence in a source branch is not sufficient reason to copy its design.
+
+## 4. Freeze a dependency-ordered commit series
+
+The following is the **original candidate order**, retained as planning history. Use the finalized [semantic inventory](richard-wilhelm-semantic-inventory.md) instead: it replaces placeholders with concrete behaviors and combines superseded Churro recovery changes. These rows are not the execution checklist.
+
+| Order / candidate | Source | Intended semantic boundary and dependency |
+| --- | --- | --- |
+| P-01 assessment record | Integration | Commit completed inventory, architecture mapping, test matrix, and finalized sequence |
+| R-01 GPU resource preflight | `b4ab043` | Memory/resource-based device selection for existing OCR consumers, with tests of the policy and wiring |
+| W-01 CUDA capability checks | `fc6782b` | Add supported-device decision to preflight; preserve legitimate CPU-only operation |
+| R-02 GPU job scheduling | `b4ab043` | CUDA concurrency cap with queued/cancelled/live-worker cases; distinguish configured and effective limits |
+| R-03 CUDA fault lifecycle | `b4ab043`, later fixes | Shared process fault handling and job-start/restart policy; classify recoverable versus fatal failures |
+| R-04 YOLO recovery | May and `2233f3c` | Detection error propagation, CPU retry, dtype/resource cleanup; preserve existing segmentation |
+| R-05 TrOCR lifetime | `b4ab043` | Per-page model lifetime/resource release while preserving line processing and cancellation |
+| R-06 TrOCR recovery | May and `2233f3c` | CPU retries and page/job error semantics, including failed retries |
+| R-07 Kosmos recovery | May and `2233f3c` | Device fallback and safe cleanup; preserve cancellation and page identity |
+| R-08 Fallback visibility | May and September | Worker/controller event propagation and notices in existing job UI, connected to real fallback producers |
+| R-09 Restart cleanup | `b4ab043` | Handle stale generated outputs without erasing inputs, edits, or unrelated jobs; preserve responsiveness |
+| R-10 PDF render guard | `2233f3c` | Pixel-budget/DPI behavior for oversized PDF pages, including invalid configuration and extreme sizes |
+| R-11 Kosmos token/truncation detection | May and September | Context budget, EOS handling, dtype correctness, and explicit incomplete-result errors |
+| R-12 Kosmos adaptive tiling | `2233f3c` | Recovery attempts, tile coordinate offsets, reading order and overlap handling; depends on R-11 |
+| R-13 Kosmos Markdown fallback | `2233f3c` | Optional fallback and explicit regionless/partial-output semantics; depends on R-11/R-12 |
+| R-14 Printed-page screening | `2233f3c` | Text detection, skip decisions, feature flags, persisted reasons; depends on YOLO and schema mapping |
+| R-15 Skipped-page review | `2233f3c` | Display skip reasons and rerun as text, preserving edits/page identity; depends on R-14 |
+| R-16 Integrity reporting | `2233f3c` | Expected/actual counts, recovery events, persistence, job/review display; complete producer-to-consumer behavior |
+| W-02 Churro dependency support | `9f83f27` | Resolve package requirements and compatibility with all existing models and Windows packaging |
+| W-03 Churro model delivery | `d01c958` | Fetch/offline model availability and resource paths; include source/license implications as applicable |
+| W-04 Churro recognition and selection | `701dd9c` | Runnable image/folder/PDF path with settings, original prompt, output parsing, boxes, schema v2, review/export, and defined default |
+| W-05 Churro per-page lifetime | `ed67362` | Preserve per-page resource lifecycle and cancellation in load/processing; depends on W-04 |
+| W-06 Churro CUDA CPU fallback | `ed67362` | Retry behavior and connected notices using shared policies; depends on W-05 and relevant R items |
+| W-07 Churro OOM handling | `dce57c8`, `6ba7aad`, `3b30b01` | One final semantic OOM change, with provenance to both branch histories and CPU-failure checks |
+| R-17 Operational diagnostics | May and September scripts | Split audit, reset, and manifest-summary capabilities into separate commits after assessing each; preserve safe targeting and schema compatibility |
+| A-01 Remaining behavior | Any source | Add separately identified job UI, preview, startup/shutdown, config, build, or other behavior uncovered by the audit; this is not a catch-all implementation commit |
+| A-02 Repository/dependency policy | `d8f33a2`, `ca1e023`, other assets | Resolve LFS/resource and license-tool behavior separately; preserve delivery/tooling rather than blindly restoring files |
+| P-02 Final parity evidence | Integration | Record verified inventory closure and results; no feature implementation hidden in this commit |
+
+The broad order is reliability for existing engines, printed-text recovery/integrity, then Churro support. Dependencies may move an individual item earlier. The inventory must replace the placeholder rows with concrete commits before implementation.
+
+Notes for the assessment:
+
+- `8515144` removes a debug print; use the final Churro behavior and record that cleanup as covered instead of adding and removing the print in new history.
+- `ca1e023` says “Added dependency pip-licenses” but actually removes the requirement. Decide from tooling behavior, not its title.
+- `ddd1f41` is a source merge, not a feature to reproduce as a new merge commit. Any unique resolution behavior needs its own inventory entry.
+- Changes that merely preserve main's refactor are invariants, not newly credited Richard/Wilhelm features.
+
+## 5. Rules for each semantic commit
+
+A semantic commit has one independently explainable purpose. It includes all code, interfaces, tests, and documentation needed for that behavior to work at that point in the series. It may touch several layers. It must not expose a setting whose engine does not work or add a schema field that normalization drops.
+
+Before implementing an item:
+
+1. Confirm its inventory contract, dependencies, target files, defaults, and acceptance scenarios. Inspect main's history for these paths/behaviors, including deletions and renames. Record already-fixed or intentionally removed behavior; ask before any unclear restoration. Check added paths for forbidden assets/formats before committing.
+2. Add a focused failing test or reproducible probe for missing behavior where practical. Establish that existing relevant behavior passes on main.
+3. Implement the behavior in the current architecture. Use source patches as evidence and credit, not as authority to replace refactored files.
+4. Run focused tests and relevant existing regressions. Inspect the diff for unrelated changes and source-branch reversals.
+5. Stage explicit paths/hunks for this item only. Commit with its inventory ID and provenance; record validation and limitations.
+
+Multiple old commits may have refined the **same behavior**; produce one final semantic commit citing all of them. Conversely, split a large old commit such as `2233f3c` into its independent behaviors. Do not combine unrelated changes solely because they share a file. A necessary internal prerequisite may get its own tested commit when it has a clear purpose; do not add speculative unused infrastructure.
+
+Preserve original author attribution where the new commit principally ports that author's change; otherwise retain accurate authorship and use appropriate co-author attribution. Every commit body records, for example:
+
+```text
+fix(kosmos): recover truncated pages with adaptive tiling
+
+Semantic-ID: R-12
+Source-Commits: <full original SHA(s)>
+Architecture: <how this uses the current page/schema contract>
+Validation: <focused checks and actual result>
+```
+
+Do not invent identities or assign all work on Richard's branch to Richard. Amend/fix up mistakes into their owning semantic commit before final review so each final commit is usable. No blanket squash of the series.
+
+Every commit carrying a revisit notice must start its subject with `[REVISIT] `. This currently applies to R-13 (Richard's opt-in Markdown summary fallback) and R-19 (Richard's synchronous CUDA startup default, kept for now). Include the concern and next evaluation step in each commit body, as specified in the semantic inventory; the prefix does not replace source provenance or validation.
+
+## 6. Verification and parity gates
+
+### Establish the baseline first
+
+Set up a reproducible development/test environment using the repository's supported Python and package configuration. Record main's existing failures separately. Validate dependency changes against Kosmos, TrOCR, YOLO, and Churro; a Churro upgrade must not quietly break printed OCR.
+
+Use tiny synthetic fixtures for deterministic logic tests and representative real documents for inference/quality comparisons. Preserve any indispensable source test capability without importing large binaries by default. Mocks can verify control flow but cannot establish hardware/model parity.
+
+### Required behavior matrix
+
+For every affected model and input mode, cover the applicable cases:
+
+- Single image, image folder, PDF; normal/split pages; rotation; language postprocessing.
+- Normal CPU and supported CUDA; no CUDA, unsupported GPU, insufficient VRAM, CUDA OOM, poisoned context, and failed CPU retry.
+- Cancellation before start, during lock wait, between pages and during retry; restart after cancellation/error; startup recovery; concurrency/queue behavior.
+- Empty/no-text pages, oversized PDF geometry, long/truncated text, repeated tile overlaps, regionless fallback, corrupt inputs, and partial results.
+- Save/reload schema v2, old schema compatibility where currently supported, line boxes/maps, edits and annotations, done state, errors, skip/recovery/integrity metadata, and export.
+- Settings/default migration, job notices/refresh, skipped-page rerun, diagnostic/reset scripts, packaged/offline model access, and Windows completion/shutdown.
+
+Each inventory row lists which scenarios establish parity and the evidence location. Require actual Windows and relevant CUDA/model runs for platform claims; unavailable hardware leaves those specific gates pending. Do not mark them passed from compilation or mocks.
+
+### Completion gate
+
+All semantic IDs have an implementation commit or evidenced equivalent/superseded disposition. All current-main invariants and applicable parity scenarios pass. No unexplained source hunks, silent functionality omissions, unresolved decisions, or unreported runtime gaps remain.
+
+## 7. Rebase and fast-forward delivery
+
+1. Keep implementation on the feature branch, preserving both contributors' original branches.
+2. Keep the finalized semantic series linear and reviewable. Audit each commit's scope and provenance, and verify the series at meaningful boundaries.
+3. Once functional verification is complete, update the main reference and rebase **the new integration series** onto it. Resolve conflicts according to the inventory and refactored architecture.
+4. Compare pre/post-rebase series with `git range-diff`; repeat checks affected by conflict resolutions or changes in main. Confirm main is an ancestor of the branch and the integration range has no merge commits.
+5. Open/update the PR with the semantic inventory and parity evidence. Follow `CONTRIBUTING.md`: reviewed PR into main, no direct push to main.
+6. Merge the reviewed series by fast-forward, retaining the semantic commits. If hosting settings do not allow that exact operation, resolve the repository workflow explicitly; do not silently choose squash or a merge commit.
+7. Do not delete or rewrite colleagues' branches or close their PRs as an incidental part of the port.
+
+## Effort estimate: coding agent plus human review
+
+Planning estimate as of 2026-10-02, not a measured delivery promise: **40–70 hours of focused collaborative work** to implement, review and verify this scope. The inventory contains 35 proposed commits after excluding R-25 (including two documentation commits); several behaviors cut across worker lifecycle, schema, UI and multiple engines. Source assessment is already done and is not charged again here.
+
+| Work | Focused session hours |
+| --- | ---: |
+| Agent-assisted implementation and focused tests, including commit boundaries/provenance | 18–28 |
+| Human diff/design review and resulting correction loops | 8–12 |
+| Hands-on GUI/OCR checks, Windows/CUDA recovery and packaged/offline runs, including debugging | 10–20 |
+| Final regression checks, history cleanup/rebase and handoff evidence | 4–8 |
+| Total | 40–68, rounded to 40–70 |
+
+These are sequential work-session estimates, not a sum of agent compute time and human time for the same session. Expect roughly **12–22 hours of active human attention within that total**, principally review, test setup, qualitative OCR comparison and final approval. Agent automation can run unattended for part of the rest; actual human attention depends on how closely each change is reviewed.
+
+Assumptions: one coding agent, incremental review, ready access to a Windows machine and a supported NVIDIA GPU, available model weights and representative documents, no substantial upstream model/API incompatibility, and no change in approved scope. macOS-only mocked tests cannot establish Windows/CUDA parity. Machine-only download/build/inference waits and coordination delays are excluded, so elapsed calendar time can be longer; budget about 5–9 full focused working days, not a commitment to consecutive days.
+
+Largest uncertainties: Transformers/Churro compatibility and packaging, reliable poisoned-CUDA isolation versus ordinary OOM, and preservation of schema/edit/annotation state through retries and manual reprocessing. If model/build issues require substantial redesign, allow another **10–20 focused hours** rather than silently cutting checks. Re-estimate after the first GPU lifecycle commits and the first real packaged Churro run. A code-complete branch with mocks but without hardware checks is an intermediate milestone, not completed integration.
+
+## Next action
+
+Review the finalized semantic inventory, then begin its assessment-record commit and independently tested feature commits when implementation is requested. The application reset is complete, all recorded product decisions are resolved, and the existing 24-test unittest suite passed in `.venv-macos`; missing pytest did not block that suite. Actual Windows/CUDA/model and packaged/offline checks remain implementation/parity gates, not unanswered product choices. No application implementation has resumed.

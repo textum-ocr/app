@@ -1,0 +1,210 @@
+# Richard–Wilhelm integration: proposed file manifest
+
+Updated 2026-10-02. This is a reviewable **planning manifest**, not a completed diff. It enumerates intended changes against current main plus the user's existing macOS prerequisite. No application code has been ported. Read with the [semantic inventory](richard-wilhelm-semantic-inventory.md).
+
+Sections 1–3 are the proposed source-file scope. Test/helper names are proposed, not facts already frozen by implemented code. Do not silently add files outside this manifest: document the reason and ask before expanding it. Existing files must be edited selectively, never replaced with old branch snapshots. No tracked file deletion or rename is currently planned.
+
+## 1. Existing tracked files expected to be modified
+
+| File | Owning semantic changes / reason | Main behavior to retain |
+| --- | --- | --- |
+| `app/controller/job.py` | R-02/03/08/09/18, I-01, R-16, W-04: scheduling, fault events, restart coordination, Churro routing, v2 diagnostics/integrity | Cancellation, orphan recovery, logging, thread lifecycle, v2 writes, input modes |
+| `app/models/job_result.py` | I-01: typed optional OCR diagnostics and validated round-trip | Wrapped v2 only; immutable annotations, page IDs, editable lines/maps |
+| `app/models/settings.py` | W-04: saved Churro selector with approved default | TXT/security-related behavior, paths, debug settings, existing keys |
+| `app/modules/kosmos.py` | R-01/03/07/11/12/13/14/21: preflight, errors, CPU retry, generation limits, crops, optional summary, screening | Cancellation, input modes, boxes, original/editable text separation |
+| `app/modules/trocr.py` | R-01/03/05/06/20: preflight, per-page lifetime, propagated errors and CPU retry | Line processing, locks, contrast/debug options, annotations and cancellation |
+| `app/modules/yolo_segmentation.py` | R-01/03/04/14: preflight, precision/errors/retry and printed screening support | Both detector paths, classes, geometry and color handling |
+| `app/modules/preprocessing.py` | R-10/14: bounded PDF rendering and printed-page screening hook | RGB/BGR fix, rotation, split pages, lazy processing |
+| `app/views/job_control_view.py` | R-08/09/18/16: fallback/restart notices, safe cleanup and bulk restart, completeness display | Virtualized list, refresh/pagination/scroll, existing actions |
+| `app/views/job_list_model.py` | R-08/16: lightweight per-job notices/counts in model roles or keyed state | Summary-based loading; no full-result loading per card |
+| `app/views/job_card_delegate.py` | R-08/16: draw notices/counts and accessible status text | Current delegate rendering/actions/accessibility |
+| `app/views/review.py` | I-01, R-13/14/15/16: preserve diagnostics, show skipped/summary state, async forced OCR | Immutable originals, live line maps, edits, overlays, image loading |
+| `app/views/settings_view.py` | W-04: Churro/TrOCR dropdown | Existing controls, appearance, save behavior |
+| `textum.py` | R-19: approved startup CUDA defaults, with `[REVISIT]` commit | Current logging/debug initialization and shutdown; no old cleanup import |
+| `requirements.txt` | W-02: compatible Churro dependencies, validated across existing engines | User's Darwin markers and `pip-licenses` |
+| `scripts/fetch_models.py` | W-03: externally download Churro and explain required resources | Existing model delivery; no committed weights/config/tokenizer dumps |
+| `scripts/blocklist.conf` | W-03: allow actual required Churro/Qwen imports | Remaining justified packaging exclusions |
+| `build.sh` | W-02/03: Unix packaging import/resource compatibility | Existing packaging and notices workflow |
+| `build_and_run.ps1` | W-02/03: Windows packaging import/resource compatibility | Existing Windows build/run workflow |
+| `.gitattributes` | R-22: assessed model-format LFS patterns | External weights policy; no tracking/migration of actual weights |
+| `README.md` | Feature documentation: selector, CPU/restart notices, summary warning, flags, diagnostics/tests | Current URLs, installation and refactored architecture instructions |
+
+## 2. Existing files that may need narrow edits, not automatic restoration
+
+These are conditional scope, not instructions to change them without a demonstrated caller/contract need.
+
+| File | When an edit would be justified |
+| --- | --- |
+| `app/models/job_db.py` | If summary/diagnostic queries or bulk restart require it; no DB-schema change is assumed and no old DB implementation may replace it. |
+| `app/controller/export.py` | If explicit skipped/summary notices require an export adjustment; preserve v2 line-based export and current marker options. |
+| `app/modules/postprocessing.py` | Only if Churro needs a narrow interface adaptation; retain TXT loading/cache and marking only editable lines. No pickle support. |
+| `app/utils/file_io.py` | Only if integrity output needs an additional reusable atomic-write primitive; existing JSON writer may suffice. |
+| `tests/test_line_tracking.py` | Additional v2 diagnostic/annotation regression cases if appropriate; existing cases must remain. New focused test modules may suffice. |
+| `NOTICES.md` | Only if inspected Churro/dependency licenses require updated notices; do not copy the old branch's licenses/tool deletion. |
+| `.gitignore` | Only for narrowly scoped generated test/diagnostic artifacts if existing ignore rules are insufficient; preserve the user's changes. |
+
+## 3. New tracked source files proposed
+
+### Application and diagnostic scripts
+
+These paths reuse contributor naming where useful; **none authorizes copying the old implementation wholesale**.
+
+| New file | Purpose and constraints |
+| --- | --- |
+| `app/modules/churro3b.py` | W-04/05/06: new engine adapted to current v2/annotation/cancellation contracts, corrected imports/errors and CPU retry. |
+| `app/utils/gpu_resource_manager.py` | R-01/03, W-01: tested resource/capability/fault policy; not the old callback singleton or post-fault CUDA cleanup. Keep state here unless another file is explicitly justified. |
+| `app/utils/ocr_integrity.py` | Proposed R-16 shared metadata-only builder/validation for worker, review and scripts; create only if those consumers justify extracting it. Filename is provisional. |
+| `scripts/audit_broken_jobs.py` | R-17a: v2-aware corruption audit with validated job paths and explicit apply/quarantine/purge/requeue. |
+| `scripts/reset_jobs_with_final_truncation.py` | R-17b: safe log-driven reset; portable selected data root and explicit apply/dry-run. |
+| `scripts/summarize_integrity_manifest.py` | R-17c: metadata-only summary, consistent data root, meaningful exit codes. |
+| `scripts/smoke_kosmos_synth.py` | R-23: explicit manual real-model smoke test with runtime-generated inputs. |
+| `scripts/smoke_kosmos_truncation_recovery.py` | R-23: controlled off/on recovery comparison with meaningful assertions. |
+| `scripts/check_ocr_resources.py` | R-24: proposed location/name for useful resource diagnostics instead of restoring root `test_resource_management.py`; external fixture paths, no bundled JPEGs. |
+
+### New focused tests — proposed names
+
+Test code is written against current main. Preserve useful source scenarios, not substring-only checks or old-schema assumptions. Tiny images/PDFs are generated at runtime into temporary directories; no binary fixtures are tracked.
+
+| New file | Scenarios / IDs |
+| --- | --- |
+| `tests/test_gpu_resource_manager.py` | R-01/03, W-01: memory/capability checks, per-job callbacks, poisoned state |
+| `tests/test_job_scheduling.py` | R-02/03/18: effective concurrency, queue/cancellation, duplicate workers |
+| `tests/test_job_notices.py` | R-08/16: job-specific fallback, restart notice and summary display |
+| `tests/test_job_restart.py` | R-09/18: scoped generated-output cleanup, races and discard behavior |
+| `tests/test_yolo_cpu_retry.py` | R-04: both detectors, dtype/errors, successful/failed retry |
+| `tests/test_trocr_cpu_retry.py` | R-05/06/20: page lifetime, error propagation, full pipeline retry |
+| `tests/test_kosmos_recovery.py` | R-07/11/12/13/21: errors, context/EOS, crops/offsets/dedupe, summary/full-result guard |
+| `tests/test_pdf_render_budget.py` | R-10: valid/invalid budget, geometry and hard bound |
+| `tests/test_job_result_diagnostics.py` | I-01: schema validation, metadata round-trip and annotation invariants |
+| `tests/test_printed_page_screening.py` | R-14: thresholds, blank/faint pages, detector errors and flags |
+| `tests/test_review_reprocessing.py` | R-15: off-thread rerun, page identity, unrelated edits and history |
+| `tests/test_ocr_integrity.py` | R-16: expected counts, stale sidecars and event retention |
+| `tests/test_churro.py` | W-04/05/06: parsing/boxes, lifetime, fault/OOM retry and errors |
+| `tests/test_model_settings.py` | W-04: missing key defaults to Churro; saved False selects TrOCR |
+| `tests/test_diagnostic_scripts.py` | R-17a/b/c: custom roots, dry-run/apply, scoped IDs, exit codes |
+| `tests/test_ocr_smoke_tools.py` | R-23/24: flags genuinely off/on, generated inputs, meaningful failures |
+| `tests/test_model_delivery.py` | W-02/03, R-22: fetch declarations, required imports/external resources |
+| `tests/test_cuda_startup.py` | R-19: startup order and explicit environment override precedence |
+
+Splitting or combining these test modules is a layout choice, not a change to semantic commit boundaries; update this manifest before changing the proposed filenames. No `pytest.ini`, `tests/__init__.py`, or new test framework dependency is currently required by the existing unittest runner. If discovery genuinely requires an adjustment, explain it first.
+
+### Planning and verification documentation
+
+These files already exist in the untracked working-tree `docs/` directory; they would be **new tracked files**, then updated as implementation/verification progresses:
+
+```text
+docs/richard-wilhelm-integration-plan.md
+docs/richard-wilhelm-assessment-notes.md
+docs/richard-wilhelm-semantic-inventory.md
+docs/richard-wilhelm-decision-context.md
+docs/richard-wilhelm-file-manifest.md
+```
+
+Use these and README for accurate final documentation rather than adding old implementation-summary documents.
+
+## 4. Explicitly excluded historical files — do not create or restore
+
+### Pickle format and converter (main removal `54e2dd6`)
+
+```text
+resources/words/ws_DE.pkl
+resources/words/ws_EN.pkl
+resources/words/ws_NL.pkl
+scripts/txt2pickle.py
+```
+
+No replacement pickle loader/converter under a different name. Existing `resources/words/ws_DE.txt`, `ws_EN.txt`, `ws_NL.txt` stay unchanged; their contents already match the source corpora.
+
+### Deleted test JPEGs (main removal `6f003cd`)
+
+```text
+resources/TEST_HTR/0003_Kucera_03.jpg
+resources/TEST_HTR/0003_Kucera_03_BINA.jpg
+resources/TEST_HTR/0005_CLICFOTO p 13.jpg
+resources/TEST_HTR/0005_CLICFOTO p 13_BINA.jpg
+resources/TEST_HTR/0005_CLICFOTO p 13_CROP.jpg
+resources/TEST_HTR/0005_CLICFOTO p 13_CROP_BINA.jpg
+resources/TEST_HTR/0006_p006.jpg
+resources/TEST_HTR/0006_p006_BINA.jpg
+resources/TEST_HTR/0006_p006__inc-contrast-by50.jpg
+resources/TEST_HTR/0007_Seite 6.jpg
+resources/TEST_HTR/0007_Seite 6_FIRST.jpg
+resources/TEST_HTR/0095_p095.1.jpg
+resources/TEST_HTR/SNG_116_09.TIF.jpg
+```
+
+No copied replacements under another directory or LFS. Test documents are opt-in external inputs, not mandatory Git assets.
+
+### Model config/tokenizer files reintroduced by their branches
+
+These 14 source additions are **not new tracked integration files**. They belong to the existing external model-download mechanism:
+
+```text
+resources/models/kosmos-2.5/config.json
+resources/models/kosmos-2.5/generation_config.json
+resources/models/kosmos-2.5/preprocessor_config.json
+resources/models/kosmos-2.5/special_tokens_map.json
+resources/models/kosmos-2.5/tokenizer.json
+resources/models/kosmos-2.5/tokenizer_config.json
+resources/models/trocr/added_tokens.json
+resources/models/trocr/config.json
+resources/models/trocr/generation_config.json
+resources/models/trocr/preprocessor_config.json
+resources/models/trocr/special_tokens_map.json
+resources/models/trocr/tokenizer.json
+resources/models/trocr/tokenizer_config.json
+resources/models/trocr/vocab.json
+```
+
+Likewise, no weights/config/tokenizer artifacts under `resources/models/churro3b/` will be committed. Its actual downloaded file list depends on inspection of the selected model revision; do not invent a fixed list before that check. The fetch step creates these ignored local files and packaging may include them without making them tracked source assets.
+
+### Old docs and test scaffolding not restored verbatim
+
+```text
+docs/CPU_FALLBACK_IMPLEMENTATION_SUMMARY.md
+docs/CPU_FALLBACK_TECHNICAL.md
+docs/CPU_FALLBACK_USER_NOTICE.md
+test_resource_management.py
+pytest.ini
+tests/__init__.py
+tests/test_cpu_fallback.py
+tests/test_cuda_cpu_retry.py
+tests/test_kosmos_fail_fast.py
+```
+
+These are not promised additions. Useful scenarios/text are adapted into the specific new tests/docs above. This is not a claim that pytest or package initializer files are intrinsically unsafe; they are simply unnecessary under the current proposed layout.
+
+## 5. Existing files expected to remain unchanged
+
+Among application/scripts files, these have no currently justified integration edit:
+
+```text
+app/controller/__init__.py
+app/utils/__init__.py
+app/utils/model_lock.py
+app/utils/log_context.py
+app/utils/resource_path.py
+app/views/home_view.py
+app/views/preview_widget.py
+app/views/job_list_view.py
+app/views/export_dialog.py
+scripts/block-imports.py
+scripts/debug_htr.py
+scripts/seed_jobs.py
+scripts/test_stroke_enhancement.py
+scripts/migrate_job_schema_v1_to_v2.py
+CONTRIBUTING.md
+LICENSE
+```
+
+In particular, source diffs in `home_view.py` and `preview_widget.py` reverse refactoring rather than supply missing functionality. Do not restore them. Existing branding/sound assets and TXT dictionaries remain unchanged. Conditional files are listed separately above, not silently included here.
+
+## 6. Local/generated files versus source control
+
+The integration will also generate temporary test images/PDFs, build output, downloaded model artifacts, and runtime result JSON/images/integrity sidecars in the selected data directory. Their individual filenames depend on jobs and model revision; they are not Git additions. Diagnostic tests use temporary databases/logs, never real user jobs. Existing installation settings and job data must not be overwritten during development checks.
+
+`agent-plans/`, its archived prototype/feeds, and `/Users/nils/SDU_TEXTUM` remain evidence/reference inputs, not source files to commit or modify. The user's existing macOS prerequisite commit is retained, not reapplied as a new port commit.
+
+## Review gate
+
+Validate both **paths and content**. A permitted existing path can still contain an impermissible rollback, such as restoring v1 result loading or pickle deserialization. Before each semantic commit, compare its changes with main-history fixes and this manifest. Before delivery, compare the full branch diff against main, inspect every added path, and reconcile any difference with this document. Ask the user before an ambiguous restoration or new out-of-manifest file; this list is not blanket authorization to mutate user data or external systems.

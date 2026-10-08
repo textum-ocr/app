@@ -1,0 +1,349 @@
+# Richard–Wilhelm port: behavior decisions and source context
+
+Updated 2026-10-02. These excerpts come from Richard's final branch tip `3b30b01fcc026371879a36e740ae8a0a06ae4036`, which includes Wilhelm's merged work. They describe source behavior; no application implementation has resumed.
+
+## Recorded user decisions
+
+| Decision | User direction | Port consequence |
+| --- | --- | --- |
+| Handwritten model selector/default | Keep Wilhelm's dropdown; Churro is the default for new and existing settings lacking the key. | Add `use_churro3b` with default `True`; an explicit saved `False` continues to select TrOCR. |
+| Poisoned CUDA context | Continue on CPU and show a restart notice. | Disable further CUDA use for the process after a context fault, retry on CPU and allow subsequent CPU jobs; keep restart notice until restart. A CPU retry failure still remains an error. |
+| Restart outputs | Keep source behavior: discard previous results on restart. | Explain the discard in the restart action; remove only the selected job's generated JSON/images/sidecar. Do not retain a backup awaiting success. |
+| Optional Kosmos summary fallback | Include Richard's behavior; put a notice to revisit it in the owning commit. | Keep it opt-in, disabled by default, subject to full-result enforcement, and explicitly identified as summary/partial output. Prefix the commit subject with `[REVISIT] ` and add the follow-up notice below to its body. |
+| CUDA launch blocking | Include Richard's synchronous default for now; flag the owning commit for revisiting. | Set `CUDA_LAUNCH_BLOCKING` to `1` before CUDA initialization using `setdefault`, preserving explicit environment overrides. Prefix the commit subject with `[REVISIT] ` and document the performance/debugging trade-off below. |
+| Deliberate main removals/security fixes | Do not reintroduce things removed or fixed in the refactoring, including pickle dictionaries/conversion and bulk test JPEGs. | Keep TXT-only corpora; exclude R-25 and all 13 historical test images. Check main history before each port and ask before any unclear restoration. Generate test inputs or use explicit external documents. |
+
+Required notice in the commit that introduces this fallback:
+
+```text
+[REVISIT] feat(kosmos): add opt-in Markdown summary fallback
+
+Follow-up: Revisit the Markdown fallback's summarization prompt. It requests
+a concise summary rather than a full transcription. Confirm whether this
+is the behavior we want for OCR recovery before changing its defaults.
+```
+
+## CUDA startup diagnostics: accepted for now
+
+Richard's `textum.py` sets these before importing model libraries:
+
+```python
+os.environ.setdefault('CUDA_LAUNCH_BLOCKING', '1')
+os.environ.setdefault('CUDA_DEVICE_ORDER', 'PCI_BUS_ID')
+```
+
+Keep these source defaults for now, including explicit environment override precedence. Launch blocking makes CUDA calls synchronous for clearer error attribution; it reduces CPU/GPU overlap and may slow OCR. It is not an OCR-quality improvement or a replacement for CPU recovery. Textum's actual performance impact remains unmeasured. See [PyTorch's asynchronous execution documentation](https://docs.pytorch.org/docs/2.14/notes/cuda.html#asynchronous-execution).
+
+Required subject and follow-up in R-19, alongside provenance and validation:
+
+```text
+[REVISIT] chore(cuda): configure startup error-reporting diagnostics
+
+Follow-up: Revisit the always-on CUDA_LAUNCH_BLOCKING=1 default. It improves
+GPU error attribution but reduces CPU/GPU overlap and may slow OCR.
+Benchmark representative workloads and consider making it opt-in diagnostics.
+```
+
+All commits carrying revisit notices must start their subject with `[REVISIT] `.
+
+## Optional Kosmos fallback: what the source actually does
+
+Normal printed OCR uses `<ocr>` and returns text plus bounding boxes. If it reaches the decoder limit without an end-of-sequence token, it reports an error rather than treating the result as complete. The source then attempts overlapping crops: horizontal splits of 2, 4, 8, 12, followed by vertical splits of 2, 4, 8, 12.
+
+When every crop strategy still truncates, the optional last attempt sends **the same page to Kosmos with a different prompt**, asking for a concise summary rather than all text. This is not an extra model or a dropdown. The source controls it using environment variables:
+
+| Variable | Source default | Effect |
+| --- | --- | --- |
+| `TEXTUM_KOSMOS_TRUNCATION_RECOVERY` | `1` | Try crop-based recovery after normal OCR truncates. |
+| `TEXTUM_KOSMOS_TRUNCATION_MD_FALLBACK` | `0` | Allow the final `<md>` summary attempt. |
+| `TEXTUM_REQUIRE_FULL_RESULTS` | `1` | Reject any `md_fallback` or `md_truncated` result. |
+
+Thus the default settings never accept a summary as completed OCR. To accept this alternative, the source needs both Markdown fallback enabled and full-results enforcement disabled. The resulting page has **no bounding boxes**, `md_fallback=True`, and potentially `md_truncated=True`. It can contain shortened content and is not equivalent to preserving all document text. Whether the model obeys the summarization instruction requires an inference run.
+
+A further source issue: the low-level `<md>` path returns truncated output with a flag but no `error`. The Markdown helper's crop retry branch checks `error`, so ordinary capped Markdown output can bypass those retries and return partial output. This must be accounted for in the final contract.
+
+### Feature flags — exact source
+
+`app/modules/kosmos.py:117`
+
+```python
+def _kosmos_truncation_tiling_recovery_enabled() -> bool:
+    """Enable optional recovery for truncation via page tiling.
+
+    Default is enabled to avoid hard-failing jobs on dense pages.
+    Set TEXTUM_KOSMOS_TRUNCATION_RECOVERY=0 to disable.
+    """
+    return environ.get("TEXTUM_KOSMOS_TRUNCATION_RECOVERY", "1").strip() in {"1", "true", "yes", "on"}
+```
+
+`app/modules/kosmos.py:126`
+
+```python
+def _kosmos_truncation_md_fallback_enabled() -> bool:
+    """Enable optional <md> fallback (no regions) when truncation persists after tiling.
+
+    Default is disabled because <md> fallback cannot produce full region OCR.
+    Set TEXTUM_KOSMOS_TRUNCATION_MD_FALLBACK=1 to enable.
+    """
+    return environ.get("TEXTUM_KOSMOS_TRUNCATION_MD_FALLBACK", "0").strip() in {"1", "true", "yes", "on"}
+```
+
+`app/modules/kosmos.py:135`
+
+```python
+def _require_full_results_enabled() -> bool:
+    """Require full (non-partial) OCR outputs.
+
+    When enabled, any result that indicates markdown fallback or truncated markdown output
+    is treated as an OCR failure so jobs cannot complete with partial outputs.
+
+    Default is enabled. Set TEXTUM_REQUIRE_FULL_RESULTS=0 to allow partial outputs.
+    """
+    return environ.get("TEXTUM_REQUIRE_FULL_RESULTS", "1").strip() in {"1", "true", "yes", "on"}
+```
+
+### How failed full-transcription crops reach the summary — exact source
+
+`app/modules/kosmos.py:414`
+
+```python
+def _run_ocr_on_image_path_with_truncation_recovery(
+    image_path: str,
+    model,
+    processor,
+    device: str,
+    dtype,
+    language: str = "Unset",
+) -> Dict[str, Any]:
+    """Best-effort recovery for truncation by trying multiple tiling strategies."""
+    strategies: list[tuple[str, list[int]]] = [
+        # Prefer coarse->fine splits. Finer splits can be expensive but are
+        # required for very dense pages that still truncate after basic tiling.
+        ("horizontal", [2, 4, 8, 12]),
+        ("vertical", [2, 4, 8, 12]),
+    ]
+    last_result: Dict[str, Any] | None = None
+    for axis, tile_counts in strategies:
+        for tiles in tile_counts:
+            logger.info(
+                f"Kosmos truncation recovery: trying {axis} tiling with {tiles} tiles for path={image_path}"
+            )
+            candidate = _run_ocr_on_image_path_with_tiling(
+                image_path,
+                model,
+                processor,
+                device,
+                dtype,
+                language,
+                tile_axis=axis,
+                tile_count=tiles,
+            )
+            last_result = candidate
+            err = (candidate or {}).get("error")
+            if not err:
+                # annotate that this was chosen via adaptive attempts
+                try:
+                    candidate.setdefault("tiling_recovery", {})
+                    candidate["tiling_recovery"]["adaptive_attempts"] = True
+                except Exception:
+                    pass
+                return candidate
+
+            # If tiling failed for a non-truncation reason, don't keep retrying.
+            if not _is_kosmos_truncation_error_message(str(err)):
+                return candidate
+
+    if _kosmos_truncation_md_fallback_enabled():
+        logger.warning(
+            f"Kosmos truncation persisted after tiling attempts; attempting <md> fallback (no regions) for path={image_path}"
+        )
+        return _run_md_fallback_on_image_path(image_path, model, processor, device, dtype, language)
+
+    return last_result or {
+        "text": ["Could not extract text. truncation recovery failed"],
+        "with_regions": [],
+        "image_path": image_path,
+        "error": "truncation recovery failed",
+    }
+```
+
+### Summary prompt and result flags — exact source
+
+`app/modules/kosmos.py:474`
+
+```python
+def _run_md_fallback_on_image_path(
+    image_path: str,
+    model,
+    processor,
+    device: str,
+    dtype,
+    language: str = "Unset",
+) -> Dict[str, Any]:
+    """Run Kosmos with <md> prompt and return text-only output (no regions).
+
+    If the full-page <md> output still truncates, optionally try tiling with <md>
+    and merge the per-tile markdown into a single text output.
+    """
+    md_prompt = "<md> Summarize the visible text content concisely. Do not transcribe all text."
+
+    image = None
+    try:
+        image = PIL_Image.open(image_path).convert("RGB")
+        result = _run_ocr_on_pil_image(image, model, processor, device, dtype, language, prompt=md_prompt)
+        result["image_path"] = image_path
+        result["md_fallback"] = True
+
+        # If even <md> truncates on a dense page, try <md> with tiling.
+        err = (result or {}).get("error")
+        if err and _is_kosmos_truncation_error_message(str(err)):
+            strategies: list[tuple[str, list[int]]] = [
+                ("horizontal", [2, 3, 4, 6, 8]),
+                ("vertical", [2, 3, 4, 6]),
+            ]
+            last_candidate: Dict[str, Any] | None = None
+            for axis, tile_counts in strategies:
+                for tiles in tile_counts:
+                    candidate = _run_ocr_on_image_path_with_tiling(
+                        image_path,
+                        model,
+                        processor,
+                        device,
+                        dtype,
+                        language,
+                        prompt=md_prompt,
+                        tile_axis=axis,
+                        tile_count=tiles,
+                    )
+                    last_candidate = candidate
+                    cand_err = (candidate or {}).get("error")
+                    if not cand_err:
+                        candidate["image_path"] = image_path
+                        candidate["md_fallback"] = True
+                        # Ensure consumers don't expect regions.
+                        candidate["with_regions"] = []
+                        try:
+                            candidate.setdefault("tiling_recovery", {})
+                            candidate["tiling_recovery"]["adaptive_attempts"] = True
+                        except Exception:
+                            pass
+                        return candidate
+
+                    if not _is_kosmos_truncation_error_message(str(cand_err)):
+                        candidate["image_path"] = image_path
+                        candidate["md_fallback"] = True
+                        candidate["with_regions"] = []
+                        return candidate
+
+            return last_candidate or result
+
+        return result
+    except Exception as e:
+        logger.error(f"Kosmos <md> fallback failed for image {image_path}: {e}")
+        return {
+            "text": [f"Could not extract text. {str(e)}"],
+            "with_regions": [],
+            "image_path": image_path,
+            "error": str(e),
+        }
+    finally:
+        if image is not None:
+            try:
+                image.close()
+            except Exception:
+                pass
+```
+
+### Treatment of output that still reaches the limit — exact source excerpt
+
+`app/modules/kosmos.py:804`
+
+```python
+        if truncated:
+            generated_new_tokens = max(0, int(generated_ids.shape[1]) - max(0, input_len))
+            # For <md> fallback, prefer returning partial output with an explicit marker
+            # rather than failing the whole job (still opt-in via env var).
+            if not (task_prompt.lower().startswith("<md>") and _kosmos_truncation_md_fallback_enabled()):
+                raise RuntimeError(
+                    "Kosmos generation likely truncated before completion: "
+                    f"generated_new_tokens={generated_new_tokens}, max_new_tokens={max_new_tokens}, "
+                    f"input_len={input_len}, max_positions={max_positions}, eos_ids={sorted(eos_token_ids) if eos_token_ids else 'unknown'}"
+                )
+            logger.warning(
+                "Kosmos <md> output truncated; returning partial markdown output because "
+                "TEXTUM_KOSMOS_TRUNCATION_MD_FALLBACK is enabled. "
+                f"generated_new_tokens={generated_new_tokens}, max_new_tokens={max_new_tokens}"
+            )
+
+        generated_text = processor.batch_decode(generated_ids, skip_special_tokens=True)
+
+        if task_prompt.lower().startswith("<md>"):
+            text = generated_text[0] if generated_text else ""
+            if text.lower().startswith("<md>"):
+                text = text[4:]
+            lines = [ln.strip() for ln in str(text).splitlines() if ln.strip()]
+            if truncated:
+                lines = ["[TRUNCATED OUTPUT: decoder context limit hit]"] + lines
+            output = {"with_regions": [], "text": lines, "md_truncated": bool(truncated)}
+            output = apply_language_processing(output, language)
+            return output
+```
+
+### Guard against accepting partial/regionless results — exact source
+
+`app/modules/kosmos.py:643`
+
+```python
+def _raise_if_ocr_error(result: Dict[str, Any], image_path: str, page_id: str = "", page_index: int = 0, total_pages: int = 0) -> None:
+    """Fail fast on OCR errors to avoid silent missing/corrupt pages in output."""
+    page_fragment = f" page_id={page_id}" if page_id else ""
+    index_fragment = f" image {page_index}/{total_pages}" if page_index and total_pages else ""
+
+    if _require_full_results_enabled():
+        if (result or {}).get("md_fallback"):
+            raise RuntimeError(
+                f"Kosmos OCR produced <md> fallback output (no regions) on{index_fragment}{page_fragment} path={image_path}. "
+                "TEXTUM_REQUIRE_FULL_RESULTS is enabled."
+            )
+        if (result or {}).get("md_truncated"):
+            raise RuntimeError(
+                f"Kosmos OCR produced truncated <md> output on{index_fragment}{page_fragment} path={image_path}. "
+                "TEXTUM_REQUIRE_FULL_RESULTS is enabled."
+            )
+
+    error = (result or {}).get("error")
+    if not error:
+        return
+
+    if _is_cuda_context_error_message(str(error)):
+        raise RuntimeError(
+            f"Kosmos CUDA failure on{index_fragment}{page_fragment} path={image_path}: {error}"
+        )
+
+    raise RuntimeError(
+        f"Kosmos OCR failure on{index_fragment}{page_fragment} path={image_path}: {error}"
+    )
+```
+
+## Churro default: source configuration
+
+Wilhelm's settings addition writes this in a **new** settings file:
+
+```python
+"use_churro3b": True
+```
+
+The getter and setter from `app/models/settings.py` also make an **existing** settings file without the key select Churro:
+
+```python
+@property
+def use_churro3b(self) -> bool:
+    return self.settings.get("use_churro3b", True)
+
+@use_churro3b.setter
+def use_churro3b(self, value: bool) -> None:
+    self.settings["use_churro3b"] = bool(value)
+    self.save()
+```
+
+The source settings view creates a `ComboBox` with `["churro3B", "TrOCR"]`, selects based on that boolean, and saves whether the chosen text equals `"churro3B"`. The controller passes `self.settings.use_churro3b` when creating a handwritten worker; the worker dispatches image, folder or PDF to the selected engine. This is a global setting read at job start, not a model choice stored separately on each job.
