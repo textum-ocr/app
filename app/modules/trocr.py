@@ -11,6 +11,7 @@ from app.utils.resource_path import get_resource_path
 from app.utils.model_lock import acquire_model_lock_with_cancellation
 from app.utils.gpu_resource_manager import (
     select_model_device, report_cuda_fault, ensure_device_usable, safe_cuda_cleanup,
+    is_cuda_error, cuda_fault_reason,
 )
 from app.utils.log_context import set_page_id, reset_page_id
 from .postprocessing import apply_language_processing
@@ -23,7 +24,7 @@ logger = logging.getLogger("TrOCR")
 # global lock to prevent concurrent model loading (prevents meta tensor race condition)
 _model_load_lock = Lock()
 
-def _load_trocr_model_and_processor(should_stop_check=None, *, fallback_callback=None):
+def _load_trocr_model_and_processor(should_stop_check=None, *, fallback_callback=None, force_cpu=False):
     """load trocr model for handwritten text recognition"""
     environ.setdefault("HF_HUB_DISABLE_PROGRESS_BARS", "1")
 
@@ -37,7 +38,7 @@ def _load_trocr_model_and_processor(should_stop_check=None, *, fallback_callback
 
     model = processor = device = None
     try:
-        device, _ = select_model_device("trocr", fallback_callback)
+        device, _ = select_model_device("trocr", fallback_callback, force_cpu=force_cpu)
         dtype = float16 if device == "cuda" else float32
         ensure_device_usable(device)
         logger.info(f"using device: {device} with dtype: {dtype}")
@@ -149,7 +150,7 @@ def _run_trocr_on_line(line_data: Dict[str, Any], model, processor, device: str,
 
 def _run_trocr_on_lines(lines: List[Dict[str, Any]], language: str = "Unset", enhance_contrast: str = "auto",
                         save_line_images: bool = False, output_dir: str = None,
-                        should_stop_check=None) -> Optional[Dict[str, Any]]:
+                        should_stop_check=None, *, force_cpu=False) -> Optional[Dict[str, Any]]:
     """Recognize one page's lines with a page-owned model/processor.
 
     Args:
@@ -159,10 +160,11 @@ def _run_trocr_on_lines(lines: List[Dict[str, Any]], language: str = "Unset", en
         save_line_images: if True, save processed line images before OCR
         output_dir: directory to save line images (required if save_line_images=True)
         should_stop_check: optional callable returning True when job is cancelled
+        force_cpu: bypass CUDA preflight for this page-owned recognition load
     """
     if should_stop_check and should_stop_check():
         return None
-    load_result = _load_trocr_model_and_processor(should_stop_check)
+    load_result = _load_trocr_model_and_processor(should_stop_check, force_cpu=force_cpu)
     if load_result is None:
         return None
     model, processor, device, dtype = load_result
@@ -207,6 +209,31 @@ def _run_trocr_on_lines(lines: List[Dict[str, Any]], language: str = "Unset", en
         if device == "cuda" and safe_cuda_cleanup(cuda_empty_cache, cuda_is_available):
             logger.debug("cleared cuda cache after trocr page")
 
+def _run_trocr_page(info, language, enhance_contrast, save_line_images, output_dir,
+                    should_stop_check, *, force_cpu):
+    """One complete attempt: fresh segmentation, fallback crop and recognition."""
+    if should_stop_check and should_stop_check():
+        return None
+    lines = segment_lines_from_path_yolo(
+        image_path=info["image_path"], region_confidence=0.5, line_confidence=0.15,
+        force_cpu=force_cpu,
+    )
+    if should_stop_check and should_stop_check():
+        return None
+    if not lines:
+        logger.warning(f"no lines segmented from {info['image_path']}, treating as single line")
+        with PIL_Image.open(info["image_path"]) as image:
+            lines = [{
+                "line_image": array(image), "bbox": (0, 0, image.width, image.height),
+                "line_number": 0, "y_start": 0, "y_end": image.height, "confidence": 0.0,
+            }]
+    result = _run_trocr_on_lines(lines, language, enhance_contrast, save_line_images,
+                                 output_dir, should_stop_check, force_cpu=force_cpu)
+    if result is not None and result.get("error"):
+        raise RuntimeError(str(result["error"]))
+    return result
+
+
 def _process_page_info(page_info: List[Dict[str, Any]], language: str, enhance_contrast: str, log_prefix: str = "processing",
                        save_line_images: bool = False, output_dir: str = None,
                        should_stop_check=None) -> Optional[List[Dict[str, Any]]]:
@@ -225,6 +252,7 @@ def _process_page_info(page_info: List[Dict[str, Any]], language: str, enhance_c
         list of HTR results
     """
     results = []
+    force_cpu = cuda_fault_reason() is not None
     for i, info in enumerate(page_info, start=1):
         if should_stop_check and should_stop_check():
             logger.info("trocr page processing cancelled")
@@ -235,38 +263,39 @@ def _process_page_info(page_info: List[Dict[str, Any]], language: str, enhance_c
 
         try:
             logger.info(f"page OCR started: {info['image_path']}")
-            # segment lines using YOLO on ORIGINAL image (not OCR-enhanced)
-            # yolo uses its own stroke enhancement, OCR enhancement comes later
-            # lower line_confidence to catch more weak/faint handwritten lines
-            lines = segment_lines_from_path_yolo(
-                image_path=info["image_path"],
-                region_confidence=0.5,
-                line_confidence=0.15
-            )
-            # TODO make into setting
-
-            if not lines:
-                # fallback: treat entire image as single line
-                logger.warning(f"no lines segmented from {info['image_path']}, treating as single line")
-
-                with PIL_Image.open(info["image_path"]) as image:
-                    lines = [{
-                        'line_image': array(image),
-                        'bbox': (0, 0, image.width, image.height),
-                        'line_number': 0,
-                        'y_start': 0,
-                        'y_end': image.height,
-                        'confidence': 0.0
-                    }]
-
-            # run trocr on lines with OCR enhancement applied to each line crop
-            result = _run_trocr_on_lines(lines, language, enhance_contrast, save_line_images, output_dir,
-                                         should_stop_check)
+            retry_reason = None
+            try:
+                result = _run_trocr_page(info, language, enhance_contrast, save_line_images,
+                                         output_dir, should_stop_check, force_cpu=force_cpu)
+            except Exception as error:
+                report_cuda_fault(error)
+                if force_cpu or not is_cuda_error(error):
+                    raise
+                retry_reason = str(error) or type(error).__name__
+                force_cpu = True
+                logger.warning("CUDA page attempt failed; retrying whole page on CPU: %s", retry_reason)
+            # Leave the exception handler before retrying: do not keep failed
+            # inference frames/models alive as an implicit exception context.
+            if retry_reason is not None:
+                gc.collect()
+                if should_stop_check and should_stop_check():
+                    return None
+                try:
+                    result = _run_trocr_page(info, language, enhance_contrast, save_line_images,
+                                             output_dir, should_stop_check, force_cpu=True)
+                except Exception as error:
+                    raise RuntimeError(f"CPU retry failed after CUDA failure ({retry_reason}): {error}") from error
+                if should_stop_check and should_stop_check():
+                    return None
             if result is None:
                 return None  # Cancelled during load/lock wait; never turn into an OCR error.
-            if result.get("error"):
-                # Defensive boundary for structured failures from page helpers.
-                raise RuntimeError(str(result["error"]))
+            result["ocr_diagnostics"] = {
+                "engine": "trocr", "status": "processed", "output_kind": "full_transcription",
+            }
+            if retry_reason is not None:
+                result["ocr_diagnostics"]["recovery_events"] = [{
+                    "kind": "cpu_retry", "reason": retry_reason, "device": "cpu", "succeeded": True,
+                }]
             result["page_id"] = info["page_id"]
             result["image_path"] = info["image_path"]
             results.append(result)

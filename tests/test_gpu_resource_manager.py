@@ -234,7 +234,7 @@ class OCRLoaderPreflightTests(unittest.TestCase):
             (self.trocr, "_load_trocr_model_and_processor",
              "VisionEncoderDecoderModel", "TrOCRProcessor"),
         ):
-            def select_after_lock(*args):
+            def select_after_lock(*args, **kwargs):
                 self.assertTrue(module._model_load_lock.locked())
                 return "cpu", None
 

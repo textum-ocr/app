@@ -43,7 +43,7 @@ class TrOCRPageLifetimeTests(unittest.TestCase):
         self.events = []
         self.device = "cpu"
         self.enterContext(patch.object(resources, "_cuda_fault_reason", None))
-        self.enterContext(patch.object(self.trocr, "select_model_device", side_effect=lambda *a: (self.device, None)))
+        self.enterContext(patch.object(self.trocr, "select_model_device", side_effect=lambda *a, **kw: ("cpu" if kw.get("force_cpu") else self.device, None)))
         self.construct = self.enterContext(patch.object(self.trocr.VisionEncoderDecoderModel, "from_pretrained", side_effect=self.make_model))
         self.processor = self.enterContext(patch.object(self.trocr.TrOCRProcessor, "from_pretrained", side_effect=self.make_processor))
         self.segment = self.enterContext(patch.object(self.trocr, "segment_lines_from_path_yolo", side_effect=self.segment_page))
@@ -306,7 +306,7 @@ class TrOCRPageLifetimeTests(unittest.TestCase):
                     with self.assertRaisesRegex(RuntimeError, "page failed"):
                         getattr(self.trocr, entry)(self.path, self.directory)
 
-    def test_wrapped_cuda_oom_propagates_without_poisoning_or_retry(self):
+    def test_wrapped_cuda_oom_failed_cpu_retry_propagates_without_poisoning(self):
         def fail(*args):
             raise RuntimeError("CUDA out of memory")
         with patch.object(self.trocr, "_run_trocr_on_line", new=self.original_line_runner), \
@@ -315,7 +315,7 @@ class TrOCRPageLifetimeTests(unittest.TestCase):
                 self.process()
         self.assertTrue(resources.is_cuda_error(caught.exception))
         self.assertIsNone(resources.cuda_fault_reason())
-        self.assertEqual(self.construct.call_count, 1)
+        self.assertEqual(self.construct.call_count, 2)
 
     def test_recognized_error_like_text_is_not_rejected(self):
         with patch.object(self.trocr, "_run_trocr_on_line", new=self.original_line_runner), \
@@ -360,6 +360,223 @@ class TrOCRPageLifetimeTests(unittest.TestCase):
                 save.assert_not_called()
                 self.assertFalse(os.path.exists(os.path.join(self.directory, "failed-job.json")))
                 gc.collect()
+
+    def test_segmentation_cuda_retry_restarts_full_page_and_keeps_later_pages_cpu(self):
+        attempts = []
+        def segment(**kwargs):
+            attempts.append(kwargs["force_cpu"])
+            if not kwargs["force_cpu"]:
+                raise RuntimeError("CUDA out of memory")
+            return self.lines
+        self.segment.side_effect = segment
+        result = self.process()
+        self.assertEqual(attempts, [False, True, True])
+        self.assertEqual([p["page_id"] for p in result], ["1.1", "1.2"])
+        self.assertEqual(result[0]["line_map"], [0, 1])
+        event = result[0]["ocr_diagnostics"]["recovery_events"][0]
+        self.assertEqual(event, {"kind": "cpu_retry", "reason": "CUDA out of memory", "device": "cpu", "succeeded": True})
+        self.assertNotIn("recovery_events", result[1]["ocr_diagnostics"])
+        self.assertIsNone(result[0]["error"])
+        self.assertIsNone(resources.cuda_fault_reason())
+
+    def test_empty_native_oom_message_still_has_valid_recovery_reason(self):
+        self.segment.side_effect = [resources.torch.OutOfMemoryError(), self.lines, self.lines]
+        result = self.process()
+        from app.models.job_result import normalize_ocr_diagnostics
+        diagnostics = normalize_ocr_diagnostics(result[0]["ocr_diagnostics"])
+        self.assertEqual(diagnostics["recovery_events"][0]["reason"], "OutOfMemoryError")
+
+    def test_mid_line_cuda_failure_discards_attempt_and_releases_before_cpu_retry(self):
+        self.device = "cuda"
+        seen = []
+        def recognize(line, model, processor, device, dtype, *options):
+            seen.append((device, options[-1]))
+            if device == "cuda" and options[-1] == 1:
+                raise RuntimeError("CUDA error: device-side assert triggered")
+            return {"text": device, "bbox": list(line["bbox"])}
+        with patch.object(self.trocr, "_run_trocr_on_line", new=recognize):
+            result = self.process()
+        self.assertEqual(seen, [("cuda", 0), ("cuda", 1), ("cpu", 0), ("cpu", 1), ("cpu", 0), ("cpu", 1)])
+        self.assertEqual(result[0]["lines"], ["cpu", "cpu"])
+        self.assertEqual(result[0]["line_map"], [0, 1])
+        self.assertEqual(result[0]["original_annotated"][1]["bbox"], [1, 2, 10, 7])
+        self.assertEqual(self.segment.call_count, 3)
+        self.assertEqual(self.construct.call_count, 3)
+        self.assert_released()
+        self.cache.assert_not_called()
+        self.available.assert_not_called()
+
+    def test_partial_cuda_load_failure_reloads_cpu_and_lock_is_released(self):
+        self.device = "cuda"
+        calls = 0
+        def processor(*args, **kwargs):
+            nonlocal calls
+            calls += 1
+            if calls == 1:
+                raise RuntimeError("CUDA error: illegal memory access")
+            return self.make_processor()
+        self.processor.side_effect = processor
+        result = self.process()
+        self.assertEqual(self.construct.call_count, 3)
+        self.assertTrue(result[0]["ocr_diagnostics"]["recovery_events"][0]["succeeded"])
+        self.assertFalse(self.trocr._model_load_lock.locked())
+        self.assert_released()
+        self.cache.assert_not_called()
+
+    def test_cancel_after_fault_does_not_start_cpu_attempt(self):
+        faulted = False
+        def segment(**kwargs):
+            nonlocal faulted
+            faulted = True
+            raise RuntimeError("CUDA out of memory")
+        self.segment.side_effect = segment
+        self.assertIsNone(self.process(should_stop_check=lambda: faulted))
+        self.assertEqual(self.segment.call_count, 1)
+        self.construct.assert_not_called()
+        self.assertIsNone(log_context._page_id_var.get())
+
+    def test_cancel_during_cpu_segmentation_does_not_load_recognizer(self):
+        cancelled = False
+        def segment(**kwargs):
+            nonlocal cancelled
+            if not kwargs["force_cpu"]:
+                raise RuntimeError("CUDA out of memory")
+            cancelled = True
+            return self.lines
+        self.segment.side_effect = segment
+        self.assertIsNone(self.process(should_stop_check=lambda: cancelled))
+        self.assertEqual(self.segment.call_count, 2)
+        self.construct.assert_not_called()
+
+    def test_failed_cpu_retry_keeps_both_reasons_and_stops_later_pages(self):
+        self.segment.side_effect = [RuntimeError("CUDA out of memory"), OSError("CPU detector failed")]
+        with self.assertRaisesRegex(RuntimeError, "page 1/2.*CPU retry failed.*CUDA out of memory.*CPU detector failed") as caught:
+            self.process()
+        self.assertIsInstance(caught.exception.__cause__.__cause__, OSError)
+        self.assertEqual(self.segment.call_count, 2)
+        self.construct.assert_not_called()
+
+    def test_already_poisoned_process_is_cpu_only_without_another_retry(self):
+        resources.report_cuda_fault("CUDA error: illegal memory access")
+        result = self.process()
+        self.assertTrue(all(call.kwargs["force_cpu"] for call in self.segment.call_args_list))
+        self.assertTrue(all(call.kwargs["device_map"] == "cpu" for call in self.construct.call_args_list))
+        self.assertNotIn("recovery_events", result[0]["ocr_diagnostics"])
+        self.segment.reset_mock()
+        self.segment.side_effect = RuntimeError("CUDA out of memory")
+        with self.assertRaisesRegex(RuntimeError, "CUDA out of memory"):
+            self.process()
+        self.assertEqual(self.segment.call_count, 1)
+
+    def test_oom_cpu_preference_is_job_local(self):
+        self.segment.side_effect = [RuntimeError("CUDA out of memory"), self.lines, self.lines]
+        self.process()
+        self.segment.reset_mock()
+        self.segment.side_effect = self.segment_page
+        self.process()
+        self.assertTrue(all(not call.kwargs["force_cpu"] for call in self.segment.call_args_list))
+        self.assertIsNone(resources.cuda_fault_reason())
+
+    def test_force_cpu_loader_bypasses_queries_and_routes_scoped_reason(self):
+        callbacks = []
+        with patch.object(self.trocr, "select_model_device", new=resources.select_model_device), \
+             patch.object(resources.torch.cuda, "is_available") as query, \
+             resources.cpu_fallback_notifications(lambda *args: callbacks.append(args)):
+            self.trocr._run_trocr_on_lines(self.lines, force_cpu=True)
+        query.assert_not_called()
+        self.assertEqual(callbacks, [("trocr", "Forced CPU mode for retry")])
+        self.assertEqual(self.construct.call_args.kwargs["device_map"], "cpu")
+        self.assertEqual(self.construct.call_args.kwargs["dtype"], self.trocr.float32)
+        self.cache.assert_not_called()
+
+    def test_all_public_modes_and_worker_persist_recovery_diagnostics(self):
+        from PySide6.QtWidgets import QApplication
+        with patch.dict(os.environ, {"QT_QPA_PLATFORM": "offscreen", "YOLO_CONFIG_DIR": self.directory, "HF_HUB_OFFLINE": "1"}):
+            app = QApplication.instance() or QApplication([])
+            jobs = importlib.import_module("app.controller.job")
+        from app.models.job_result import load_job
+        for input_type, preprocessing in (("single_image", "preprocess_single_image"), ("folder", "preprocess_image_folder"), ("pdf", "preprocess_pdf_file")):
+            self.segment.side_effect = [RuntimeError("CUDA out of memory"), self.lines, self.lines]
+            worker = jobs.JobWorker("retry", input_type, self.path, self.directory, self.directory, job_type="handwritten")
+            failures, completed = [], []
+            worker.failed.connect(lambda *args: failures.append(args))
+            worker.completed.connect(lambda *args: completed.append(args))
+            with patch.object(self.trocr, preprocessing, return_value=[self.path, self.path]), \
+                 patch.object(self.trocr, "add_page_identifiers", return_value=self.pages):
+                worker.run()
+            self.assertEqual(failures, [])
+            self.assertEqual(completed, [("retry",)])
+            result = load_job(os.path.join(self.directory, "retry.json"))["pages"]
+            self.assertEqual([p["page_id"] for p in result], ["1.1", "1.2"])
+            self.assertEqual(result[0]["ocr_diagnostics"]["recovery_events"][0]["device"], "cpu")
+            self.assertEqual(result[0]["original_annotated"][0]["text"], "raw text")
+
+    def test_actual_yolo_both_detector_faults_reload_full_cpu_pipeline(self):
+        from test_yolo_cpu_retry import detection
+        yolo = importlib.import_module("app.modules.yolo_segmentation")
+        for failing_detector in ("regions", "lines"):
+            loaded = []
+            class Detector:
+                device = "cpu"
+                def __init__(self, path):
+                    self.name = "regions" if "regions" in path else "lines"
+                def float(self):
+                    return self
+                def to(self, device):
+                    self.device = device
+                    loaded.append((self.name, device))
+                    return self
+                def __call__(self, *args, **kwargs):
+                    if self.device == "cuda" and self.name == failing_detector:
+                        raise RuntimeError("CUDA out of memory")
+                    return detection((0, 0, 12, 8) if self.name == "regions" else (1, 2, 10, 7))
+            with patch.object(self.trocr, "segment_lines_from_path_yolo", new=yolo.segment_lines_from_path_yolo), \
+                 patch.object(yolo, "YOLO", new=Detector), patch.object(yolo, "exists", return_value=True), \
+                 patch.object(resources.torch.cuda, "is_available", return_value=True), \
+                 patch.object(resources.torch.cuda, "get_device_capability", return_value=(8, 6)), \
+                 patch.object(resources.torch.cuda, "get_arch_list", return_value=["sm_86"]), \
+                 patch.object(resources.torch.cuda, "mem_get_info", return_value=(10 * 1024**3, 20 * 1024**3)), \
+                 patch.object(resources.torch.cuda, "empty_cache"):
+                result = self.process()
+            self.assertEqual(loaded, [("regions", "cuda"), ("lines", "cuda"),
+                                      ("regions", "cpu"), ("lines", "cpu"),
+                                      ("regions", "cpu"), ("lines", "cpu")])
+            self.assertEqual(result[0]["line_map"], [0])
+            self.assertEqual(result[0]["ocr_diagnostics"]["recovery_events"][0]["kind"], "cpu_retry")
+
+    def test_cpu_retry_lock_wait_is_cancellable_without_loading(self):
+        locked_checks = 0
+        def stop():
+            nonlocal locked_checks
+            if self.trocr._model_load_lock.locked():
+                locked_checks += 1
+            return locked_checks >= 3
+        def segment(**kwargs):
+            if not kwargs["force_cpu"]:
+                raise RuntimeError("CUDA out of memory")
+            self.trocr._model_load_lock.acquire()
+            return self.lines
+        self.segment.side_effect = segment
+        try:
+            with patch.object(model_lock, "_MODEL_LOAD_LOCK_POLL_INTERVAL", 0.001):
+                self.assertIsNone(self.process(should_stop_check=stop))
+            self.assertGreaterEqual(locked_checks, 3)
+            self.construct.assert_not_called()
+            self.assertIsNone(log_context._page_id_var.get())
+        finally:
+            if self.trocr._model_load_lock.locked():
+                self.trocr._model_load_lock.release()
+
+    def test_cpu_retry_full_image_fallback_preserves_debug_images(self):
+        self.segment.side_effect = [RuntimeError("CUDA out of memory"), [], []]
+        with patch.object(self.trocr, "_run_trocr_on_line", new=self.original_line_runner), \
+             patch.object(self.trocr, "_run_trocr_on_image", new=lambda *args: "CPU recovered"):
+            result = self.process(save_line_images=True, output_dir=self.directory)
+        self.assertEqual(result[0]["original_annotated"][0]["bbox"], [0, 0, 12, 8])
+        self.assertEqual(result[0]["lines"], ["CPU recovered"])
+        self.assertEqual(result[0]["line_map"], [0])
+        with Image.open(os.path.join(self.directory, "trocr_line_inputs", "line_0000.jpg")) as image:
+            self.assertEqual(image.size, (12, 8))
 
     def test_context_fault_skips_cache_and_propagates(self):
         self.device = "cuda"

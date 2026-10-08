@@ -14,6 +14,8 @@ R-21 edits only existing `app/modules/kosmos.py`, creates the already-proposed `
 
 I-01 edits only existing `app/models/job_result.py`, `app/controller/job.py`, `app/views/review.py`, creates proposed `tests/test_job_result_diagnostics.py`, and updates README/status documents. No DB schema, export implementation, model/detector module, dependency or new helper path is changed. Optional typed diagnostics extend wrapped v2 only. Worker job-wide CPU observations use its existing callbacks; review preserves metadata without adding new summary/skip UI. Runtime-generated images/settings/results/exports stay temporary. The test-only macOS native-decoration/cleanup-prompt stubs do not patch shipped application code.
 
+R-06 edits only existing `app/modules/trocr.py`, `tests/test_trocr_cpu_retry.py` and the preflight test double in `tests/test_gpu_resource_manager.py`, plus README/status documents. The complete-attempt helper stays inside TrOCR. Existing YOLO forced CPU APIs and I-01 schema/worker persistence are used without new source paths, settings, dependencies or schema/DB changes. Generated fallback/debug images remain temporary; no assets or old branch snapshots are added.
+
 Sections 1–3 are the proposed source-file scope. Test/helper names are proposed, not facts already frozen by implemented code. Do not silently add files outside this manifest: document the reason and ask before expanding it. Existing files must be edited selectively, never replaced with old branch snapshots. No tracked file deletion or rename is currently planned.
 
 ## 1. Existing tracked files expected to be modified

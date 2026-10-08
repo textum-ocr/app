@@ -124,8 +124,8 @@ Both detectors use float32 with explicit device and `half=False`. Internal
 images and OCR crops stay RGB; only arrays handed to Ultralytics become BGR,
 matching its preprocessing. Labels use model class names with numeric fallbacks.
 Images close on success/failure, model references are released, and CUDA cache
-cleanup is guarded against context poisoning. Full-page TrOCR/Kosmos automatic
-retry and persisted recovery diagnostics remain later integration items.
+cleanup is guarded against context poisoning. TrOCR now owns a whole-page CPU
+retry and persists its recovery event; Kosmos automatic retry remains a later item.
 
 pretrained models are required, are not included in this repository, and must be placed in `resources/models/`.
 
@@ -173,8 +173,17 @@ contexts; CPU pages do not request CUDA cleanup. This avoids keeping TrOCR weigh
 resident during the next page's detection, at the cost of reloading per page.
 Cancellable load-lock waits, partial line results, annotations/boxes, contrast
 and optional debug images remain supported. Exception tracebacks may temporarily
-retain inference objects. Actual VRAM usage and reload speed need hardware checks;
-automatic page retries remain a later integration item.
+retain inference objects. Actual VRAM usage and reload speed need hardware checks.
+
+If a TrOCR page fails with a CUDA error or OOM, Textum retries the whole page
+once on CPU, including fresh YOLO region/line detection and recognition weights.
+Failed attempt text is discarded, page IDs/boxes/order remain intact, and that
+job stays on CPU for later pages. Retry occurs after exception unwinding and
+garbage collection, not by transferring the failed GPU model to CPU. Successful
+recovery is a typed `cpu_retry` event with its reason and no active OCR error.
+Cancellation skips further retry work; a failed CPU attempt fails the job.
+OOM alone does not disable future jobs' GPU use; poisoned contexts retain the
+restart notice/process CPU latch. Real CUDA/Windows/model parity is still open.
 
 Unrecovered TrOCR encoding/inference, crop/contrast/debug-output, model-loading
 or page-processing failures now propagate through the worker's failure outcome,
