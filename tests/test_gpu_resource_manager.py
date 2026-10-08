@@ -7,7 +7,7 @@ import unittest
 from concurrent.futures import ThreadPoolExecutor
 from threading import Barrier
 from tempfile import TemporaryDirectory
-from unittest.mock import Mock, patch
+from unittest.mock import Mock, call, patch
 
 PROJECT_ROOT = os.path.dirname(os.path.dirname(__file__))
 if PROJECT_ROOT not in sys.path:
@@ -17,6 +17,16 @@ from app.utils import gpu_resource_manager as resources
 
 
 class GPUResourcePolicyTests(unittest.TestCase):
+    def setUp(self):
+        # Existing R-01 memory cases assume a supported GPU. Patch the new
+        # capability gate independently so they still exercise memory policy.
+        capability = patch.object(resources.torch.cuda, "get_device_capability", return_value=(8, 6))
+        architectures = patch.object(resources.torch.cuda, "get_arch_list", return_value=["sm_86"])
+        self.capability = capability.start()
+        self.architectures = architectures.start()
+        self.addCleanup(capability.stop)
+        self.addCleanup(architectures.stop)
+
     def test_preserves_richards_estimates_and_margins(self):
         self.assertEqual(resources.MODEL_MEMORY_ESTIMATES, {
             "kosmos-2.5": 5.2 * 1024**3,
@@ -39,6 +49,8 @@ class GPUResourcePolicyTests(unittest.TestCase):
         self.assertEqual(resources.select_model_device("trocr", callback),
                          ("cpu", "No CUDA available"))
         memory.assert_not_called()
+        self.capability.assert_not_called()
+        self.architectures.assert_not_called()
         callback.assert_called_once_with("trocr", "No CUDA available")
 
     @patch.object(resources.torch.cuda, "is_available", return_value=True)
@@ -131,6 +143,14 @@ class GPUResourcePolicyTests(unittest.TestCase):
 
 
 class OCRLoaderPreflightTests(unittest.TestCase):
+    def setUp(self):
+        capability = patch.object(resources.torch.cuda, "get_device_capability", return_value=(8, 6))
+        architectures = patch.object(resources.torch.cuda, "get_arch_list", return_value=["sm_86"])
+        capability.start()
+        architectures.start()
+        self.addCleanup(capability.stop)
+        self.addCleanup(architectures.stop)
+
     @classmethod
     def setUpClass(cls):
         # Import the actual loaders; only model construction and CUDA are mocked.
@@ -255,6 +275,126 @@ class OCRLoaderPreflightTests(unittest.TestCase):
             with self.assertRaises(FileNotFoundError):
                 self.yolo._load_yolo_model("missing.pt")
             select.assert_not_called()
+
+    def test_unsupported_gpu_uses_cpu_in_all_real_loaders(self):
+        with patch.object(resources.torch.cuda, "is_available", return_value=True), \
+             patch.object(resources.torch.cuda, "get_device_capability", return_value=(7, 5)), \
+             patch.object(resources.torch.cuda, "mem_get_info") as memory:
+            for module, loader_name, model_class, processor_class in (
+                (self.kosmos, "_load_kosmos_model_and_processor",
+                 "Kosmos2_5ForConditionalGeneration", "AutoProcessor"),
+                (self.trocr, "_load_trocr_model_and_processor",
+                 "VisionEncoderDecoderModel", "TrOCRProcessor"),
+            ):
+                with self.subTest(loader=loader_name), \
+                     patch.object(getattr(module, model_class), "from_pretrained") as load_model, \
+                     patch.object(getattr(module, processor_class), "from_pretrained"):
+                    callback = Mock()
+                    result = getattr(module, loader_name)(fallback_callback=callback)
+                    self.assertEqual(result[2:], ("cpu", module.float32))
+                    self.assertEqual(load_model.call_args.kwargs["device_map"], "cpu")
+                    self.assertIn("sm_75", callback.call_args.args[1])
+            for filename in ("yolov9-regions.pt", "yolov9-lines.pt"):
+                with self.subTest(model=filename), \
+                     patch.object(self.yolo, "exists", return_value=True), \
+                     patch.object(self.yolo, "YOLO") as construct:
+                    model, device = self.yolo._load_yolo_model(filename)
+                    self.assertEqual(device, "cpu")
+                    model.to.assert_called_once_with("cpu")
+            memory.assert_not_called()
+
+
+class CUDACapabilityPolicyTests(unittest.TestCase):
+    def setUp(self):
+        self.available = self.enterContext(patch.object(
+            resources.torch.cuda, "is_available", return_value=True))
+        self.capability = self.enterContext(patch.object(
+            resources.torch.cuda, "get_device_capability", return_value=(8, 6)))
+        self.architectures = self.enterContext(patch.object(
+            resources.torch.cuda, "get_arch_list", return_value=["sm_80", "sm_86", "compute_90"]))
+        self.memory = self.enterContext(patch.object(
+            resources.torch.cuda, "mem_get_info", return_value=(10 * 1024**3, 20 * 1024**3)))
+
+    def test_cpu_only_host_skips_all_capability_and_memory_queries(self):
+        self.available.return_value = False
+        self.assertEqual(resources.select_model_device("trocr"), ("cpu", "No CUDA available"))
+        self.capability.assert_not_called()
+        self.architectures.assert_not_called()
+        self.memory.assert_not_called()
+
+    def test_matching_compiled_architecture_allows_memory_check(self):
+        self.assertEqual(resources.select_model_device("trocr"), ("cuda", None))
+        self.capability.assert_called_once_with()
+        self.architectures.assert_called_once_with()
+        self.memory.assert_called_once_with()
+
+    def test_unsupported_architecture_falls_back_before_memory_query(self):
+        self.capability.return_value = (7, 5)
+        callback = Mock()
+        device, reason = resources.select_model_device("kosmos-2.5", callback)
+        self.assertEqual(device, "cpu")
+        self.assertIn("sm_75", reason)
+        self.assertIn("PyTorch", reason)
+        callback.assert_called_once_with("kosmos-2.5", reason)
+        self.memory.assert_not_called()
+
+    def test_empty_architecture_list_selects_cpu(self):
+        self.architectures.return_value = []
+        device, reason = resources.select_model_device("yolo")
+        self.assertEqual(device, "cpu")
+        self.assertIn("sm_86", reason)
+        self.memory.assert_not_called()
+
+    def test_capability_query_failure_is_reported_and_skips_memory(self):
+        self.capability.side_effect = RuntimeError("device lookup failed")
+        callback = Mock()
+        device, reason = resources.select_model_device("trocr", callback)
+        self.assertEqual(device, "cpu")
+        self.assertIn("Cannot query CUDA capability", reason)
+        self.assertIn("device lookup failed", reason)
+        callback.assert_called_once_with("trocr", reason)
+        self.architectures.assert_not_called()
+        self.memory.assert_not_called()
+
+    def test_architecture_list_query_failure_selects_cpu(self):
+        self.architectures.side_effect = RuntimeError("architecture list failed")
+        device, reason = resources.select_model_device("trocr")
+        self.assertEqual(device, "cpu")
+        self.assertIn("Cannot query CUDA capability", reason)
+        self.assertIn("architecture list failed", reason)
+        self.memory.assert_not_called()
+
+    def test_device_capability_is_requeried_for_each_current_device(self):
+        self.capability.side_effect = [(8, 6), (7, 5)]
+        self.assertEqual(resources.select_model_device("trocr"), ("cuda", None))
+        self.assertEqual(resources.select_model_device("trocr")[0], "cpu")
+        self.assertEqual(self.capability.call_args_list, [call(), call()])
+        self.memory.assert_called_once_with()
+
+    def test_source_exact_membership_policy_does_not_accept_ptx_or_near_match(self):
+        # Preserve Wilhelm's policy, not a universal CUDA compatibility claim.
+        for architectures in (["compute_86"], ["sm_80"], ["sm_860"], ["sm_86a"]):
+            with self.subTest(architectures=architectures):
+                self.architectures.return_value = architectures
+                device, reason = resources.select_model_device("trocr")
+                self.assertEqual(device, "cpu")
+                self.assertIn("sm_86", reason)
+        self.memory.assert_not_called()
+
+    def test_supported_architecture_still_requires_enough_memory(self):
+        self.memory.return_value = (0, 20 * 1024**3)
+        device, reason = resources.select_model_device("yolo")
+        self.assertEqual(device, "cpu")
+        self.assertIn("Insufficient GPU memory", reason)
+
+    def test_capability_and_memory_checks_follow_availability(self):
+        events = []
+        self.available.side_effect = lambda: events.append("available") or True
+        self.capability.side_effect = lambda: events.append("capability") or (8, 6)
+        self.architectures.side_effect = lambda: events.append("architectures") or ["sm_86"]
+        self.memory.side_effect = lambda: events.append("memory") or (10 * 1024**3, 20 * 1024**3)
+        self.assertEqual(resources.select_model_device("trocr"), ("cuda", None))
+        self.assertEqual(events, ["available", "capability", "architectures", "memory"])
 
 
 if __name__ == "__main__":

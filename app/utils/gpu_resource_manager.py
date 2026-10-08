@@ -2,8 +2,9 @@
 
 Estimates port Richard's resource policy: fp16 model footprint, 30% activation
 allowance, and 1 GiB allocator headroom. These are heuristics, not reservations
-or guarantees against OOM: memory can change after the snapshot. Capability
-checks, scheduling, and CUDA-fault recovery belong to separate port items.
+or guarantees against OOM: memory can change after the snapshot. Wilhelm's
+exact compiled-architecture check precedes memory queries. Scheduling and
+CUDA-fault recovery belong to separate port items.
 """
 
 import logging
@@ -31,48 +32,67 @@ def required_memory_bytes(model_name: str) -> int:
     return ceil(model_bytes * (1 + ACTIVATION_BUFFER_RATIO) + SAFETY_MARGIN_BYTES)
 
 
+def _preflight_model_device(model_name: str) -> tuple[str, str | None]:
+    if model_name not in MODEL_MEMORY_ESTIMATES:
+        return "cpu", f"Unknown model '{model_name}'"
+
+    try:
+        has_cuda = torch.cuda.is_available()
+    except Exception as exc:
+        return "cpu", f"Cannot query CUDA availability: {exc}"
+    if not has_cuda:
+        return "cpu", "No CUDA available"
+
+    # Use the current device, as the loaders do, rather than source GPU 0.
+    # Exact sm_* membership preserves Wilhelm's conservative source policy;
+    # absence is not proof that no CUDA binary/PTX compatibility exists.
+    try:
+        major, minor = torch.cuda.get_device_capability()
+        capability = f"sm_{major}{minor}"
+        supported = torch.cuda.get_arch_list()
+    except Exception as exc:
+        return "cpu", f"Cannot query CUDA capability: {exc}"
+    if capability not in supported:
+        return "cpu", (
+            f"GPU CUDA capability {capability} is not listed in this PyTorch "
+            "build's compiled architectures; using CPU"
+        )
+
+    try:
+        free, total = torch.cuda.mem_get_info()
+        if not (isfinite(free) and isfinite(total) and
+                0 <= free <= total and total > 0):
+            raise ValueError("invalid free/total memory snapshot")
+        required = required_memory_bytes(model_name)
+    except Exception as exc:
+        return "cpu", f"Cannot query GPU memory: {exc}"
+    if free >= required:
+        logger.debug("%s fits: %.2f GiB needed, %.2f GiB free",
+                     model_name, required / 1024**3, free / 1024**3)
+        return "cuda", None
+    return "cpu", (
+        f"Insufficient GPU memory: {model_name} needs "
+        f"{required / 1024**3:.2f} GiB but only {free / 1024**3:.2f} GiB "
+        "available (model + 30% activations + 1 GiB safety margin)"
+    )
+
+
 def select_model_device(
     model_name: str, fallback_callback: FallbackCallback | None = None,
 ) -> tuple[str, str | None]:
-    """Choose CUDA only when its current free memory meets the model estimate.
+    """Choose CUDA when its architecture and free memory pass preflight.
 
     Query the current CUDA device, matching loaders' ``device_map="cuda"`` /
     ``model.to("cuda")``. Do not cache availability, memory or callbacks between
     loads/jobs. Call this after a cancellable load-lock wait, before allocation.
     A caller may bind its job ID into the callback; nothing is retained globally.
-    Normal CPU-only operation never queries CUDA memory. Query failures choose
-    CPU with an actionable reason instead of preventing model loading.
+    Normal CPU-only operation never queries capability or CUDA memory. Reject
+    architectures absent from the build's exact sm_* list before querying memory.
+    Query failures choose CPU with a reason instead of preventing model loading.
     """
-    if model_name not in MODEL_MEMORY_ESTIMATES:
-        reason = f"Unknown model '{model_name}'"
-    else:
-        try:
-            has_cuda = torch.cuda.is_available()
-        except Exception as exc:
-            reason = f"Cannot query CUDA availability: {exc}"
-        else:
-            if not has_cuda:
-                reason = "No CUDA available"
-            else:
-                try:
-                    free, total = torch.cuda.mem_get_info()
-                    if not (isfinite(free) and isfinite(total) and
-                            0 <= free <= total and total > 0):
-                        raise ValueError("invalid free/total memory snapshot")
-                    required = required_memory_bytes(model_name)
-                except Exception as exc:
-                    reason = f"Cannot query GPU memory: {exc}"
-                else:
-                    if free >= required:
-                        logger.debug("%s fits: %.2f GiB needed, %.2f GiB free",
-                                     model_name, required / 1024**3, free / 1024**3)
-                        return "cuda", None
-                    reason = (
-                        f"Insufficient GPU memory: {model_name} needs "
-                        f"{required / 1024**3:.2f} GiB but only {free / 1024**3:.2f} GiB "
-                        "available (model + 30% activations + 1 GiB safety margin)"
-                    )
-
+    device, reason = _preflight_model_device(model_name)
+    if device == "cuda":
+        return device, reason
     logger.info("Using CPU for %s: %s", model_name, reason)
     if fallback_callback is not None:
         try:

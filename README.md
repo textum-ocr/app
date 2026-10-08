@@ -47,7 +47,7 @@ for windows a script is provided that handles setup:
 
 ## models
 
-### GPU memory preflight
+### GPU capability and memory preflight
 
 Before loading Kosmos, TrOCR, or either YOLO detector, Textum checks current free
 CUDA memory. It uses model estimates of 5.2, 0.7, and 0.3 GiB respectively, plus
@@ -55,6 +55,13 @@ CUDA memory. It uses model estimates of 5.2, 0.7, and 0.3 GiB respectively, plus
 cannot be queried, it loads that model on CPU and logs the reason. CPU-only hosts
 use CPU without querying CUDA memory. Transformer loaders use float32 on CPU and
 float16 on CUDA, preserving their existing dtype policy.
+
+On CUDA hosts it first checks the current device's compute capability against
+the installed PyTorch build's architecture list. Following Wilhelm's source
+policy, an exact `sm_<major><minor>` entry is required; absent entries or query
+failures select CPU before checking memory. CPU-only hosts make no capability
+queries. This is a conservative selection policy, not a complete test of CUDA
+binary/PTX compatibility: PTX-only or non-exact entries are not accepted.
 
 These estimates are heuristics, not memory reservations or protection against
 every out-of-memory error. Different models within one job can select different
