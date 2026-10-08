@@ -185,7 +185,7 @@ class KosmosErrorTests(unittest.TestCase):
             controller = jobs.JobController(settings)
         for input_type in ("single_image", "folder", "pdf"):
             db.jobs["failed"] = SimpleNamespace(id="failed", status="running")
-            worker = jobs.JobWorker("failed", input_type, self.path, self.directory, self.directory)
+            worker = jobs.JobWorker("failed", input_type, self.path, os.path.join(self.directory, "jobs"), os.path.join(self.directory, "processed_images", "failed"))
             failed, completed = [], []
             worker.failed.connect(controller._on_job_failed)
             worker.failed.connect(lambda *args: failed.append(args))
@@ -198,7 +198,7 @@ class KosmosErrorTests(unittest.TestCase):
             self.assertEqual(db.jobs["failed"].status, "error")
             self.assertEqual(completed, [])
             save.assert_not_called()
-            self.assertFalse(os.path.exists(os.path.join(self.directory, "failed.json")))
+            self.assertFalse(os.path.exists(os.path.join(self.directory, "jobs", "failed.json")))
 
     def install_retry_doubles(self):
         """Use the actual cancellable loader, without retaining GPU objects in mocks."""
@@ -430,7 +430,7 @@ class KosmosErrorTests(unittest.TestCase):
             app = QApplication.instance() or QApplication([])
             jobs = importlib.import_module("app.controller.job")
         for input_type in ("single_image", "folder", "pdf"):
-            worker = jobs.JobWorker(input_type, input_type, self.path, self.directory, self.directory)
+            worker = jobs.JobWorker(input_type, input_type, self.path, os.path.join(self.directory, "jobs"), os.path.join(self.directory, "processed_images", input_type))
             failed, completed, notices = [], [], []
             worker.failed.connect(lambda *args: failed.append(args))
             worker.completed.connect(lambda *args: completed.append(args))
@@ -439,7 +439,7 @@ class KosmosErrorTests(unittest.TestCase):
             self.assertEqual(failed, [])
             self.assertEqual(len(completed), 1)
             self.assertTrue(notices)
-            saved = load_job(os.path.join(self.directory, f"{input_type}.json"))
+            saved = load_job(os.path.join(self.directory, "jobs", f"{input_type}.json"))
             self.assertEqual(saved["pages"][0]["ocr_diagnostics"]["recovery_events"][0]["kind"], "cpu_retry")
             self.assertNotIn("recovery_events", saved["pages"][1]["ocr_diagnostics"])
             self.assertEqual(saved["pages"][0]["line_map"], [0])
@@ -454,7 +454,7 @@ class KosmosErrorTests(unittest.TestCase):
             app = QApplication.instance() or QApplication([])
             jobs = importlib.import_module("app.controller.job")
         for input_type in ("single_image", "folder", "pdf"):
-            worker = jobs.JobWorker(input_type, input_type, self.path, self.directory, self.directory)
+            worker = jobs.JobWorker(input_type, input_type, self.path, os.path.join(self.directory, "jobs"), os.path.join(self.directory, "processed_images", input_type))
             failed, completed = [], []
             worker.failed.connect(lambda *args: failed.append(args))
             worker.completed.connect(lambda *args: completed.append(args))

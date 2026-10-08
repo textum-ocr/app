@@ -170,7 +170,7 @@ class DiagnosticConsumerTests(unittest.TestCase):
         return page
 
     def worker(self, engine="printed", input_type="single_image"):
-        return self.jobs.JobWorker("job", input_type, self.image, self.directory, self.directory, job_type=engine)
+        return self.jobs.JobWorker("job", input_type, self.image, os.path.join(self.directory, "jobs"), os.path.join(self.directory, "processed_images", "job"), job_type=engine)
 
     def test_all_six_worker_routes_persist_engine_and_job_fallbacks(self):
         for engine, prefix in (("printed", "kosmos"), ("handwritten", "trocr")):
@@ -186,7 +186,7 @@ class DiagnosticConsumerTests(unittest.TestCase):
                 with patch.object(self.jobs, f"run_{prefix}_{suffix}", new=recognize):
                     worker.run()
                 self.assertEqual(failures, [])
-                job = load_job(os.path.join(self.directory, "job.json"))
+                job = load_job(os.path.join(self.directory, "jobs", "job.json"))
                 self.assertEqual(job["pages"][0]["ocr_diagnostics"]["engine"], model)
                 self.assertEqual(job["ocr_diagnostics"]["cpu_fallbacks"], [{"model": model, "reason": "No CUDA available"}])
                 self.assertNotIn("recovery_events", job["pages"][0]["ocr_diagnostics"])
@@ -204,7 +204,7 @@ class DiagnosticConsumerTests(unittest.TestCase):
                 save.assert_not_called()
             else:
                 self.assertEqual(failures, [])
-                self.assertEqual(load_job(os.path.join(self.directory, "job.json"))["pages"][0]["ocr_diagnostics"], diagnostics)
+                self.assertEqual(load_job(os.path.join(self.directory, "jobs", "job.json"))["pages"][0]["ocr_diagnostics"], diagnostics)
 
     def test_worker_cancel_and_legacy_page_error_do_not_save(self):
         for result, cancelled in ((None, True), ([{**self.page(), "error": "failed"}], False)):

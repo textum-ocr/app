@@ -13,12 +13,62 @@ from app.models.job_result import save_job, build_fresh_page_result, normalize_o
 import os
 import json
 import platform
+import shutil
+from pathlib import Path
 from datetime import datetime
 
 if platform.system() == "Windows":
     import winsound
 
 logger = logging.getLogger("JobController")
+
+def _job_output_paths(data_root, job_id, input_path):
+    """Validate every deletion target before touching any generated output."""
+    if (not isinstance(job_id, str) or not job_id or job_id in {".", ".."}
+        or job_id.endswith((".", " "))
+        or any(char in '/\\:<>"|?*' or ord(char) < 32 for char in job_id)
+        or job_id.split(".", 1)[0].upper() in {
+            "CON", "PRN", "AUX", "NUL", *(f"COM{i}" for i in range(1, 10)),
+            *(f"LPT{i}" for i in range(1, 10)),
+        }):
+        raise ValueError("Invalid job ID for output cleanup")
+    root = Path(data_root).resolve()
+    jobs, images = root / "jobs", root / "processed_images"
+    targets = (jobs / f"{job_id}.json", jobs / f"{job_id}.integrity.json", images / job_id)
+    source = Path(input_path).resolve()
+    for parent in (jobs, images):
+        if parent.is_symlink() or parent.resolve() != parent or (parent.exists() and not parent.is_dir()):
+            raise ValueError(f"Unsafe generated-output directory: {parent}")
+    for target in targets:
+        if target.is_symlink():
+            raise ValueError(f"Refusing symlink output: {target}")
+        resolved = target.resolve()
+        if resolved != target:
+            raise ValueError(f"Refusing redirected output: {target}")
+        if source == resolved or source in resolved.parents or resolved in source.parents:
+            raise ValueError(f"Generated output overlaps source input: {target}")
+    for target in targets[:2]:
+        if target.exists() and not target.is_file():
+            raise ValueError(f"Expected a generated result file: {target}")
+    if targets[2].exists() and not targets[2].is_dir():
+        raise ValueError(f"Expected a generated image directory: {targets[2]}")
+    return targets
+
+
+def _clear_job_outputs(data_root, job_id, input_path, *, recreate=False):
+    result, sidecar, images = _job_output_paths(data_root, job_id, input_path)
+    try:
+        result.unlink(missing_ok=True)
+        sidecar.unlink(missing_ok=True)
+        if images.exists():
+            shutil.rmtree(images)
+        remaining = [str(path) for path in (result, sidecar, images) if path.exists() or path.is_symlink()]
+        if remaining:
+            raise RuntimeError(f"Previous outputs remain for job {job_id}: {', '.join(remaining)}")
+        if recreate:
+            images.mkdir(parents=True, exist_ok=False)
+    except OSError as error:
+        raise RuntimeError(f"Cannot clear previous outputs for job {job_id}: {error}") from error
 
 def _effective_max_concurrent_jobs(configured_max: int) -> int:
     """Richard's process-wide CUDA cap; do not mutate the saved setting.
@@ -99,7 +149,14 @@ class JobWorker(QThread):
             def _should_stop_check():
                 return self._should_stop
 
-            os.makedirs(self.images_out_dir, exist_ok=True)
+            root = Path(self.cache_dir).absolute().parent
+            expected = root / "processed_images" / self.job_id
+            if Path(self.cache_dir).absolute() != root / "jobs" or Path(self.images_out_dir).absolute() != expected:
+                raise ValueError("Worker output paths must use jobs/ and processed_images/<job ID>/")
+            _clear_job_outputs(root, self.job_id, self.input_path, recreate=True)
+            if self._should_stop:
+                self.completed.emit(self.job_id)
+                return
             if self.selected_rotation > 0:
                 logger.info(f"applying user-specified rotation for job: {self.selected_rotation} degrees")
             else:
@@ -407,6 +464,30 @@ class JobController(QObject):
         worker.finished.connect(self._on_worker_thread_finished)
         logger.info(f"starting worker thread for job {job_id}")
         worker.start()
+        return True
+
+    def restart_job(self, job_id) -> bool:
+        """Discard only this inactive job's outputs, then requeue/start it."""
+        job = self.job_db.get_job(job_id)
+        if job is None or job_id in self.workers or job.status not in {"cancelled", "error"}:
+            return False
+        try:
+            _clear_job_outputs(self.settings.working_directory, job_id, job.input_path)
+        except Exception as error:
+            logger.exception("Restart output cleanup failed for job %s", job_id)
+            self.job_db.update_job(job_id, {
+                "status": "error", "error_message": f"Restart cleanup failed: {error}",
+                "json_path": None, "end_time": datetime.now().isoformat(),
+            })
+            self.refresh_requested.emit()
+            return False
+        self._clear_cpu_fallback(job_id)
+        self.job_db.update_job(job_id, {
+            "status": "pending", "start_time": None, "end_time": None,
+            "error_message": None, "json_path": None,
+        })
+        self.start_job(job_id)
+        self.refresh_requested.emit()
         return True
 
     def stop_job(self, job_id):

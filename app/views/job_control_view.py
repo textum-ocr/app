@@ -737,34 +737,17 @@ class JobControlView(QWidget):
             InfoBar.info(title="Unavailable", content="Only cancelled or failed jobs can be restarted.", position=InfoBarPosition.TOP, parent=self, duration=5000)
             return
 
-        # Restart is treated as a clean rerun, so prior outputs are removed first.
-        try:
-            if getattr(job, "json_path", None) and os.path.exists(job.json_path):
-                move_to_trash(job.json_path)
-        except Exception:
-            pass
-
-        try:
-            images_dir = os.path.join(self.settings.working_directory, "processed_images", job_id)
-            if os.path.exists(images_dir):
-                move_to_trash(images_dir)
-        except Exception:
-            pass
-
-        self.job_db.update_job(job_id, {
-            "status": "pending",
-            "start_time": None,
-            "end_time": None,
-            "error_message": None,
-            "json_path": None,
-        })
-
-        started = self.job_controller.start_job(job_id)
+        accepted = self.job_controller.restart_job(job_id)
         self.force_immediate_refresh()
-        if started:
-            InfoBar.success(title="Job Restarted", content=f"Job '{job.name}' restarted.", position=InfoBarPosition.TOP, parent=self, duration=5000)
+        if not accepted:
+            current = self.job_db.get_job(job_id)
+            error = ("Wait until the previous worker has exited before restarting."
+                     if job_id in self.job_controller.workers else getattr(current, "error_message", None))
+            InfoBar.error(title="Restart Unavailable", content=error or "Wait until the previous worker has exited before restarting.", position=InfoBarPosition.TOP, parent=self, duration=5000)
+        elif self.job_db.get_job(job_id).status == "running":
+            InfoBar.success(title="Job Restarted", content=f"Job '{job.name}' restarted. Previous generated results and edits were discarded.", position=InfoBarPosition.TOP, parent=self, duration=5000)
         else:
-            InfoBar.info(title="Maximum number of concurrent jobs reached", content="Job was reset and is now pending. Start it when a slot is available.", position=InfoBarPosition.TOP, duration=5000, parent=self)
+            InfoBar.info(title="Job Pending", content="Previous generated results and edits were discarded. Start the job when a slot is available, or enable automatic starting.", position=InfoBarPosition.TOP, duration=5000, parent=self)
 
     def _confirm_delete(self, job) -> bool:
         """Ask the user to confirm job deletion."""

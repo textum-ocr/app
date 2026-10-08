@@ -338,7 +338,7 @@ class TrOCRPageLifetimeTests(unittest.TestCase):
         for input_type, preprocessing in (("single_image", "preprocess_single_image"),
                                           ("folder", "preprocess_image_folder"), ("pdf", "preprocess_pdf_file")):
             with self.subTest(input_type=input_type):
-                worker = jobs.JobWorker("failed-job", input_type, self.path, self.directory, self.directory, job_type="handwritten")
+                worker = jobs.JobWorker("failed-job", input_type, self.path, os.path.join(self.directory, "jobs"), os.path.join(self.directory, "processed_images", "failed-job"), job_type="handwritten")
                 failed, completed = [], []
                 db.jobs["failed-job"] = SimpleNamespace(id="failed-job", status="running")
                 worker.failed.connect(controller._on_job_failed)
@@ -358,7 +358,7 @@ class TrOCRPageLifetimeTests(unittest.TestCase):
                 self.assertEqual(db.jobs["failed-job"].status, "error")
                 self.assertIn("inference failed", db.jobs["failed-job"].error_message)
                 save.assert_not_called()
-                self.assertFalse(os.path.exists(os.path.join(self.directory, "failed-job.json")))
+                self.assertFalse(os.path.exists(os.path.join(self.directory, "jobs", "failed-job.json")))
                 gc.collect()
 
     def test_segmentation_cuda_retry_restarts_full_page_and_keeps_later_pages_cpu(self):
@@ -497,7 +497,7 @@ class TrOCRPageLifetimeTests(unittest.TestCase):
         from app.models.job_result import load_job
         for input_type, preprocessing in (("single_image", "preprocess_single_image"), ("folder", "preprocess_image_folder"), ("pdf", "preprocess_pdf_file")):
             self.segment.side_effect = [RuntimeError("CUDA out of memory"), self.lines, self.lines]
-            worker = jobs.JobWorker("retry", input_type, self.path, self.directory, self.directory, job_type="handwritten")
+            worker = jobs.JobWorker("retry", input_type, self.path, os.path.join(self.directory, "jobs"), os.path.join(self.directory, "processed_images", "retry"), job_type="handwritten")
             failures, completed = [], []
             worker.failed.connect(lambda *args: failures.append(args))
             worker.completed.connect(lambda *args: completed.append(args))
@@ -506,7 +506,7 @@ class TrOCRPageLifetimeTests(unittest.TestCase):
                 worker.run()
             self.assertEqual(failures, [])
             self.assertEqual(completed, [("retry",)])
-            result = load_job(os.path.join(self.directory, "retry.json"))["pages"]
+            result = load_job(os.path.join(self.directory, "jobs", "retry.json"))["pages"]
             self.assertEqual([p["page_id"] for p in result], ["1.1", "1.2"])
             self.assertEqual(result[0]["ocr_diagnostics"]["recovery_events"][0]["device"], "cpu")
             self.assertEqual(result[0]["original_annotated"][0]["text"], "raw text")

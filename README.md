@@ -132,6 +132,20 @@ pretrained models are required, are not included in this repository, and must be
 
 from the repository root, run `python scripts/fetch_models.py -p resources` to download all required model files from Hugging Face into the expected directories.
 
+### Restarting jobs
+
+Restarting a failed or cancelled job permanently discards its previous generated
+result, edits, integrity sidecar and processed images before requeueing. There
+is no backup/restore if the next run fails. Only canonical job-specific paths
+under the configured data directory are eligible; source inputs and unrelated
+jobs are preserved. Unsafe paths or cleanup failures block processing and
+surface an error. A retained worker must finish exiting before restart.
+
+Workers repeat cleanup at actual start, including queued/interrupted runs, and
+create an empty processed-image directory before OCR. Cancellation before start
+does not delete outputs; cancellation during cleanup stops subsequent OCR.
+Real Windows locking/junction and native UI checks remain unverified.
+
 ### Persisted OCR diagnostics
 
 Wrapped v2 jobs may now contain optional `ocr_diagnostics`. Older v2 files
