@@ -1,13 +1,13 @@
 # Richard–Wilhelm port: behavior decisions and source context
 
-Updated 2026-10-08. These excerpts come from Richard's final branch tip `3b30b01fcc026371879a36e740ae8a0a06ae4036`, which includes Wilhelm's merged work. They describe source behavior, not blanket implementation status. R-01 memory preflight, W-01 capability checks, R-02 CUDA concurrency limits and R-08 per-job CPU notices are implemented; the selector, fault recovery, restart, Markdown summary and startup-default decisions below remain future commits. See the semantic inventory for verification status.
+Updated 2026-10-08. These excerpts come from Richard's final branch tip `3b30b01fcc026371879a36e740ae8a0a06ae4036`, which includes Wilhelm's merged work. They describe source behavior, not blanket implementation status. R-01 memory preflight, W-01 capability checks, R-02 CUDA concurrency limits, R-08 per-job CPU notices and R-03 process fault state/restart notice are implemented. Engine-specific retries, selector, output restart cleanup, Markdown summary and startup-default decisions remain future commits. See the semantic inventory for verification status.
 
 ## Recorded user decisions
 
 | Decision | User direction | Port consequence |
 | --- | --- | --- |
 | Handwritten model selector/default | Keep Wilhelm's dropdown; Churro is the default for new and existing settings lacking the key. | Add `use_churro3b` with default `True`; an explicit saved `False` continues to select TrOCR. |
-| Poisoned CUDA context | Continue on CPU and show a restart notice. | Disable further CUDA use for the process after a context fault, retry on CPU and allow subsequent CPU jobs; keep restart notice until restart. A CPU retry failure still remains an error. |
+| Poisoned CUDA context | Continue on CPU and show a restart notice. | Disable GPU operations/transfers/cleanup and Textum-controlled CUDA queries after a context fault; allow subsequent CPU jobs and keep restart notice until restart. User clarification 2026-10-08 permits library-internal availability checks, not GPU operations. R-03 provides process policy; engine-specific page retries remain later commits. A CPU retry failure still remains an error. |
 | Restart outputs | Keep source behavior: discard previous results on restart. | Explain the discard in the restart action; remove only the selected job's generated JSON/images/sidecar. Do not retain a backup awaiting success. |
 | Optional Kosmos summary fallback | Include Richard's behavior; put a notice to revisit it in the owning commit. | Keep it opt-in, disabled by default, subject to full-result enforcement, and explicitly identified as summary/partial output. Prefix the commit subject with `[REVISIT] ` and add the follow-up notice below to its body. |
 | CUDA launch blocking | Include Richard's synchronous default for now; flag the owning commit for revisiting. | Set `CUDA_LAUNCH_BLOCKING` to `1` before CUDA initialization using `setdefault`, preserving explicit environment overrides. Prefix the commit subject with `[REVISIT] ` and document the performance/debugging trade-off below. |

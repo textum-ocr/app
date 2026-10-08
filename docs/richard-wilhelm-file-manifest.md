@@ -2,6 +2,8 @@
 
 Updated 2026-10-08. This is a reviewable **scope manifest**, not a completed integration diff. It enumerates intended changes against current main plus the user's existing macOS prerequisite. R-01 implements only `app/utils/gpu_resource_manager.py`, the three existing OCR/detector modules, `tests/test_gpu_resource_manager.py`, README policy documentation, and status updates in these planning documents. W-01 changes only the same helper/tests, README and status documents. R-02 edits `app/controller/job.py`, creates the already-proposed `tests/test_job_scheduling.py`, and updates README/status documents. R-08 edits the existing resource helper, controller, `job_control_view.py`, `job_list_model.py` and `job_card_delegate.py`, creates the already-proposed `tests/test_job_notices.py`, adds the notice signal to the scheduling-test worker double, and updates README/status documents. No unlisted source path is added. Remaining proposed files are not created. Read with the [semantic inventory](richard-wilhelm-semantic-inventory.md).
 
+R-03 edits only existing `app/utils/gpu_resource_manager.py`, `app/controller/job.py`, the three OCR/detector modules, `app/views/job_control_view.py`, and the existing resource/scheduling/notice tests, plus README and planning-status documents. No new file, dependency, settings/database field, model asset or third-party patch is added. Process fault state stays in the resource helper as planned. The restart-notice ownership is explicitly recorded under R-03 in the tables below.
+
 Sections 1–3 are the proposed source-file scope. Test/helper names are proposed, not facts already frozen by implemented code. Do not silently add files outside this manifest: document the reason and ask before expanding it. Existing files must be edited selectively, never replaced with old branch snapshots. No tracked file deletion or rename is currently planned.
 
 ## 1. Existing tracked files expected to be modified
@@ -15,7 +17,7 @@ Sections 1–3 are the proposed source-file scope. Test/helper names are propose
 | `app/modules/trocr.py` | R-01/03/05/06/20: preflight, per-page lifetime, propagated errors and CPU retry | Line processing, locks, contrast/debug options, annotations and cancellation |
 | `app/modules/yolo_segmentation.py` | R-01/03/04/14: preflight, precision/errors/retry and printed screening support | Both detector paths, classes, geometry and color handling |
 | `app/modules/preprocessing.py` | R-10/14: bounded PDF rendering and printed-page screening hook | RGB/BGR fix, rotation, split pages, lazy processing |
-| `app/views/job_control_view.py` | R-08/09/18/16: fallback/restart notices, safe cleanup and bulk restart, completeness display | Virtualized list, refresh/pagination/scroll, existing actions |
+| `app/views/job_control_view.py` | R-03/08/09/18/16: fallback/restart notices, safe cleanup and bulk restart, completeness display | Virtualized list, refresh/pagination/scroll, existing actions |
 | `app/views/job_list_model.py` | R-08/16: lightweight per-job notices/counts in model roles or keyed state | Summary-based loading; no full-result loading per card |
 | `app/views/job_card_delegate.py` | R-08/16: draw notices/counts and accessible status text | Current delegate rendering/actions/accessibility |
 | `app/views/review.py` | I-01, R-13/14/15/16: preserve diagnostics, show skipped/summary state, async forced OCR | Immutable originals, live line maps, edits, overlays, image loading |
@@ -69,7 +71,7 @@ Test code is written against current main. Preserve useful source scenarios, not
 | --- | --- |
 | `tests/test_gpu_resource_manager.py` | R-01/03, W-01: memory/capability checks, per-job callbacks, poisoned state |
 | `tests/test_job_scheduling.py` | R-02/03/18: effective concurrency, queue/cancellation, duplicate workers |
-| `tests/test_job_notices.py` | R-08/16: job-specific fallback, restart notice and summary display |
+| `tests/test_job_notices.py` | R-03/08/16: job-specific fallback, persistent restart notice and summary display |
 | `tests/test_job_restart.py` | R-09/18: scoped generated-output cleanup, races and discard behavior |
 | `tests/test_yolo_cpu_retry.py` | R-04: both detectors, dtype/errors, successful/failed retry |
 | `tests/test_trocr_cpu_retry.py` | R-05/06/20: page lifetime, error propagation, full pipeline retry |

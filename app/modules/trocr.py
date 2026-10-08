@@ -8,7 +8,9 @@ from PIL import Image as PIL_Image
 from transformers import TrOCRProcessor, VisionEncoderDecoderModel
 from app.utils.resource_path import get_resource_path
 from app.utils.model_lock import acquire_model_lock_with_cancellation
-from app.utils.gpu_resource_manager import select_model_device
+from app.utils.gpu_resource_manager import (
+    select_model_device, report_cuda_fault, ensure_device_usable, safe_cuda_cleanup,
+)
 from app.utils.log_context import set_page_id, reset_page_id
 from .postprocessing import apply_language_processing
 from .preprocessing import enhance_contrast_for_ocr, preprocess_single_image, preprocess_image_folder, preprocess_pdf_file, add_page_identifiers
@@ -35,6 +37,7 @@ def _load_trocr_model_and_processor(should_stop_check=None, *, fallback_callback
     try:
         device, _ = select_model_device("trocr", fallback_callback)
         dtype = float16 if device == "cuda" else float32
+        ensure_device_usable(device)
         logger.info(f"using device: {device} with dtype: {dtype}")
         model = VisionEncoderDecoderModel.from_pretrained(
             repo, dtype=dtype, device_map=device, local_files_only=True
@@ -44,6 +47,7 @@ def _load_trocr_model_and_processor(should_stop_check=None, *, fallback_callback
         logger.info("trocr model loaded successfully")
         return model, processor, device, dtype
     except Exception as e:
+        report_cuda_fault(e)
         logger.error(f"failed to load trocr model: {e}")
         raise
     finally:
@@ -52,16 +56,19 @@ def _load_trocr_model_and_processor(should_stop_check=None, *, fallback_callback
 def _run_trocr_on_image(image: PIL_Image.Image, model, processor, device: str, dtype) -> str:
     """run trocr on a single image"""
     try:
+        ensure_device_usable(device)
         # ensure image is RGB
         if image.mode != 'RGB':
             image = image.convert('RGB')
 
         # process image
         pixel_values = processor(image, return_tensors="pt").pixel_values
+        ensure_device_usable(device)
         pixel_values = pixel_values.to(device)
 
         # generate text
         with no_grad():
+            ensure_device_usable(device)
             generated_ids = model.generate(pixel_values)
 
         # decode generated text
@@ -70,6 +77,8 @@ def _run_trocr_on_image(image: PIL_Image.Image, model, processor, device: str, d
         return generated_text.strip()
 
     except Exception as e:
+        if report_cuda_fault(e):
+            raise
         logger.error(f"failed to run trocr on image: {e}")
         return f"recognition error: {str(e)}"
 
@@ -132,6 +141,8 @@ def _run_trocr_on_line(line_data: Dict[str, Any], model, processor, device: str,
         return result
 
     except Exception as e:
+        if report_cuda_fault(e):
+            raise
         logger.error(f"failed to process line {line_data.get('line_number', 'unknown')}: {e}")
         bbox = line_data.get('bbox', (0, 0, 0, 0))
         return {
@@ -185,6 +196,8 @@ def _run_trocr_on_lines(lines: List[Dict[str, Any]], model, processor, device: s
         return final_result
 
     except Exception as e:
+        if report_cuda_fault(e):
+            raise
         logger.error(f"failed to run trocr on lines: {e}")
         return {
             "lines": [f"trocr processing error: {str(e)}"],
@@ -261,6 +274,8 @@ def _process_page_info(page_info: List[Dict[str, Any]], model, processor, device
             logger.info(f"page OCR finished ({len(result.get('lines') or [])} line(s))")
 
         except Exception as e:
+            if report_cuda_fault(e):
+                raise
             logger.error(f"failed to process page {info['image_path']}: {e}")
             # add error result
             results.append({
@@ -308,6 +323,8 @@ def run_trocr_single_image(image_path: str, output_dir: str, page_num: int = 1, 
                                   language, enhance_contrast, "processing image",
                                   save_line_images, output_dir, should_stop_check)
     except Exception as e:
+        if report_cuda_fault(e):
+            raise
         logger.error(f"failed to run trocr on single image {image_path}: {e}")
         return [{
             "lines": [f"trocr processing error: {str(e)}"],
@@ -320,8 +337,7 @@ def run_trocr_single_image(image_path: str, output_dir: str, page_num: int = 1, 
     finally:
         del model
         del processor
-        if cuda_is_available():
-            cuda_empty_cache()
+        if safe_cuda_cleanup(cuda_empty_cache, cuda_is_available):
             logger.debug("cleared cuda cache after trocr job")
 
 def run_trocr_image_folder(folder_path: str, output_dir: str, language: str = "Unset", double_pages: bool = False, selected_rotation: int = 0, enhance_contrast: str = "auto", save_line_images: bool = False, should_stop_check=None) -> Optional[List[Dict[str, Any]]]:
@@ -354,13 +370,14 @@ def run_trocr_image_folder(folder_path: str, output_dir: str, language: str = "U
                                   language, enhance_contrast, "processing image",
                                   save_line_images, output_dir, should_stop_check)
     except Exception as e:
+        if report_cuda_fault(e):
+            raise
         logger.error(f"failed to run trocr on image folder {folder_path}: {e}")
         return []
     finally:
         del model
         del processor
-        if cuda_is_available():
-            cuda_empty_cache()
+        if safe_cuda_cleanup(cuda_empty_cache, cuda_is_available):
             logger.debug("cleared cuda cache after trocr job")
 
 def run_trocr_pdf(pdf_path: str, output_dir: str, language: str = "Unset", double_pages: bool = False, selected_rotation: int = 0, enhance_contrast: str = "auto", save_line_images: bool = False, should_stop_check=None) -> Optional[List[Dict[str, Any]]]:
@@ -402,11 +419,12 @@ def run_trocr_pdf(pdf_path: str, output_dir: str, language: str = "Unset", doubl
                                   language, enhance_contrast, "processing pdf page",
                                   save_line_images, output_dir, should_stop_check)
     except Exception as e:
+        if report_cuda_fault(e):
+            raise
         logger.error(f"failed to run trocr on PDF {pdf_path}: {e}")
         return []
     finally:
         del model
         del processor
-        if cuda_is_available():
-            cuda_empty_cache()
+        if safe_cuda_cleanup(cuda_empty_cache, cuda_is_available):
             logger.debug("cleared cuda cache after trocr job")

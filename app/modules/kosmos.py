@@ -7,7 +7,9 @@ import logging
 from threading import Lock
 from app.utils.resource_path import get_resource_path
 from app.utils.model_lock import acquire_model_lock_with_cancellation
-from app.utils.gpu_resource_manager import select_model_device
+from app.utils.gpu_resource_manager import (
+    select_model_device, report_cuda_fault, ensure_device_usable, safe_cuda_cleanup,
+)
 from app.utils.log_context import set_page_id, reset_page_id
 
 logger = logging.getLogger("Kosmos")
@@ -131,6 +133,7 @@ def _load_kosmos_model_and_processor(should_stop_check=None, *, fallback_callbac
     try:
         device, _ = select_model_device("kosmos-2.5", fallback_callback)
         dtype = float16 if device == "cuda" else float32
+        ensure_device_usable(device)
         logger.info(f"using device: {device} with dtype: {dtype}")
         model = Kosmos2_5ForConditionalGeneration.from_pretrained(
             repo, device_map=device, dtype=dtype, local_files_only=True
@@ -139,6 +142,9 @@ def _load_kosmos_model_and_processor(should_stop_check=None, *, fallback_callbac
         processor = AutoProcessor.from_pretrained(repo, local_files_only=True, use_fast=False)
         logger.info("kosmos model loaded successfully")
         return model, processor, device, dtype
+    except Exception as e:
+        report_cuda_fault(e)
+        raise
     finally:
         _model_load_lock.release()
 
@@ -150,6 +156,8 @@ def _run_ocr_on_image_path(image_path: str, model, processor, device: str, dtype
         result = _run_ocr_on_pil_image(image, model, processor, device, dtype, language)
         return result
     except Exception as e:
+        if report_cuda_fault(e):
+            raise
         logger.error(f"Failed to process image {image_path}: {e}")
         return {
             "lines": [f"Could not extract text. {str(e)}"],
@@ -171,6 +179,7 @@ def _run_ocr_on_pil_image(image: PIL_Image.Image, model, processor, device: str,
     generated_ids = None
     generated_text = None
     try:
+        ensure_device_usable(device)
         image = image.convert("RGB")
         prompt = "<ocr>"
         inputs = processor(text=prompt, images=image, return_tensors="pt")
@@ -178,6 +187,7 @@ def _run_ocr_on_pil_image(image: PIL_Image.Image, model, processor, device: str,
         raw_width, raw_height = image.size
         scale_height = raw_height / height
         scale_width = raw_width / width
+        ensure_device_usable(device)
         inputs = {k: v.to(device) if v is not None else None for k, v in inputs.items()}
         inputs["flattened_patches"] = inputs["flattened_patches"].to(dtype)
 
@@ -193,6 +203,7 @@ def _run_ocr_on_pil_image(image: PIL_Image.Image, model, processor, device: str,
         _embed_pos = model.text_model.model.embed_positions
         _required_size = _max_seq + _embed_pos.padding_idx + 1
         if _required_size > _embed_pos.weights.size(0):
+            ensure_device_usable(device)
             _embed_pos.make_weights(
                 _required_size + _embed_pos.offset,
                 _embed_pos.embedding_dim,
@@ -202,6 +213,7 @@ def _run_ocr_on_pil_image(image: PIL_Image.Image, model, processor, device: str,
 
         # disable gradient computation to prevent memory accumulation
         with no_grad():
+            ensure_device_usable(device)
             generated_ids = model.generate(**inputs, max_new_tokens=max_new_tokens)
         
         generated_text = processor.batch_decode(generated_ids, skip_special_tokens=True)
@@ -210,6 +222,8 @@ def _run_ocr_on_pil_image(image: PIL_Image.Image, model, processor, device: str,
         output = apply_language_processing(output, language)
         return output
     except Exception as e:
+        if report_cuda_fault(e):
+            raise
         logger.error(f"Failed to run OCR on image: {e}")
         # Return a minimal result structure in the v2-compatible OCR shape.
         return {
@@ -241,8 +255,7 @@ def _run_ocr_on_pil_image(image: PIL_Image.Image, model, processor, device: str,
         logger.debug("_run_ocr_on_pil_image: performed garbage collection")
         
         # clear cuda cache if available
-        if cuda_is_available():
-            cuda_empty_cache()
+        if safe_cuda_cleanup(cuda_empty_cache, cuda_is_available):
             logger.debug("_run_ocr_on_pil_image: cleared cuda cache")
 
 
@@ -274,6 +287,8 @@ def run_kosmos_single_image(image_path: str, output_dir: str, page_num: int = 1,
                 results.append(result)
                 logger.info(f"page OCR finished ({len(result.get('lines') or [])} line(s))")
             except Exception as e:
+                if report_cuda_fault(e):
+                    raise
                 logger.error(f"failed to process page {info['image_path']}: {e}")
                 results.append({
                     "lines": [f"processing error: {str(e)}"],
@@ -333,6 +348,9 @@ def run_kosmos_image_folder(folder_path: str, output_dir: str, language: str = "
                 results.append(result)
                 logger.info(f"page OCR finished ({len(result.get('lines') or [])} line(s))")
             except Exception as e:
+                if report_cuda_fault(e):
+                    reset_page_id(page_token)
+                    raise
                 logger.error(f"failed to process page {info['image_path']}: {e}")
                 results.append({
                     "lines": [f"processing error: {str(e)}"],
@@ -359,17 +377,14 @@ def run_kosmos_image_folder(folder_path: str, output_dir: str, language: str = "
                 
                 # clear model caches if they exist
                 if hasattr(model, 'clear_cache'):
-                    model.clear_cache()
+                    safe_cuda_cleanup(model.clear_cache, lambda: True)
                 
                 # force model to release any cached computations
-                import torch
-                if hasattr(torch.cuda, 'empty_cache'):
-                    torch.cuda.empty_cache()
+                safe_cuda_cleanup(cuda_empty_cache, cuda_is_available)
                 
                 gc.collect()
                 
-                if cuda_is_available():
-                    cuda_empty_cache()
+                safe_cuda_cleanup(cuda_empty_cache, cuda_is_available)
                 
                 mem_after_cleanup = process.memory_info().rss / 1024 / 1024
                 obj_count_after = len(gc.get_objects())
@@ -430,6 +445,9 @@ def run_kosmos_pdf(pdf_path: str, output_dir: str, language: str = "Unset", doub
                 results.append(result)
                 logger.info(f"page OCR finished ({len(result.get('lines') or [])} line(s))")
             except Exception as e:
+                if report_cuda_fault(e):
+                    reset_page_id(page_token)
+                    raise
                 logger.error(f"failed to process page {info['image_path']}: {e}")
                 results.append({
                     "lines": [f"processing error: {str(e)}"],
@@ -447,7 +465,7 @@ def run_kosmos_pdf(pdf_path: str, output_dir: str, language: str = "Unset", doub
             
             # light cleanup after every image - clear model internal state
             if hasattr(model, 'clear_cache'):
-                model.clear_cache()
+                safe_cuda_cleanup(model.clear_cache, lambda: True)
             # clear past_key_values cache if model keeps them
             if hasattr(model, 'past_key_values'):
                 model.past_key_values = None
@@ -461,14 +479,11 @@ def run_kosmos_pdf(pdf_path: str, output_dir: str, language: str = "Unset", doub
                 logger.debug(f"run_kosmos_pdf: cleaning up memory after processing {i} images (RAM: {mem_before_cleanup:.1f}MB, objects: {obj_count})")
                 
                 # force model to release any cached computations
-                import torch
-                if hasattr(torch.cuda, 'empty_cache'):
-                    torch.cuda.empty_cache()
+                safe_cuda_cleanup(cuda_empty_cache, cuda_is_available)
                 
                 gc.collect()
                 
-                if cuda_is_available():
-                    cuda_empty_cache()
+                safe_cuda_cleanup(cuda_empty_cache, cuda_is_available)
                 
                 mem_after_cleanup = process.memory_info().rss / 1024 / 1024
                 obj_count_after = len(gc.get_objects())
@@ -497,11 +512,11 @@ def cleanup_kosmos_model(model, processor) -> None:
                 model._past = None
             
             # move to CPU only if on CUDA to free GPU memory
-            if cuda_is_available():
-                model.to('cpu')
+            safe_cuda_cleanup(lambda: model.to('cpu'), cuda_is_available)
             
             del model
         except Exception as e:
+            report_cuda_fault(e)
             logger.warning(f"error during model cleanup: {e}")
     
     # delete processor
@@ -516,7 +531,6 @@ def cleanup_kosmos_model(model, processor) -> None:
     gc.collect()
     
     # clear cuda cache if available
-    if cuda_is_available():
-        cuda_empty_cache()
+    safe_cuda_cleanup(cuda_empty_cache, cuda_is_available)
         
     logger.info("kosmos model cleaned up successfully")

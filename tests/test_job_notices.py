@@ -287,5 +287,79 @@ class JobNoticeTests(unittest.TestCase):
         finally:
             painter.end()
 
+    def test_restart_notice_survives_outcome_refresh_and_late_view_attachment(self):
+        with patch.object(resources, "_cuda_fault_reason", None):
+            worker = self.start()
+            view = self.make_view()
+            self.assertTrue(view.cuda_restart_note_label.isHidden())
+            resources.report_cuda_fault("CUDA error: device-side assert triggered")
+            worker.cuda_fault.emit("a", resources.cuda_fault_reason())
+            self.assertIn("Restart Textum", view.cuda_restart_note_label.text())
+            self.assertFalse(view.cuda_restart_note_label.isHidden())
+            worker.failed.emit("a", resources.cuda_fault_reason())
+            view._apply_jobs_snapshot([summary("a", "error")], 1)
+            self.assertFalse(view.cuda_restart_note_label.isHidden())
+            worker.exit_thread()
+            late_view = self.make_view()
+            self.assertEqual(late_view.cuda_restart_note_label.text(), view.cuda_restart_note_label.text())
+            self.assertFalse(late_view.cuda_restart_note_label.isHidden())
+
+    def test_fault_notice_is_deduplicated_and_cannot_be_reset_by_new_controller(self):
+        with patch.object(resources, "_cuda_fault_reason", None):
+            worker = self.start()
+            notice = Mock()
+            self.controller.cuda_fault_changed.connect(notice)
+            resources.report_cuda_fault("CUDA error: illegal memory access")
+            worker.cuda_fault.emit("a", resources.cuda_fault_reason())
+            worker.cuda_fault.emit("a", resources.cuda_fault_reason())
+            notice.assert_called_once_with(resources.cuda_fault_reason())
+            worker.completed.emit("a")
+            later = self.jobs.JobController(self.settings)
+            self.assertEqual(later.cuda_fault_reason(), resources.cuda_fault_reason())
+
+    def test_worker_inference_fault_reaches_controller_without_writing_success(self):
+        with patch.object(resources, "_cuda_fault_reason", None), \
+             patch.object(self.jobs, "JobWorker", side_effect=self.real_worker_class):
+            # Avoid native start here: run actual worker on this thread to probe
+            # the production outcome path without downloading a model.
+            with patch.object(self.real_worker_class, "start"):
+                worker = self.start()
+            with patch.object(self.jobs, "run_kosmos_single_image",
+                              side_effect=RuntimeError("CUDA error: device-side assert triggered")), \
+                 patch.object(self.jobs, "save_job") as save, self.assertLogs(self.jobs.logger, level="ERROR"):
+                worker.run()
+            self.assertEqual(self.db.jobs["a"].status, "error")
+            self.assertIn("device-side", self.db.jobs["a"].error_message)
+            self.assertIsNotNone(self.controller.cuda_fault_reason())
+            save.assert_not_called()
+
+    def test_worker_native_thread_reports_fault_before_exit_and_future_cpu_jobs_can_start(self):
+        gate = Event()
+
+        class FaultingWorker(self.real_worker_class):
+            def _run(thread):
+                resources.report_cuda_fault("CUDA error: illegal memory access")
+                gate.wait(timeout=5)
+                thread.failed.emit(thread.job_id, resources.cuda_fault_reason())
+
+        with patch.object(resources, "_cuda_fault_reason", None), \
+             patch.object(self.jobs, "JobWorker", side_effect=FaultingWorker):
+            worker = self.start("fault")
+            try:
+                loop = QEventLoop()
+                self.controller.cuda_fault_changed.connect(loop.quit)
+                QTimer.singleShot(2000, loop.quit)
+                loop.exec()
+                self.assertIsNotNone(self.controller.cuda_fault_reason())
+                self.assertIsNotNone(self.controller._published_cuda_fault)
+                with patch.object(self.jobs, "JobWorker", side_effect=ControlledWorker), \
+                     patch.object(self.jobs, "cuda_is_available") as available:
+                    self.start("cpu-next")
+                    available.assert_not_called()
+            finally:
+                gate.set()
+                worker.wait(5000)
+                self.app.processEvents()
+
 if __name__ == "__main__":
     unittest.main()

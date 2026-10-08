@@ -65,8 +65,9 @@ binary/PTX compatibility: PTX-only or non-exact entries are not accepted.
 
 These estimates are heuristics, not memory reservations or protection against
 every out-of-memory error. Different models within one job can select different
-devices. Real Windows/CUDA memory validation remains pending; this preflight
-does not yet provide fault recovery.
+devices. Real Windows/CUDA memory validation remains pending. Known context
+faults now disable subsequent CUDA use; engine-specific page retries are not
+yet implemented.
 
 ### Per-job CPU notices
 
@@ -78,8 +79,8 @@ can be slower and does not guarantee successful OCR or recovery from a fault.
 
 Notices are transient, isolated by job, replayed across pagination, and cleared
 on cancellation, completion, failure or thread exit. They do not change the job
-database or result schema. Persisted diagnostics and CUDA fault/restart notices
-are later integration steps.
+database or result schema. Persisted diagnostics remain a later integration
+step; the process-level restart notice below is separate from per-job notices.
 
 ### Job concurrency
 
@@ -91,7 +92,24 @@ limit. The saved setting is never overwritten by the CUDA cap.
 Manual and automatic starts share this policy; automatic starts remain
 oldest-pending-first. A cancelled, failed or completed worker holds its slot
 until its QThread actually finishes. Duplicate starts cannot replace a retained
-worker. Process-wide forced CPU after a CUDA fault is a later integration step.
+worker. After a known CUDA context fault, configured CPU concurrency applies
+without querying CUDA, while still counting the faulting worker until exit.
+
+### CUDA context faults
+
+Device-side assertions, CUDA illegal-memory-access/launch-failure signatures
+and destroyed-context errors latch CPU mode until the app restarts. OOM,
+unsupported hardware and generic CUDA errors alone do not poison this latch.
+Textum reports faults before exception cleanup, skips its subsequent CUDA
+availability/capability/memory queries, fences previously loaded GPU models,
+and avoids GPU-to-CPU transfers and CUDA cache cleanup on a poisoned context.
+Library-internal availability checks are allowed; GPU operations are not.
+
+The jobs panel keeps a restart notice even after the affected job ends, and new
+jobs may run on CPU. At this integration stage, the faulting attempt fails:
+automatic engine-specific page retry is still pending. Restarting a controller
+or job cannot reset the process latch. Hardware CUDA recovery and real-model
+CPU execution still need validation; mocked errors are not hardware proof.
 
 pretrained models are required, are not included in this repository, and must be placed in `resources/models/`.
 

@@ -3,14 +3,15 @@
 Estimates port Richard's resource policy: fp16 model footprint, 30% activation
 allowance, and 1 GiB allocator headroom. These are heuristics, not reservations
 or guarantees against OOM: memory can change after the snapshot. Wilhelm's
-exact compiled-architecture check precedes memory queries. Scheduling and
-CUDA-fault recovery belong to separate port items.
+exact compiled-architecture check precedes memory queries. Known context faults
+latch process-wide CPU mode; engine-specific page retries are separate items.
 """
 
 import logging
 from contextlib import contextmanager
 from contextvars import ContextVar
 from math import ceil, isfinite
+from threading import Lock
 from typing import Callable
 
 import torch
@@ -27,19 +28,102 @@ ACTIVATION_BUFFER_RATIO = 0.3
 SAFETY_MARGIN_BYTES = 1024**3
 FallbackCallback = Callable[[str, str], None]
 _fallback_callback: ContextVar[FallbackCallback | None] = ContextVar("ocr_cpu_fallback", default=None)
+_fault_callback: ContextVar[Callable[[str], None] | None] = ContextVar("ocr_cuda_fault", default=None)
+_cuda_fault_lock = Lock()
+_cuda_fault_reason: str | None = None
+
+
+class CUDAContextDisabledError(RuntimeError):
+    """An already-loaded CUDA device cannot be reused after a context fault."""
+
+
+def cuda_fault_reason() -> str | None:
+    """First process context fault; only restarting the app clears this latch."""
+    with _cuda_fault_lock:
+        return _cuda_fault_reason
+
+
+def is_cuda_context_fault(error: Exception | str) -> bool:
+    """Recognize context-poisoning signatures, not generic CUDA/OOM errors.
+
+    Exception chains retain context when a higher-level error wraps the fault.
+    A bare AcceleratorError or CUDA error is not sufficient evidence of poison.
+    """
+    seen = set()
+    while error is not None and id(error) not in seen:
+        seen.add(id(error))
+        if isinstance(error, CUDAContextDisabledError):
+            return True
+        message = str(error).lower()
+        if ("device-side assert" in message or
+                any(signature in message for signature in
+                    ("cudaerrorassert", "cudaerrorillegaladdress", "cudaerrorlaunchfailure")) or
+                ("cuda" in message and any(signature in message for signature in
+                    ("illegal memory access", "unspecified launch failure",
+                     "context is destroyed", "context has been destroyed")))):
+            return True
+        error = (getattr(error, "__cause__", None) or getattr(error, "__context__", None))
+    return False
+
+
+def report_cuda_fault(error: Exception | str) -> bool:
+    """Latch before exception unwinding/cleanup and notify the owning worker."""
+    if not is_cuda_context_fault(error):
+        return False
+    global _cuda_fault_reason
+    with _cuda_fault_lock:
+        first = _cuda_fault_reason is None
+        if first:
+            _cuda_fault_reason = str(error)
+        reason = _cuda_fault_reason
+    if first:
+        logger.error("CUDA context fault; using CPU until app restart: %s", reason)
+        callback = _fault_callback.get()
+        if callback is not None:
+            try:
+                callback(reason)
+            except Exception:
+                logger.exception("Could not deliver CUDA restart notice")
+    return True
+
+
+def ensure_device_usable(device) -> None:
+    """Fence already-loaded CUDA models/tensors before subsequent operations."""
+    reason = cuda_fault_reason()
+    if reason is not None and str(device).startswith("cuda"):
+        raise CUDAContextDisabledError(f"CUDA context disabled until app restart: {reason}")
+
+
+def safe_cuda_cleanup(action, availability_query=None) -> bool:
+    """Never query/copy/clear a poisoned context; don't mask an OCR exception."""
+    if cuda_fault_reason() is not None:
+        return False
+    try:
+        if not (availability_query or torch.cuda.is_available)():
+            return False
+        if cuda_fault_reason() is not None:
+            return False
+        action()
+        return True
+    except Exception as error:
+        report_cuda_fault(error)
+        logger.warning("CUDA cleanup skipped/failed: %s", error)
+        return False
 
 
 @contextmanager
-def cpu_fallback_notifications(callback: FallbackCallback):
+def cpu_fallback_notifications(callback: FallbackCallback, fault_callback=None):
     """Bind nested model loads to this worker, restoring context on every exit.
 
     Unlike the source singleton, callbacks are not shared across worker threads.
     Explicit per-load callbacks still take precedence over this scoped default.
     """
     token = _fallback_callback.set(callback)
+    fault_token = _fault_callback.set(fault_callback)
     try:
         yield
     finally:
+        _fault_callback.reset(fault_token)
         _fallback_callback.reset(token)
 
 
@@ -50,12 +134,16 @@ def required_memory_bytes(model_name: str) -> int:
 
 
 def _preflight_model_device(model_name: str) -> tuple[str, str | None]:
+    fault = cuda_fault_reason()
+    if fault is not None:
+        return "cpu", f"CUDA disabled until app restart: {fault}"
     if model_name not in MODEL_MEMORY_ESTIMATES:
         return "cpu", f"Unknown model '{model_name}'"
 
     try:
         has_cuda = torch.cuda.is_available()
     except Exception as exc:
+        report_cuda_fault(exc)
         return "cpu", f"Cannot query CUDA availability: {exc}"
     if not has_cuda:
         return "cpu", "No CUDA available"
@@ -68,6 +156,7 @@ def _preflight_model_device(model_name: str) -> tuple[str, str | None]:
         capability = f"sm_{major}{minor}"
         supported = torch.cuda.get_arch_list()
     except Exception as exc:
+        report_cuda_fault(exc)
         return "cpu", f"Cannot query CUDA capability: {exc}"
     if capability not in supported:
         return "cpu", (
@@ -82,7 +171,11 @@ def _preflight_model_device(model_name: str) -> tuple[str, str | None]:
             raise ValueError("invalid free/total memory snapshot")
         required = required_memory_bytes(model_name)
     except Exception as exc:
+        report_cuda_fault(exc)
         return "cpu", f"Cannot query GPU memory: {exc}"
+    fault = cuda_fault_reason()
+    if fault is not None:
+        return "cpu", f"CUDA disabled until app restart: {fault}"
     if free >= required:
         logger.debug("%s fits: %.2f GiB needed, %.2f GiB free",
                      model_name, required / 1024**3, free / 1024**3)

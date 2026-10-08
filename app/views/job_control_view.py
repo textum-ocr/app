@@ -134,8 +134,16 @@ class JobControlView(QWidget):
         if refresh_signal is not None:
             refresh_signal.connect(self._on_controller_refresh_requested)
         self.job_controller.cpu_fallback_changed.connect(self._on_cpu_fallback_changed)
+        self.job_controller.cuda_fault_changed.connect(self._on_cuda_fault_changed)
+        if self.job_controller.cuda_fault_reason() is not None:
+            self._on_cuda_fault_changed(self.job_controller.cuda_fault_reason())
         for job_id, notices in self.job_controller.cpu_fallback_notices().items():
             self._on_cpu_fallback_changed(job_id, notices)
+
+    def _on_cuda_fault_changed(self, reason):
+        self.cuda_restart_note_label.setText(
+            f"CUDA disabled after a context fault. New jobs use CPU. Restart Textum to re-enable GPU.\n{reason}")
+        self.cuda_restart_note_label.show()
 
     def _on_cpu_fallback_changed(self, job_id, notices):
         first_notice = bool(notices) and job_id not in self._cpu_fallback_notices
@@ -192,6 +200,10 @@ class JobControlView(QWidget):
         self.cpu_fallback_note_label.setWordWrap(True)
         self.cpu_fallback_note_label.hide()
         panel_layout.addWidget(self.cpu_fallback_note_label)
+        self.cuda_restart_note_label = BodyLabel("", self.jobs_panel)
+        self.cuda_restart_note_label.setWordWrap(True)
+        self.cuda_restart_note_label.hide()
+        panel_layout.addWidget(self.cuda_restart_note_label)
 
         self.jobs_list = JobListView(self.jobs_panel)
         self.jobs_list.setViewMode(QListView.ViewMode.ListMode)

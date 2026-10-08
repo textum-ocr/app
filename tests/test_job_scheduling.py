@@ -35,6 +35,7 @@ class ControlledWorker(QObject):
     completed = Signal(str)
     failed = Signal(str, str)
     cpu_fallback = Signal(str, str, str)
+    cuda_fault = Signal(str, str)
     finished = Signal()  # Actual QThread exit, distinct from OCR outcome.
 
     def __init__(self, job_id, *args):
@@ -220,6 +221,46 @@ class JobSchedulingTests(unittest.TestCase):
     def test_missing_job_is_not_started(self):
         self.assertFalse(self.controller.start_job("missing"))
         self.construct.assert_not_called()
+
+    def test_poisoned_process_uses_configured_cpu_limit_without_availability_query(self):
+        from app.utils import gpu_resource_manager as resources
+        with patch.object(resources, "_cuda_fault_reason", "CUDA error: device-side assert triggered"):
+            for name in ("a", "b", "c", "d"):
+                self.add(name)
+            self.assertEqual([self.controller.start_job(name) for name in ("a", "b", "c", "d")],
+                             [True, True, True, False])
+            self.cuda.assert_not_called()
+            self.assertEqual(self.settings.max_concurrent_jobs, 3)
+
+    def test_fault_event_fills_cpu_slots_but_keeps_faulting_live_worker_reserved(self):
+        from app.utils import gpu_resource_manager as resources
+        with patch.object(resources, "_cuda_fault_reason", None):
+            for name in ("old", "middle", "new", "extra"):
+                self.add(name)
+            self.controller.start_job("old")
+            worker = self.controller.workers["old"]
+            self.cuda.reset_mock()
+            self.settings.auto_start_jobs = True
+            resources.report_cuda_fault("CUDA error: device-side assert triggered")
+            worker.cuda_fault.emit("old", resources.cuda_fault_reason())
+            self.assertEqual(list(self.controller.workers), ["old", "middle", "new"])
+            self.assertFalse(self.controller.start_job("old"))
+            self.assertFalse(self.controller.start_job("extra"))
+            self.controller.stop_job("old")
+            self.assertNotIn("extra", self.controller.workers)
+            worker.exit_thread()
+            self.assertIn("extra", self.controller.workers)
+            self.cuda.assert_not_called()
+
+    def test_context_fault_in_availability_query_switches_limit_but_generic_query_error_does_not(self):
+        from app.utils import gpu_resource_manager as resources
+        with patch.object(resources, "_cuda_fault_reason", None):
+            self.cuda.side_effect = RuntimeError("CUDA error: illegal memory access")
+            self.assertEqual(self.jobs_module._effective_max_concurrent_jobs(3), 3)
+            self.assertIsNotNone(resources.cuda_fault_reason())
+            self.cuda.reset_mock()
+            self.assertEqual(self.jobs_module._effective_max_concurrent_jobs(2), 2)
+            self.cuda.assert_not_called()
 
     def test_cuda_query_failure_conservatively_serializes(self):
         self.cuda.side_effect = RuntimeError("driver query failed")

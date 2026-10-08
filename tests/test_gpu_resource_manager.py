@@ -304,6 +304,144 @@ class OCRLoaderPreflightTests(unittest.TestCase):
             memory.assert_not_called()
 
 
+    def test_loader_allocation_faults_latch_before_unwinding_and_release_locks(self):
+        for module, loader, model_class in (
+            (self.kosmos, "_load_kosmos_model_and_processor", "Kosmos2_5ForConditionalGeneration"),
+            (self.trocr, "_load_trocr_model_and_processor", "VisionEncoderDecoderModel"),
+        ):
+            with self.subTest(loader=loader), patch.object(resources, "_cuda_fault_reason", None), \
+                 patch.object(resources.torch.cuda, "is_available", return_value=False), \
+                 patch.object(getattr(module, model_class), "from_pretrained",
+                              side_effect=RuntimeError("CUDA error: device-side assert triggered")):
+                with self.assertRaisesRegex(RuntimeError, "device-side"):
+                    getattr(module, loader)()
+                self.assertIsNotNone(resources.cuda_fault_reason())
+                self.assertFalse(module._model_load_lock.locked())
+        with patch.object(resources, "_cuda_fault_reason", None), \
+             patch.object(resources.torch.cuda, "is_available", return_value=False), \
+             patch.object(self.yolo, "exists", return_value=True), \
+             patch.object(self.yolo, "YOLO", side_effect=RuntimeError("CUDA error: illegal memory access")):
+            with self.assertRaisesRegex(RuntimeError, "illegal memory"):
+                self.yolo._load_yolo_model("yolov9-lines.pt")
+            self.assertIsNotNone(resources.cuda_fault_reason())
+
+    def test_inference_faults_are_reported_before_cleanup_or_error_conversion(self):
+        from PIL import Image
+        import numpy as np
+        with Image.new("RGB", (4, 4)) as image:
+            for module, run in ((self.kosmos, self.kosmos._run_ocr_on_pil_image),
+                                (self.trocr, self.trocr._run_trocr_on_image)):
+                processor = Mock(side_effect=RuntimeError("CUDA error: device-side assert triggered"))
+                with self.subTest(module=module.__name__), patch.object(resources, "_cuda_fault_reason", None), \
+                     patch.object(module, "cuda_is_available") as available, \
+                     patch.object(module, "cuda_empty_cache") as cleanup:
+                    with self.assertRaisesRegex(RuntimeError, "device-side"):
+                        run(image, Mock(), processor, "cuda", module.float16)
+                    self.assertIsNotNone(resources.cuda_fault_reason())
+                    available.assert_not_called()
+                    cleanup.assert_not_called()
+        region = {"x1": 0, "y1": 0, "x2": 4, "y2": 4}
+        for run, args in ((self.yolo._detect_regions, ()), (self.yolo._detect_lines_in_region, (region,))):
+            with patch.object(resources, "_cuda_fault_reason", None):
+                model = Mock(device="cuda", side_effect=RuntimeError("CUDA error: illegal memory access"))
+                with self.assertRaisesRegex(RuntimeError, "illegal memory"):
+                    run(np.zeros((4, 4, 3)), *args, model, 0.5)
+                self.assertIsNotNone(resources.cuda_fault_reason())
+
+    def test_poisoned_loaded_models_are_fenced_and_cleanup_does_not_touch_cuda(self):
+        import numpy as np
+        with patch.object(resources, "_cuda_fault_reason", "CUDA error: device-side assert triggered"):
+            for module, run in ((self.kosmos, self.kosmos._run_ocr_on_pil_image),
+                                (self.trocr, self.trocr._run_trocr_on_image)):
+                processor, model = Mock(), Mock()
+                with self.assertRaisesRegex(RuntimeError, "disabled"):
+                    run(Mock(), model, processor, "cuda", module.float16)
+                processor.assert_not_called()
+                model.generate.assert_not_called()
+            model = Mock(device="cuda:0")
+            with self.assertRaisesRegex(RuntimeError, "disabled"):
+                self.yolo._detect_regions(np.zeros((4, 4, 3)), model)
+            model.assert_not_called()
+            with patch.object(self.kosmos, "cuda_is_available") as available, \
+                 patch.object(self.kosmos, "cuda_empty_cache") as cache:
+                self.kosmos.cleanup_kosmos_model(model, Mock())
+                available.assert_not_called()
+                cache.assert_not_called()
+                model.to.assert_not_called()
+
+    def test_future_loads_force_cpu_in_all_four_actual_loaders_without_cuda_queries(self):
+        with patch.object(resources, "_cuda_fault_reason", "CUDA error: illegal memory access"), \
+             patch.object(resources.torch.cuda, "is_available") as available, \
+             patch.object(resources.torch.cuda, "get_device_capability") as capability, \
+             patch.object(resources.torch.cuda, "get_arch_list") as architectures, \
+             patch.object(resources.torch.cuda, "mem_get_info") as memory:
+            for module, loader, model_class, processor_class in (
+                (self.kosmos, "_load_kosmos_model_and_processor", "Kosmos2_5ForConditionalGeneration", "AutoProcessor"),
+                (self.trocr, "_load_trocr_model_and_processor", "VisionEncoderDecoderModel", "TrOCRProcessor"),
+            ):
+                with patch.object(getattr(module, model_class), "from_pretrained") as load, \
+                     patch.object(getattr(module, processor_class), "from_pretrained"):
+                    result = getattr(module, loader)()
+                    self.assertEqual(result[2], "cpu")
+                    self.assertEqual(load.call_args.kwargs["dtype"], module.float32)
+            for filename in ("yolov9-regions.pt", "yolov9-lines.pt"):
+                with patch.object(self.yolo, "exists", return_value=True), patch.object(self.yolo, "YOLO") as load:
+                    model, device = self.yolo._load_yolo_model(filename)
+                    self.assertEqual(device, "cpu")
+                    model.to.assert_called_once_with("cpu")
+            for query in (available, capability, architectures, memory):
+                query.assert_not_called()
+
+
+    def test_context_fault_in_all_six_pipelines_escapes_before_gpu_cleanup(self):
+        cases = ((self.kosmos, "kosmos", "_load_kosmos_model_and_processor", "_run_ocr_on_image_path"),
+                 (self.trocr, "trocr", "_load_trocr_model_and_processor", "segment_lines_from_path_yolo"))
+        for module, prefix, loader, failing_call in cases:
+            for suffix, preprocessing in (("single_image", "preprocess_single_image"),
+                                           ("image_folder", "preprocess_image_folder"), ("pdf", "preprocess_pdf_file")):
+                with self.subTest(engine=prefix, input=suffix), patch.object(resources, "_cuda_fault_reason", None), \
+                     patch.object(module, loader, return_value=(Mock(), Mock(), "cuda", module.float16)), \
+                     patch.object(module, preprocessing, return_value=["unused.png"]), \
+                     patch.object(module, "add_page_identifiers", return_value=[{"page_id": "1", "image_path": "unused.png"}]), \
+                     patch.object(module, failing_call, side_effect=RuntimeError("CUDA error: device-side assert triggered")), \
+                     patch.object(module, "cuda_is_available") as available, \
+                     patch.object(module, "cuda_empty_cache") as cache:
+                    with self.assertRaisesRegex(RuntimeError, "device-side"):
+                        getattr(module, f"run_{prefix}_{suffix}")("unused", "unused")
+                    self.assertIsNotNone(resources.cuda_fault_reason())
+                    available.assert_not_called()
+                    cache.assert_not_called()
+
+    def test_ultralytics_cpu_backend_may_check_availability_but_keeps_execution_on_cpu(self):
+        from ultralytics.nn.autobackend import AutoBackend
+        torch = resources.torch
+
+        class CPUModel(torch.nn.Module):
+            def __init__(self):
+                super().__init__()
+                self.stride = torch.tensor([32])
+                self.names = {0: "text"}
+                self.yaml = {"channels": 3}
+
+            def forward(self, image, **kwargs):
+                return image
+
+        with patch.object(resources, "_cuda_fault_reason", "CUDA error: illegal memory access"), \
+             patch.object(torch.cuda, "is_available", return_value=True) as available, \
+             patch.object(torch.cuda, "mem_get_info") as memory, \
+             patch.object(torch.cuda, "synchronize") as synchronize, \
+             patch.object(torch.cuda, "empty_cache") as cache, \
+             patch.object(torch.nn.Module, "cuda") as move:
+            backend = AutoBackend(model=CPUModel(), device=torch.device("cpu"), fuse=False, verbose=False)
+            output = backend(torch.zeros(1, 3, 4, 4))
+            self.assertEqual(backend.device.type, "cpu")
+            self.assertEqual(output.device.type, "cpu")
+            # Allowed by user policy; this check is made inside AutoBackend.
+            available.assert_called()
+            for operation in (memory, synchronize, cache, move):
+                operation.assert_not_called()
+
+
 class CUDACapabilityPolicyTests(unittest.TestCase):
     def setUp(self):
         self.available = self.enterContext(patch.object(
@@ -395,6 +533,110 @@ class CUDACapabilityPolicyTests(unittest.TestCase):
         self.memory.side_effect = lambda: events.append("memory") or (10 * 1024**3, 20 * 1024**3)
         self.assertEqual(resources.select_model_device("trocr"), ("cuda", None))
         self.assertEqual(events, ["available", "capability", "architectures", "memory"])
+
+
+class CUDAFaultPolicyTests(unittest.TestCase):
+    def setUp(self):
+        # Production has no reset API; isolate process state only in tests.
+        self.enterContext(patch.object(resources, "_cuda_fault_reason", None))
+
+    def test_classifier_distinguishes_poison_from_oom_and_hardware_errors(self):
+        for message in ("CUDA error: device-side assert triggered", "CUDA error: an illegal memory access was encountered",
+                        "CUDA error: unspecified launch failure", "CUDA context has been destroyed", "cudaErrorIllegalAddress"):
+            with self.subTest(message=message):
+                self.assertTrue(resources.is_cuda_context_fault(RuntimeError(message)))
+        for message in ("CUDA out of memory", "CUDA error: out of memory", "torch.AcceleratorError: CUDA out of memory",
+                        "CUDA error: no kernel image is available", "CUDA error: invalid device ordinal",
+                        "CUDA error: unknown error", "torch.AcceleratorError", "index out of range in self", "bad image"):
+            with self.subTest(message=message):
+                self.assertFalse(resources.report_cuda_fault(RuntimeError(message)))
+                self.assertIsNone(resources.cuda_fault_reason())
+
+    def test_classifier_preserves_wrapped_cause_and_handles_cycles(self):
+        outer = RuntimeError("page failed")
+        outer.__cause__ = RuntimeError("CUDA error: device-side assert triggered")
+        self.assertTrue(resources.report_cuda_fault(outer))
+        loop = RuntimeError("unrelated")
+        loop.__cause__ = loop
+        self.assertFalse(resources.is_cuda_context_fault(loop))
+        with self.assertRaises(resources.CUDAContextDisabledError) as disabled:
+            resources.ensure_device_usable("cuda:0")
+        # A wrapped first reason can lack a CUDA signature. The typed fence must
+        # still propagate rather than become successful OCR error text.
+        self.assertTrue(resources.is_cuda_context_fault(disabled.exception))
+
+    def test_first_fault_is_sticky_and_notification_failure_cannot_clear_it(self):
+        callback = Mock(side_effect=RuntimeError("view gone"))
+        with resources.cpu_fallback_notifications(Mock(), callback), self.assertLogs(resources.logger, level="ERROR"):
+            self.assertTrue(resources.report_cuda_fault("CUDA error: device-side assert triggered"))
+            self.assertTrue(resources.report_cuda_fault("CUDA error: illegal memory access"))
+        callback.assert_called_once_with("CUDA error: device-side assert triggered")
+        self.assertEqual(resources.cuda_fault_reason(), "CUDA error: device-side assert triggered")
+
+    def test_parallel_reports_latch_one_reason_and_notify_only_first_owner(self):
+        barrier = Barrier(2)
+        callbacks = [Mock(), Mock()]
+        def report(index):
+            with resources.cpu_fallback_notifications(Mock(), callbacks[index]):
+                barrier.wait(timeout=5)
+                resources.report_cuda_fault(f"CUDA error: device-side assert triggered ({index})")
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            list(pool.map(report, (0, 1)))
+        self.assertEqual(sum(callback.call_count for callback in callbacks), 1)
+        notified = next(callback for callback in callbacks if callback.called)
+        self.assertEqual(notified.call_args.args[0], resources.cuda_fault_reason())
+
+    def test_poison_bypasses_every_preflight_query_and_cuda_cleanup(self):
+        resources.report_cuda_fault("CUDA error: illegal memory access")
+        with patch.object(resources.torch.cuda, "is_available") as available, \
+             patch.object(resources.torch.cuda, "get_device_capability") as capability, \
+             patch.object(resources.torch.cuda, "get_arch_list") as architectures, \
+             patch.object(resources.torch.cuda, "mem_get_info") as memory:
+            for model in resources.MODEL_MEMORY_ESTIMATES:
+                callback = Mock()
+                device, reason = resources.select_model_device(model, callback)
+                self.assertEqual(device, "cpu")
+                self.assertIn("restart", reason)
+                callback.assert_called_once_with(model, reason)
+            action = Mock()
+            self.assertFalse(resources.safe_cuda_cleanup(action))
+            for query in (available, capability, architectures, memory, action):
+                query.assert_not_called()
+        resources.ensure_device_usable("cpu")
+        with self.assertRaisesRegex(RuntimeError, "disabled"):
+            resources.ensure_device_usable("cuda:0")
+
+    def test_faults_in_each_query_latch_and_next_load_never_queries_cuda(self):
+        for failing_query in ("is_available", "get_device_capability", "get_arch_list", "mem_get_info"):
+            with self.subTest(query=failing_query), patch.object(resources, "_cuda_fault_reason", None), \
+                 patch.object(resources.torch.cuda, "is_available", return_value=True) as available, \
+                 patch.object(resources.torch.cuda, "get_device_capability", return_value=(8, 6)) as capability, \
+                 patch.object(resources.torch.cuda, "get_arch_list", return_value=["sm_86"]) as architectures, \
+                 patch.object(resources.torch.cuda, "mem_get_info", return_value=(10 * 1024**3, 20 * 1024**3)) as memory:
+                getattr(resources.torch.cuda, failing_query).side_effect = RuntimeError("CUDA error: device-side assert triggered")
+                self.assertEqual(resources.select_model_device("trocr")[0], "cpu")
+                self.assertIsNotNone(resources.cuda_fault_reason())
+                counts = [query.call_count for query in (available, capability, architectures, memory)]
+                self.assertEqual(resources.select_model_device("yolo")[0], "cpu")
+                self.assertEqual(counts, [query.call_count for query in (available, capability, architectures, memory)])
+
+    def test_cleanup_fault_latches_before_later_cleanup_and_never_masks_exception(self):
+        available = Mock(return_value=True)
+        action = Mock(side_effect=RuntimeError("CUDA error: illegal memory access"))
+        self.assertFalse(resources.safe_cuda_cleanup(action, available))
+        self.assertIsNotNone(resources.cuda_fault_reason())
+        self.assertFalse(resources.safe_cuda_cleanup(action, available))
+        action.assert_called_once()
+        available.assert_called_once()
+
+    def test_restart_means_new_process_not_controller_reset(self):
+        from subprocess import run
+        resources.report_cuda_fault("CUDA error: device-side assert triggered")
+        result = run([sys.executable, "-B", "-c",
+                      "from app.utils.gpu_resource_manager import cuda_fault_reason; assert cuda_fault_reason() is None"],
+                     cwd=PROJECT_ROOT, capture_output=True, text=True, timeout=30)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIsNotNone(resources.cuda_fault_reason())
 
 
 if __name__ == "__main__":

@@ -8,7 +8,7 @@ from PIL import Image as PIL_Image
 from ultralytics import YOLO
 
 from app.utils.resource_path import get_resource_path
-from app.utils.gpu_resource_manager import select_model_device
+from app.utils.gpu_resource_manager import select_model_device, report_cuda_fault, ensure_device_usable
 from app.modules.postprocessing import fix_yolo_line_bboxes, filter_vertical_boxes
 from app.modules.preprocessing import enhance_weak_strokes_for_yolo
 
@@ -23,8 +23,13 @@ def _load_yolo_model(model_name: str, *, fallback_callback=None):
         raise FileNotFoundError(f"model file not found: {model_path}")
     
     device, _ = select_model_device("yolo", fallback_callback)
-    model = YOLO(model_path)
-    model.to(device)
+    try:
+        ensure_device_usable(device)
+        model = YOLO(model_path)
+        model.to(device)
+    except Exception as e:
+        report_cuda_fault(e)
+        raise
     
     logger.info(f"yolo model {model_name} loaded successfully on {device}")
     return model, device
@@ -44,11 +49,13 @@ def _detect_regions(image: np.ndarray, model, confidence_threshold: float = 0.5)
     """
     try:
         # run inference using ultralytics
+        ensure_device_usable(model.device)
         results = model(image, conf=confidence_threshold, verbose=False)
         
         regions = []
         for result in results:
             if result.boxes is not None:
+                ensure_device_usable(model.device)
                 boxes = result.boxes.xyxy.cpu().numpy()  # x1, y1, x2, y2
                 confidences = result.boxes.conf.cpu().numpy()
                 class_ids = result.boxes.cls.cpu().numpy()
@@ -81,6 +88,8 @@ def _detect_regions(image: np.ndarray, model, confidence_threshold: float = 0.5)
         return regions
     
     except Exception as e:
+        if report_cuda_fault(e):
+            raise
         logger.error(f"failed to detect regions: {e}")
         return []
 
@@ -108,11 +117,13 @@ def _detect_lines_in_region(image: np.ndarray, region: Dict[str, Any], model, co
         
         # region image is already RGB from PIL loading
         # run inference using ultralytics
+        ensure_device_usable(model.device)
         results = model(region_image, conf=confidence_threshold, verbose=False)
         
         lines = []
         for result in results:
             if result.boxes is not None:
+                ensure_device_usable(model.device)
                 boxes = result.boxes.xyxy.cpu().numpy()  # x1, y1, x2, y2
                 confidences = result.boxes.conf.cpu().numpy()
                 class_ids = result.boxes.cls.cpu().numpy()
@@ -179,6 +190,8 @@ def _detect_lines_in_region(image: np.ndarray, region: Dict[str, Any], model, co
         return lines
     
     except Exception as e:
+        if report_cuda_fault(e):
+            raise
         logger.error(f"failed to detect lines in region: {e}")
         return []
 
@@ -290,6 +303,8 @@ def _segment_text_with_yolo(image: np.ndarray, region_model, line_model, region_
         return result_lines
     
     except Exception as e:
+        if report_cuda_fault(e):
+            raise
         logger.error(f"yolo segmentation failed: {e}")
         return []
 
@@ -347,5 +362,7 @@ def segment_lines_from_path_yolo(image_path: str, region_confidence: float = 0.5
         return lines
     
     except Exception as e:
+        if report_cuda_fault(e):
+            raise
         logger.error(f"failed to segment lines from {image_path}: {e}")
         return []

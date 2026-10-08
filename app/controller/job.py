@@ -8,7 +8,7 @@ from app.modules.trocr import run_trocr_single_image, run_trocr_image_folder, ru
 from app.utils.resource_path import get_resource_path
 from app.utils.file_io import atomic_write_json
 from app.utils.log_context import set_job_id, reset_job_id
-from app.utils.gpu_resource_manager import cpu_fallback_notifications
+from app.utils.gpu_resource_manager import cpu_fallback_notifications, cuda_fault_reason, report_cuda_fault
 from app.models.job_result import save_job, build_fresh_page_result
 import os
 import json
@@ -24,12 +24,17 @@ def _effective_max_concurrent_jobs(configured_max: int) -> int:
     """Richard's process-wide CUDA cap; do not mutate the saved setting.
 
     Conservatively serialize jobs on CUDA hosts, even if a model's preflight
-    later selects CPU. Per-process forced CPU policy is added in R-03.
+    later selects CPU. A poisoned context uses configured CPU concurrency.
     """
+    if cuda_fault_reason() is not None:
+        return configured_max
     try:
         if cuda_is_available():
             return 1
-    except Exception:
+    except Exception as error:
+        report_cuda_fault(error)
+        if cuda_fault_reason() is not None:
+            return configured_max
         # Unknown device state must not permit overlapping GPU-capable jobs.
         logger.warning("Cannot query CUDA availability; serializing jobs", exc_info=True)
         return 1
@@ -41,6 +46,7 @@ class JobWorker(QThread):
     completed = Signal(str)  # OCR outcome, not QThread's native finished signal.
     failed = Signal(str, str)
     cpu_fallback = Signal(str, str, str)
+    cuda_fault = Signal(str, str)
 
     def __init__(self, job_id, input_type, input_path, cache_dir, images_out_dir, main_language="Unset", double_pages=False, selected_rotation=0, job_type="printed"):
         super().__init__()
@@ -61,14 +67,22 @@ class JobWorker(QThread):
     def run(self):
         token = set_job_id(self.job_id)
         try:
-            with cpu_fallback_notifications(self._on_cpu_fallback):
-                self._run()
+            with cpu_fallback_notifications(self._on_cpu_fallback, self._on_cuda_fault):
+                try:
+                    self._run()
+                except Exception as error:
+                    report_cuda_fault(error)
+                    logger.exception("Unhandled worker failure")
+                    self.failed.emit(self.job_id, str(error))
         finally:
             reset_job_id(token)
 
     def _on_cpu_fallback(self, model_name, reason):
         logger.info("Job %s uses CPU for %s: %s", self.job_id, model_name, reason)
         self.cpu_fallback.emit(self.job_id, model_name, reason)
+
+    def _on_cuda_fault(self, reason):
+        self.cuda_fault.emit(self.job_id, reason)
 
     def _run(self):
         logger.info(f"starting job (type: {self.job_type}) on input path {self.input_path}")
@@ -203,6 +217,7 @@ class JobWorker(QThread):
             logger.info(f"job completed successfully. Result written to {result_path}")
             self.completed.emit(self.job_id)
         except Exception as e:
+            report_cuda_fault(e)
             logger.error(f"job failed: {e}", exc_info=True)
             self.failed.emit(self.job_id, str(e))
 
@@ -210,6 +225,7 @@ class JobController(QObject):
     """Controller for managing job workers"""
     refresh_requested = Signal()
     cpu_fallback_changed = Signal(str, object)  # job ID, immutable (model, reason) pairs
+    cuda_fault_changed = Signal(str)  # Persistent process notice, independent of job status.
 
     def __init__(self, settings=None):
         super().__init__()
@@ -217,6 +233,7 @@ class JobController(QObject):
         self.job_db = JobDB(self.settings)
         self.workers = {}  # job_id: worker
         self._cpu_fallback_notices = {}
+        self._published_cuda_fault = None
         self._notification_sound = None
         logger.info("job controller initialized")
         self._recover_orphaned_running_jobs()
@@ -259,6 +276,7 @@ class JobController(QObject):
         jobs = self.job_db.list_jobs()
         running_count = self._active_job_count(jobs)
         max_allowed = _effective_max_concurrent_jobs(self.settings.max_concurrent_jobs)
+        self._publish_cuda_fault()
         available_slots = max(0, max_allowed - running_count)
         if available_slots <= 0:
             return 0
@@ -292,6 +310,23 @@ class JobController(QObject):
         """Replay transient state to newly shown/paginated views, not OCR data."""
         return {job_id: tuple(notices.items())
                 for job_id, notices in self._cpu_fallback_notices.items()}
+
+    def cuda_fault_reason(self):
+        return cuda_fault_reason()
+
+    def _publish_cuda_fault(self):
+        reason = cuda_fault_reason()
+        if reason is not None and reason != self._published_cuda_fault:
+            self._published_cuda_fault = reason
+            self.cuda_fault_changed.emit(reason)
+
+    @Slot(str, str)
+    def _on_cuda_fault(self, job_id, reason):
+        worker = self.workers.get(job_id)
+        if worker is None or self.sender() is not worker:
+            return
+        self._publish_cuda_fault()
+        self.try_start_pending_jobs()
 
     @Slot(str, str, str)
     def _on_cpu_fallback(self, job_id, model_name, reason):
@@ -331,6 +366,7 @@ class JobController(QObject):
             pass
         running_count = self._active_job_count(self.job_db.list_jobs())
         max_allowed = _effective_max_concurrent_jobs(self.settings.max_concurrent_jobs)
+        self._publish_cuda_fault()
         if running_count >= max_allowed:
             logger.info(f"concurrency limit reached ({running_count}/{max_allowed}). Not starting job {job_id}.")
             return False
@@ -353,6 +389,7 @@ class JobController(QObject):
         worker.completed.connect(self._on_job_finished)
         worker.failed.connect(self._on_job_failed)
         worker.cpu_fallback.connect(self._on_cpu_fallback)
+        worker.cuda_fault.connect(self._on_cuda_fault)
         worker.finished.connect(self._on_worker_thread_finished)
         logger.info(f"starting worker thread for job {job_id}")
         worker.start()
@@ -407,6 +444,8 @@ class JobController(QObject):
 
     @Slot(str, str)
     def _on_job_failed(self, job_id, error):
+        report_cuda_fault(error)
+        self._publish_cuda_fault()
         self._clear_cpu_fallback(job_id)
         logger.error(f"job {job_id} failed with error: {error}")
         job = self.job_db.get_job(job_id)
