@@ -152,20 +152,14 @@ def _load_kosmos_model_and_processor(should_stop_check=None, *, fallback_callbac
 def _run_ocr_on_image_path(image_path: str, model, processor, device: str, dtype, language: str = "Unset") -> Dict[str, Any]:
     image = None
     try:
-        image = PIL_Image.open(image_path).convert("RGB")
+        with PIL_Image.open(image_path) as source_image:
+            image = source_image.convert("RGB")
         result = _run_ocr_on_pil_image(image, model, processor, device, dtype, language)
         return result
     except Exception as e:
-        if report_cuda_fault(e):
-            raise
+        report_cuda_fault(e)
         logger.error(f"Failed to process image {image_path}: {e}")
-        return {
-            "lines": [f"Could not extract text. {str(e)}"],
-            "original_annotated": [],
-            "line_map": [],
-            "image_path": image_path,
-            "error": str(e)
-        }
+        raise
     finally:
         # cleanup pil image to prevent memory leak
         if image is not None:
@@ -222,17 +216,9 @@ def _run_ocr_on_pil_image(image: PIL_Image.Image, model, processor, device: str,
         output = apply_language_processing(output, language)
         return output
     except Exception as e:
-        if report_cuda_fault(e):
-            raise
+        report_cuda_fault(e)
         logger.error(f"Failed to run OCR on image: {e}")
-        # Return a minimal result structure in the v2-compatible OCR shape.
-        return {
-            "lines": [f"Could not extract text. {str(e)}"],
-            "original_annotated": [],
-            "line_map": [],
-            "image_path": None,  # Will be set to correct path by calling function
-            "error": str(e)
-        }
+        raise
     finally:
         # aggressive cleanup of all tensors and intermediate variables
         if inputs is not None:
@@ -259,6 +245,28 @@ def _run_ocr_on_pil_image(image: PIL_Image.Image, model, processor, device: str,
             logger.debug("_run_ocr_on_pil_image: cleared cuda cache")
 
 
+def _run_kosmos_page(info, model, processor, device, dtype, language, page_index, total_pages):
+    """Keep unrecovered errors out of successful page results; retain causes."""
+    page_token = set_page_id(str(info["page_id"]))
+    try:
+        logger.info(f"page OCR started: {info['image_path']}")
+        result = _run_ocr_on_image_path(info["image_path"], model, processor, device, dtype, language)
+        if result.get("error"):
+            raise RuntimeError(str(result["error"]))
+        result["page_id"] = info["page_id"]
+        result["image_path"] = info["image_path"]
+        logger.info(f"page OCR finished ({len(result.get('lines') or [])} line(s))")
+        return result
+    except Exception as error:
+        report_cuda_fault(error)
+        raise RuntimeError(
+            f"Kosmos page {page_index}/{total_pages} page_id={info['page_id']} "
+            f"path={info['image_path']} failed: {error}"
+        ) from error
+    finally:
+        reset_page_id(page_token)
+
+
 def run_kosmos_single_image(image_path: str, output_dir: str, page_num: int = 1, language: str = "Unset", double_pages: bool = False, selected_rotation: int = 0, should_stop_check=None) -> Optional[List[Dict[str, Any]]]:
     load_result = _load_kosmos_model_and_processor(should_stop_check)
     if load_result is None:
@@ -274,33 +282,11 @@ def run_kosmos_single_image(image_path: str, output_dir: str, page_num: int = 1,
         
         # run ocr on all processed images (1-2 images if double_pages)
         results = []
-        for info in page_info:
+        for i, info in enumerate(page_info, start=1):
             if should_stop_check and should_stop_check():
                 logger.info("kosmos page processing cancelled")
                 break
-            page_token = set_page_id(str(info["page_id"]))
-            try:
-                logger.info(f"page OCR started: {info['image_path']}")
-                result = _run_ocr_on_image_path(info["image_path"], model, processor, device, dtype, language)
-                result["page_id"] = info["page_id"]
-                result["image_path"] = info["image_path"]
-                results.append(result)
-                logger.info(f"page OCR finished ({len(result.get('lines') or [])} line(s))")
-            except Exception as e:
-                if report_cuda_fault(e):
-                    raise
-                logger.error(f"failed to process page {info['image_path']}: {e}")
-                results.append({
-                    "lines": [f"processing error: {str(e)}"],
-                    "original_annotated": [],
-                    "line_map": [],
-                    "page_id": info["page_id"],
-                    "image_path": info["image_path"],
-                    "error": str(e)
-                })
-                logger.warning("page OCR finished with error")
-            finally:
-                reset_page_id(page_token)
+            results.append(_run_kosmos_page(info, model, processor, device, dtype, language, i, len(page_info)))
         
         return results
     finally:
@@ -336,35 +322,12 @@ def run_kosmos_image_folder(folder_path: str, output_dir: str, language: str = "
                 logger.info("kosmos page processing cancelled")
                 break
 
-            page_token = set_page_id(str(info["page_id"]))
             mem_before = process.memory_info().rss / 1024 / 1024  # MB
             logger.debug(f"run_kosmos_image_folder: running ocr on image {i}/{len(page_info)}: {info['image_path']} (RAM: {mem_before:.1f}MB)")
-            
-            try:
-                logger.info(f"page OCR started: {info['image_path']}")
-                result = _run_ocr_on_image_path(info["image_path"], model, processor, device, dtype, language)
-                result["page_id"] = info["page_id"]
-                result["image_path"] = info["image_path"]
-                results.append(result)
-                logger.info(f"page OCR finished ({len(result.get('lines') or [])} line(s))")
-            except Exception as e:
-                if report_cuda_fault(e):
-                    reset_page_id(page_token)
-                    raise
-                logger.error(f"failed to process page {info['image_path']}: {e}")
-                results.append({
-                    "lines": [f"processing error: {str(e)}"],
-                    "original_annotated": [],
-                    "line_map": [],
-                    "page_id": info["page_id"],
-                    "image_path": info["image_path"],
-                    "error": str(e)
-                })
-                logger.warning("page OCR finished with error")
+            results.append(_run_kosmos_page(info, model, processor, device, dtype, language, i, len(page_info)))
             
             mem_after = process.memory_info().rss / 1024 / 1024  # MB
             logger.debug(f"run_kosmos_image_folder: completed image {i}, RAM: {mem_after:.1f}MB (delta: +{mem_after-mem_before:.1f}MB)")
-            reset_page_id(page_token)
             
             # light cleanup after every image
             gc.collect()
@@ -434,34 +397,12 @@ def run_kosmos_pdf(pdf_path: str, output_dir: str, language: str = "Unset", doub
                 logger.info("kosmos page processing cancelled")
                 break
 
-            page_token = set_page_id(str(info["page_id"]))
             mem_before = process.memory_info().rss / 1024 / 1024  # MB
             logger.debug(f"run_kosmos_pdf: running ocr on image {i}/{len(page_info)}: {info['image_path']} (RAM: {mem_before:.1f}MB)")
-            try:
-                logger.info(f"page OCR started: {info['image_path']}")
-                result = _run_ocr_on_image_path(info["image_path"], model, processor, device, dtype, language)
-                result["page_id"] = info["page_id"]
-                result["image_path"] = info["image_path"]
-                results.append(result)
-                logger.info(f"page OCR finished ({len(result.get('lines') or [])} line(s))")
-            except Exception as e:
-                if report_cuda_fault(e):
-                    reset_page_id(page_token)
-                    raise
-                logger.error(f"failed to process page {info['image_path']}: {e}")
-                results.append({
-                    "lines": [f"processing error: {str(e)}"],
-                    "original_annotated": [],
-                    "line_map": [],
-                    "page_id": info["page_id"],
-                    "image_path": info["image_path"],
-                    "error": str(e)
-                })
-                logger.warning("page OCR finished with error")
+            results.append(_run_kosmos_page(info, model, processor, device, dtype, language, i, len(page_info)))
         
             mem_after = process.memory_info().rss / 1024 / 1024  # MB
             logger.debug(f"run_kosmos_pdf: completed image {i}, RAM: {mem_after:.1f}MB (delta: +{mem_after-mem_before:.1f}MB)")
-            reset_page_id(page_token)
             
             # light cleanup after every image - clear model internal state
             if hasattr(model, 'clear_cache'):

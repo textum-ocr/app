@@ -10,6 +10,8 @@ R-05 edits only existing `app/modules/trocr.py`, creates the already-proposed `t
 
 R-20 edits only existing `app/modules/trocr.py` and `tests/test_trocr_cpu_retry.py`, plus README/status documents. Existing worker/controller failure handling is exercised without changing it. No new path, result schema/diagnostic persistence field, asset, settings/dependency or automatic retry is introduced.
 
+R-21 edits only existing `app/modules/kosmos.py`, creates the already-proposed `tests/test_kosmos_recovery.py`, and updates README/status documents. A checked page helper stays inside the existing module. Existing worker/controller consumers are tested without editing them. Generated images/configuration are temporary only; no new fixture, model asset, persistence/schema field, dependency, old inspect patch or retry/recovery policy is imported.
+
 Sections 1–3 are the proposed source-file scope. Test/helper names are proposed, not facts already frozen by implemented code. Do not silently add files outside this manifest: document the reason and ask before expanding it. Existing files must be edited selectively, never replaced with old branch snapshots. No tracked file deletion or rename is currently planned.
 
 ## 1. Existing tracked files expected to be modified

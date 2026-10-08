@@ -132,6 +132,14 @@ pretrained models are required, are not included in this repository, and must be
 from the repository root, run `python scripts/fetch_models.py -p resources` to download all required model files from Hugging Face into the expected directories.
 
 ### kosmos-2.5
+
+Unrecovered Kosmos inference, decoding, postprocessing and page errors now fail
+the job rather than producing error text or a successful partial result. Page
+failures carry index, ID, path and original exception causes. All three input
+modes share the same checked page boundary; cancellation remains distinct from
+failure, and existing image/model/tensor cleanup stays active. Automatic CPU
+retry and truncation recovery are separate, later integration items.
+
 - https://huggingface.co/microsoft/kosmos-2.5
 - location: `resources/models/kosmos-2.5/`
 - size: ~5GB
