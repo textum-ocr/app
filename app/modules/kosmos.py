@@ -9,6 +9,7 @@ from app.utils.resource_path import get_resource_path
 from app.utils.model_lock import acquire_model_lock_with_cancellation
 from app.utils.gpu_resource_manager import (
     select_model_device, report_cuda_fault, ensure_device_usable, safe_cuda_cleanup,
+    is_cuda_error,
 )
 from app.utils.log_context import set_page_id, reset_page_id
 
@@ -118,7 +119,7 @@ from transformers import AutoProcessor, Kosmos2_5ForConditionalGeneration
 from .postprocessing import post_process_kosmos, apply_language_processing
 from .preprocessing import preprocess_single_image, preprocess_image_folder, preprocess_pdf_file, add_page_identifiers
 
-def _load_kosmos_model_and_processor(should_stop_check=None, *, fallback_callback=None):
+def _load_kosmos_model_and_processor(should_stop_check=None, *, fallback_callback=None, force_cpu=False):
     """load kosmos model fresh for each job"""
     # reduce noisy progress bars during local shard loading
     environ.setdefault("HF_HUB_DISABLE_PROGRESS_BARS", "1")
@@ -131,7 +132,7 @@ def _load_kosmos_model_and_processor(should_stop_check=None, *, fallback_callbac
         return None  # cancelled while waiting for lock
 
     try:
-        device, _ = select_model_device("kosmos-2.5", fallback_callback)
+        device, _ = select_model_device("kosmos-2.5", fallback_callback, force_cpu=force_cpu)
         dtype = float16 if device == "cuda" else float32
         ensure_device_usable(device)
         logger.info(f"using device: {device} with dtype: {dtype}")
@@ -241,7 +242,7 @@ def _run_ocr_on_pil_image(image: PIL_Image.Image, model, processor, device: str,
         logger.debug("_run_ocr_on_pil_image: performed garbage collection")
         
         # clear cuda cache if available
-        if safe_cuda_cleanup(cuda_empty_cache, cuda_is_available):
+        if device == "cuda" and safe_cuda_cleanup(cuda_empty_cache, cuda_is_available):
             logger.debug("_run_ocr_on_pil_image: cleared cuda cache")
 
 
@@ -267,11 +268,83 @@ def _run_kosmos_page(info, model, processor, device, dtype, language, page_index
         reset_page_id(page_token)
 
 
+class _KosmosJobModel:
+    """Single owner so failed GPU references cannot survive in caller aliases."""
+
+    def __init__(self, should_stop_check):
+        self.should_stop_check = should_stop_check
+        self.model = self.processor = None
+        self.device = None
+        self.dtype = None
+
+    def load(self, *, force_cpu=False):
+        loaded = _load_kosmos_model_and_processor(self.should_stop_check, force_cpu=force_cpu)
+        if loaded is None:
+            return False
+        self.model, self.processor, self.device, self.dtype = loaded
+        return True
+
+    def stopped(self):
+        return bool(self.should_stop_check and self.should_stop_check())
+
+    def page(self, info, language, page_index, total_pages):
+        try:
+            result = _run_kosmos_page(info, self.model, self.processor, self.device,
+                                      self.dtype, language, page_index, total_pages)
+        except Exception as error:
+            report_cuda_fault(error)
+            if self.device != "cuda" or not is_cuda_error(error):
+                raise
+            reason = str(error) or type(error).__name__
+            logger.warning("Retrying Kosmos page on CPU: %s", reason)
+        else:
+            return result
+
+        # Outside the handler: release exception frames and failed GPU allocations
+        # before loading the replacement. Never transfer/reuse a faulted model.
+        self.model = self.processor = None
+        import gc
+        gc.collect()
+        safe_cuda_cleanup(cuda_empty_cache, cuda_is_available)
+        if self.stopped():
+            return None
+        try:
+            if not self.load(force_cpu=True) or self.stopped():
+                return None
+            result = _run_kosmos_page(info, self.model, self.processor, self.device,
+                                      self.dtype, language, page_index, total_pages)
+        except Exception as error:
+            report_cuda_fault(error)
+            if self.stopped():
+                return None
+            raise RuntimeError(f"{reason}; CPU retry failed: {error}") from error
+        if self.stopped():
+            return None
+        result["ocr_diagnostics"] = {
+            "engine": "kosmos-2.5", "status": "processed",
+            "output_kind": "full_transcription",
+            "recovery_events": [{"kind": "cpu_retry", "reason": reason,
+                                 "device": "cpu", "succeeded": True}],
+        }
+        return result
+
+    def empty_cuda_cache(self):
+        if self.device == "cuda":
+            safe_cuda_cleanup(cuda_empty_cache, cuda_is_available)
+
+    def close(self):
+        try:
+            cleanup_kosmos_model(self.model, self.processor, device=self.device)
+        finally:
+            self.model = self.processor = None
+            import gc
+            gc.collect()
+
+
 def run_kosmos_single_image(image_path: str, output_dir: str, page_num: int = 1, language: str = "Unset", double_pages: bool = False, selected_rotation: int = 0, should_stop_check=None) -> Optional[List[Dict[str, Any]]]:
-    load_result = _load_kosmos_model_and_processor(should_stop_check)
-    if load_result is None:
+    owner = _KosmosJobModel(should_stop_check)
+    if not owner.load():
         return None  # cancelled while waiting for lock
-    model, processor, device, dtype = load_result
     
     try:
         # preprocess the image (split if double pages)
@@ -286,19 +359,21 @@ def run_kosmos_single_image(image_path: str, output_dir: str, page_num: int = 1,
             if should_stop_check and should_stop_check():
                 logger.info("kosmos page processing cancelled")
                 break
-            results.append(_run_kosmos_page(info, model, processor, device, dtype, language, i, len(page_info)))
+            result = owner.page(info, language, i, len(page_info))
+            if result is None:
+                return None
+            results.append(result)
         
         return results
     finally:
         # always cleanup model
-        cleanup_kosmos_model(model, processor)
+        owner.close()
 
 
 def run_kosmos_image_folder(folder_path: str, output_dir: str, language: str = "Unset", double_pages: bool = False, selected_rotation: int = 0, should_stop_check=None) -> Optional[List[Dict[str, Any]]]:
-    load_result = _load_kosmos_model_and_processor(should_stop_check)
-    if load_result is None:
+    owner = _KosmosJobModel(should_stop_check)
+    if not owner.load():
         return None  # cancelled while waiting for lock
-    model, processor, device, dtype = load_result
     
     try:
         # preprocess all images (split if double pages)
@@ -324,7 +399,10 @@ def run_kosmos_image_folder(folder_path: str, output_dir: str, language: str = "
 
             mem_before = process.memory_info().rss / 1024 / 1024  # MB
             logger.debug(f"run_kosmos_image_folder: running ocr on image {i}/{len(page_info)}: {info['image_path']} (RAM: {mem_before:.1f}MB)")
-            results.append(_run_kosmos_page(info, model, processor, device, dtype, language, i, len(page_info)))
+            result = owner.page(info, language, i, len(page_info))
+            if result is None:
+                return None
+            results.append(result)
             
             mem_after = process.memory_info().rss / 1024 / 1024  # MB
             logger.debug(f"run_kosmos_image_folder: completed image {i}, RAM: {mem_after:.1f}MB (delta: +{mem_after-mem_before:.1f}MB)")
@@ -339,15 +417,15 @@ def run_kosmos_image_folder(folder_path: str, output_dir: str, language: str = "
                 logger.debug(f"run_kosmos_image_folder: cleaning up memory after processing {i} images (RAM: {mem_before_cleanup:.1f}MB, objects: {obj_count})")
                 
                 # clear model caches if they exist
-                if hasattr(model, 'clear_cache'):
-                    safe_cuda_cleanup(model.clear_cache, lambda: True)
+                if hasattr(owner.model, 'clear_cache'):
+                    safe_cuda_cleanup(owner.model.clear_cache, lambda: True)
                 
                 # force model to release any cached computations
-                safe_cuda_cleanup(cuda_empty_cache, cuda_is_available)
+                owner.empty_cuda_cache()
                 
                 gc.collect()
                 
-                safe_cuda_cleanup(cuda_empty_cache, cuda_is_available)
+                owner.empty_cuda_cache()
                 
                 mem_after_cleanup = process.memory_info().rss / 1024 / 1024
                 obj_count_after = len(gc.get_objects())
@@ -360,14 +438,13 @@ def run_kosmos_image_folder(folder_path: str, output_dir: str, language: str = "
         return results
     finally:
         # always cleanup model
-        cleanup_kosmos_model(model, processor)
+        owner.close()
 
 
 def run_kosmos_pdf(pdf_path: str, output_dir: str, language: str = "Unset", double_pages: bool = False, selected_rotation: int = 0, should_stop_check=None) -> Optional[List[Dict[str, Any]]]:
-    load_result = _load_kosmos_model_and_processor(should_stop_check)
-    if load_result is None:
+    owner = _KosmosJobModel(should_stop_check)
+    if not owner.load():
         return None  # cancelled while waiting for lock
-    model, processor, device, dtype = load_result
     
     try:
         # preprocess pdf file (extract and split if double pages)
@@ -399,17 +476,20 @@ def run_kosmos_pdf(pdf_path: str, output_dir: str, language: str = "Unset", doub
 
             mem_before = process.memory_info().rss / 1024 / 1024  # MB
             logger.debug(f"run_kosmos_pdf: running ocr on image {i}/{len(page_info)}: {info['image_path']} (RAM: {mem_before:.1f}MB)")
-            results.append(_run_kosmos_page(info, model, processor, device, dtype, language, i, len(page_info)))
+            result = owner.page(info, language, i, len(page_info))
+            if result is None:
+                return None
+            results.append(result)
         
             mem_after = process.memory_info().rss / 1024 / 1024  # MB
             logger.debug(f"run_kosmos_pdf: completed image {i}, RAM: {mem_after:.1f}MB (delta: +{mem_after-mem_before:.1f}MB)")
             
             # light cleanup after every image - clear model internal state
-            if hasattr(model, 'clear_cache'):
-                safe_cuda_cleanup(model.clear_cache, lambda: True)
+            if hasattr(owner.model, 'clear_cache'):
+                safe_cuda_cleanup(owner.model.clear_cache, lambda: True)
             # clear past_key_values cache if model keeps them
-            if hasattr(model, 'past_key_values'):
-                model.past_key_values = None
+            if hasattr(owner.model, 'past_key_values'):
+                owner.model.past_key_values = None
             
             gc.collect()
             
@@ -420,11 +500,11 @@ def run_kosmos_pdf(pdf_path: str, output_dir: str, language: str = "Unset", doub
                 logger.debug(f"run_kosmos_pdf: cleaning up memory after processing {i} images (RAM: {mem_before_cleanup:.1f}MB, objects: {obj_count})")
                 
                 # force model to release any cached computations
-                safe_cuda_cleanup(cuda_empty_cache, cuda_is_available)
+                owner.empty_cuda_cache()
                 
                 gc.collect()
                 
-                safe_cuda_cleanup(cuda_empty_cache, cuda_is_available)
+                owner.empty_cuda_cache()
                 
                 mem_after_cleanup = process.memory_info().rss / 1024 / 1024
                 obj_count_after = len(gc.get_objects())
@@ -437,9 +517,9 @@ def run_kosmos_pdf(pdf_path: str, output_dir: str, language: str = "Unset", doub
         return results
     finally:
         # always cleanup model
-        cleanup_kosmos_model(model, processor)
+        owner.close()
 
-def cleanup_kosmos_model(model, processor) -> None:
+def cleanup_kosmos_model(model, processor, *, device=None) -> None:
     """completely cleanup model and processor from memory"""
     logger.info("cleaning up kosmos model...")
     
@@ -453,7 +533,8 @@ def cleanup_kosmos_model(model, processor) -> None:
                 model._past = None
             
             # move to CPU only if on CUDA to free GPU memory
-            safe_cuda_cleanup(lambda: model.to('cpu'), cuda_is_available)
+            if device != "cpu":
+                safe_cuda_cleanup(lambda: model.to('cpu'), cuda_is_available)
             
             del model
         except Exception as e:
@@ -472,6 +553,7 @@ def cleanup_kosmos_model(model, processor) -> None:
     gc.collect()
     
     # clear cuda cache if available
-    safe_cuda_cleanup(cuda_empty_cache, cuda_is_available)
+    if device != "cpu":
+        safe_cuda_cleanup(cuda_empty_cache, cuda_is_available)
         
     logger.info("kosmos model cleaned up successfully")

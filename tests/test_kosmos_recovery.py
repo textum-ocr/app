@@ -4,6 +4,7 @@ import importlib
 import os
 import sys
 import unittest
+import weakref
 from tempfile import TemporaryDirectory
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
@@ -11,7 +12,7 @@ from unittest.mock import Mock, patch
 from PIL import Image
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(__file__)))
-from app.utils import gpu_resource_manager as resources, log_context
+from app.utils import gpu_resource_manager as resources, log_context, model_lock
 
 
 class KosmosErrorTests(unittest.TestCase):
@@ -32,6 +33,7 @@ class KosmosErrorTests(unittest.TestCase):
         self.enterContext(patch.object(resources, "_cuda_fault_reason", None))
         self.available = self.enterContext(patch.object(self.kosmos, "cuda_is_available", return_value=False))
         self.cache = self.enterContext(patch.object(self.kosmos, "cuda_empty_cache"))
+        self.real_loader = self.kosmos._load_kosmos_model_and_processor
         self.loader = self.enterContext(patch.object(self.kosmos, "_load_kosmos_model_and_processor", return_value=(self.model, self.processor, "cpu", self.kosmos.float32)))
         self.enterContext(patch.object(self.kosmos, "add_page_identifiers", return_value=self.pages))
         for name in ("preprocess_single_image", "preprocess_image_folder", "preprocess_pdf_file"):
@@ -97,7 +99,7 @@ class KosmosErrorTests(unittest.TestCase):
                  patch.object(self.kosmos, "cleanup_kosmos_model") as cleanup:
                 with self.assertRaisesRegex(OSError, "preprocessing failed"):
                     entry(self.path, self.directory)
-                cleanup.assert_called_once_with(self.model, self.processor)
+                cleanup.assert_called_once_with(self.model, self.processor, device="cpu")
 
     def test_empty_pages_are_not_errors(self):
         with patch.object(self.kosmos, "add_page_identifiers", return_value=[]):
@@ -124,6 +126,7 @@ class KosmosErrorTests(unittest.TestCase):
             captured[1].getpixel((0, 0))
 
     def test_cleanup_failure_does_not_replace_original_error(self):
+        self.loader.return_value = (self.model, self.processor, "cuda", self.kosmos.float16)
         self.available.return_value = True
         self.model.to.side_effect = OSError("cleanup transfer failed")
         self.cache.side_effect = OSError("cache cleanup failed")
@@ -132,7 +135,7 @@ class KosmosErrorTests(unittest.TestCase):
             self.kosmos.run_kosmos_pdf(self.path, self.directory)
         self.assertIsInstance(caught.exception.__cause__, ValueError)
 
-    def test_cuda_fault_and_oom_remain_distinct_without_retry(self):
+    def test_already_cpu_failure_is_not_retried_and_fault_classification_is_retained(self):
         for message, poison in (("CUDA out of memory", False), ("CUDA error: illegal memory access", True)):
             with patch.object(resources, "_cuda_fault_reason", None):
                 self.ocr.reset_mock()
@@ -166,6 +169,8 @@ class KosmosErrorTests(unittest.TestCase):
                     with self.assertRaises(ValueError) as caught:
                         self.kosmos._run_ocr_on_pil_image(Image.new("RGB", (12, 8)), model, processor, "cpu", None)
                 self.assertIs(caught.exception, error)
+        self.available.assert_not_called()
+        self.cache.assert_not_called()
 
     def test_real_worker_controller_marks_all_printed_modes_failed_without_save(self):
         from PySide6.QtWidgets import QApplication
@@ -194,6 +199,271 @@ class KosmosErrorTests(unittest.TestCase):
             self.assertEqual(completed, [])
             save.assert_not_called()
             self.assertFalse(os.path.exists(os.path.join(self.directory, "failed.json")))
+
+    def install_retry_doubles(self):
+        """Use the actual cancellable loader, without retaining GPU objects in mocks."""
+        self.refs, self.loads, self.attempts, self.model_cache_devices = [], [], [], []
+        self.transfers = []
+        self.failure_page = "1.1"
+        self.failure_message = "CUDA out of memory"
+        self.cancelled = False
+        self.cpu_error = None
+
+        class Model:
+            def eval(model):
+                return model
+
+            def to(model, device):
+                self.transfers.append((model.device, device))
+                self.assertEqual(device, "cpu")
+                return model
+
+            def clear_cache(model):
+                self.assertIs(model, self.refs[-2]())
+                self.model_cache_devices.append(model.device)
+
+        def make_model(*args, **kwargs):
+            if kwargs["device_map"] == "cpu" and self.loads and self.loads[-1][0] == "cuda":
+                self.assertTrue(all(ref() is None for ref in self.refs[-2:]))
+            self.loads.append((kwargs["device_map"], kwargs["dtype"]))
+            model = Model()
+            model.device = kwargs["device_map"]
+            model.past_key_values = None
+            model.cycle = model
+            self.refs.append(weakref.ref(model))
+            return model
+
+        def make_processor(*args, **kwargs):
+            processor = Model()
+            self.refs.append(weakref.ref(processor))
+            return processor
+
+        def choose(name, callback=None, *, force_cpu=False):
+            if force_cpu or resources.cuda_fault_reason():
+                return resources.select_model_device(name, callback, force_cpu=force_cpu)
+            return "cuda", None
+
+        def recognize(image, model, processor, device, dtype, language):
+            page_id = log_context._page_id_var.get()
+            self.attempts.append((page_id, device, dtype, language))
+            if device == "cuda" and page_id == self.failure_page:
+                raise RuntimeError(self.failure_message)
+            if device == "cpu" and self.cpu_error:
+                raise self.cpu_error
+            return self.success()
+
+        self.enterContext(patch.object(self.kosmos, "_load_kosmos_model_and_processor", new=self.real_loader))
+        self.enterContext(patch.object(self.kosmos, "select_model_device", new=choose))
+        self.constructor = self.enterContext(patch.object(self.kosmos.Kosmos2_5ForConditionalGeneration, "from_pretrained", side_effect=make_model))
+        self.enterContext(patch.object(self.kosmos.AutoProcessor, "from_pretrained", side_effect=make_processor))
+        self.recognize = recognize
+        self.enterContext(patch.object(self.kosmos, "_run_ocr_on_pil_image", new=recognize))
+
+    def test_retry_all_modes_preserves_identity_language_boxes_and_diagnostics(self):
+        self.install_retry_doubles()
+        for entry in self.modes():
+            self.loads.clear()
+            self.attempts.clear()
+            result = entry(self.path, self.directory, language="German", double_pages=True, selected_rotation=90)
+            self.assertEqual(self.loads, [("cuda", self.kosmos.float16), ("cpu", self.kosmos.float32)])
+            self.assertEqual([(p, d) for p, d, _, _ in self.attempts], [("1.1", "cuda"), ("1.1", "cpu"), ("1.2", "cpu")])
+            self.assertTrue(all(language == "German" for _, _, _, language in self.attempts))
+            self.assertEqual([page["page_id"] for page in result], ["1.1", "1.2"])
+            self.assertEqual(result[0]["original_annotated"], self.success()["original_annotated"])
+            self.assertEqual(result[0]["line_map"], [0])
+            self.assertIsNone(result[0]["error"])
+            event = result[0]["ocr_diagnostics"]["recovery_events"][0]
+            self.assertEqual(event["kind"], "cpu_retry")
+            self.assertIn("CUDA out of memory", event["reason"])
+            self.assertEqual((event["device"], event["succeeded"]), ("cpu", True))
+            self.assertNotIn("ocr_diagnostics", result[1])
+            self.assertIsNone(log_context._page_id_var.get())
+
+    def test_page_n_retry_preserves_prior_pages_and_periodic_cleanup_uses_cpu_model(self):
+        self.install_retry_doubles()
+        self.failure_page = "1.2"
+        self.pages[:] = [{"page_id": f"1.{i}", "image_path": self.path} for i in range(1, 7)]
+        for entry in self.modes():
+            self.attempts.clear()
+            self.model_cache_devices.clear()
+            result = entry(self.path, self.directory)
+            self.assertEqual([page["page_id"] for page in result], [f"1.{i}" for i in range(1, 7)])
+            self.assertEqual([device for _, device, _, _ in self.attempts], ["cuda", "cuda"] + ["cpu"] * 5)
+            self.assertNotIn("ocr_diagnostics", result[0])
+            self.assertEqual(result[1]["ocr_diagnostics"]["status"], "processed")
+            self.assertNotIn("ocr_diagnostics", result[-1])
+            if entry != self.kosmos.run_kosmos_single_image:
+                self.assertIn("cpu", self.model_cache_devices)
+
+    def test_failed_cpu_retry_has_both_reasons_and_no_third_attempt(self):
+        self.install_retry_doubles()
+        self.cpu_error = ValueError("CPU generation failed")
+        for entry in self.modes():
+            self.attempts.clear()
+            with self.assertRaisesRegex(RuntimeError, "page 1/2 page_id=1.1.*CUDA out of memory.*CPU retry failed.*CPU generation failed") as caught:
+                entry(self.path, self.directory)
+            self.assertIs(caught.exception.__cause__.__cause__, self.cpu_error)
+            self.assertEqual(len(self.attempts), 2)
+            self.assertIsNone(resources.cuda_fault_reason())
+
+    def test_oom_is_job_local_but_context_poison_keeps_future_jobs_on_cpu(self):
+        self.install_retry_doubles()
+        self.kosmos.run_kosmos_pdf(self.path, self.directory)
+        self.assertIsNone(resources.cuda_fault_reason())
+        self.kosmos.run_kosmos_pdf(self.path, self.directory)
+        self.assertEqual([device for device, _ in self.loads], ["cuda", "cpu", "cuda", "cpu"])
+        self.failure_message = "CUDA error: illegal memory access"
+        self.kosmos.run_kosmos_pdf(self.path, self.directory)
+        self.assertIsNotNone(resources.cuda_fault_reason())
+        self.available.reset_mock()
+        self.cache.reset_mock()
+        self.attempts.clear()
+        self.kosmos.run_kosmos_pdf(self.path, self.directory)
+        self.assertEqual([device for _, device, _, _ in self.attempts], ["cpu", "cpu"])
+        self.available.assert_not_called()
+        self.cache.assert_not_called()
+        self.assertEqual(self.transfers, [])
+
+    def test_poisoned_retry_never_queries_transfers_or_cleans_cuda(self):
+        self.install_retry_doubles()
+        self.failure_message = "CUDA error: device-side assert triggered"
+        self.kosmos.run_kosmos_pdf(self.path, self.directory)
+        self.available.assert_not_called()
+        self.cache.assert_not_called()
+
+    def test_retry_cancellation_before_reload(self):
+        self.install_retry_doubles()
+        def cancel_on_failure(*args):
+            self.cancelled = True
+            return self.recognize(*args)
+        with patch.object(self.kosmos, "_run_ocr_on_pil_image", new=cancel_on_failure):
+            self.assertIsNone(self.kosmos.run_kosmos_pdf(self.path, self.directory, should_stop_check=lambda: self.cancelled))
+        self.assertEqual(len(self.loads), 1)
+
+    def test_forced_cpu_loader_bypasses_preflight_cuda_queries_and_retains_scoped_notice(self):
+        self.install_retry_doubles()
+        notices = []
+        with resources.cpu_fallback_notifications(lambda *args: notices.append(args)), \
+             patch.object(resources.torch.cuda, "is_available") as available, \
+             patch.object(resources.torch.cuda, "mem_get_info") as memory, \
+             patch.object(resources.torch.cuda, "get_device_capability") as capability, \
+             patch.object(resources.torch.cuda, "get_arch_list") as architectures:
+            model, processor, device, dtype = self.real_loader(force_cpu=True)
+        self.assertEqual((device, dtype), ("cpu", self.kosmos.float32))
+        self.assertEqual(notices[0][0], "kosmos-2.5")
+        self.assertIn("Forced CPU", notices[0][1])
+        for query in (available, memory, capability, architectures):
+            query.assert_not_called()
+
+    def test_later_cpu_page_failure_is_not_retried_again(self):
+        self.install_retry_doubles()
+        def fail_later(*args):
+            if args[3] == "cpu" and log_context._page_id_var.get() == "1.2":
+                raise RuntimeError("CUDA out of memory from CPU backend")
+            return self.recognize(*args)
+        with patch.object(self.kosmos, "_run_ocr_on_pil_image", new=fail_later):
+            with self.assertRaisesRegex(RuntimeError, "page 2/2 page_id=1.2.*CPU backend"):
+                self.kosmos.run_kosmos_pdf(self.path, self.directory)
+        self.assertEqual([device for device, _ in self.loads], ["cuda", "cpu"])
+
+    def test_retry_lock_wait_can_be_cancelled(self):
+        self.install_retry_doubles()
+        checks = 0
+        def stop():
+            nonlocal checks
+            if self.kosmos._model_load_lock.locked():
+                checks += 1
+            return checks >= 3
+        def fail_and_hold(*args):
+            self.kosmos._model_load_lock.acquire()
+            return self.recognize(*args)
+        try:
+            with patch.object(self.kosmos, "_run_ocr_on_pil_image", new=fail_and_hold), \
+                 patch.object(model_lock, "_MODEL_LOAD_LOCK_POLL_INTERVAL", 0.001):
+                self.assertIsNone(self.kosmos.run_kosmos_pdf(self.path, self.directory, should_stop_check=stop))
+        finally:
+            if self.kosmos._model_load_lock.locked():
+                self.kosmos._model_load_lock.release()
+        self.assertEqual(len(self.loads), 1)
+        self.assertGreaterEqual(checks, 3)
+
+    def test_retry_cancellation_after_cpu_load_and_during_cpu_generation(self):
+        self.install_retry_doubles()
+        self.assertIsNone(self.kosmos.run_kosmos_pdf(self.path, self.directory, should_stop_check=lambda: len(self.loads) >= 2))
+        self.assertEqual(len(self.attempts), 1)
+        self.loads.clear()
+        self.attempts.clear()
+        def cancel_on_cpu(*args):
+            if args[3] == "cpu":
+                self.cancelled = True
+            return self.recognize(*args)
+        with patch.object(self.kosmos, "_run_ocr_on_pil_image", new=cancel_on_cpu):
+            self.assertIsNone(self.kosmos.run_kosmos_pdf(self.path, self.directory, should_stop_check=lambda: self.cancelled))
+        self.assertEqual(len(self.attempts), 2)
+
+    def test_initial_load_failure_remains_fail_fast_and_unlocks(self):
+        self.install_retry_doubles()
+        self.constructor.side_effect = RuntimeError("CUDA out of memory during initial load")
+        with self.assertRaisesRegex(RuntimeError, "initial load"):
+            self.kosmos.run_kosmos_pdf(self.path, self.directory)
+        self.assertEqual(self.constructor.call_count, 1)
+        self.assertFalse(self.kosmos._model_load_lock.locked())
+        self.assertEqual(self.attempts, [])
+
+    def test_cpu_reload_failure_is_contextual_and_unlocks(self):
+        self.install_retry_doubles()
+        construct = self.constructor.side_effect
+        def fail_cpu(*args, **kwargs):
+            if kwargs["device_map"] == "cpu":
+                raise OSError("CPU weights failed to load")
+            return construct(*args, **kwargs)
+        self.constructor.side_effect = fail_cpu
+        with self.assertRaisesRegex(RuntimeError, "CUDA out of memory.*CPU retry failed.*CPU weights failed"):
+            self.kosmos.run_kosmos_pdf(self.path, self.directory)
+        self.assertFalse(self.kosmos._model_load_lock.locked())
+
+    def test_real_worker_saves_recovery_event_and_scoped_cpu_notice(self):
+        self.install_retry_doubles()
+        from PySide6.QtWidgets import QApplication
+        from app.models.job_result import load_job
+        with patch.dict(os.environ, {"QT_QPA_PLATFORM": "offscreen", "YOLO_CONFIG_DIR": self.directory}):
+            app = QApplication.instance() or QApplication([])
+            jobs = importlib.import_module("app.controller.job")
+        for input_type in ("single_image", "folder", "pdf"):
+            worker = jobs.JobWorker(input_type, input_type, self.path, self.directory, self.directory)
+            failed, completed, notices = [], [], []
+            worker.failed.connect(lambda *args: failed.append(args))
+            worker.completed.connect(lambda *args: completed.append(args))
+            worker.cpu_fallback.connect(lambda *args: notices.append(args))
+            worker.run()
+            self.assertEqual(failed, [])
+            self.assertEqual(len(completed), 1)
+            self.assertTrue(notices)
+            saved = load_job(os.path.join(self.directory, f"{input_type}.json"))
+            self.assertEqual(saved["pages"][0]["ocr_diagnostics"]["recovery_events"][0]["kind"], "cpu_retry")
+            self.assertNotIn("recovery_events", saved["pages"][1]["ocr_diagnostics"])
+            self.assertEqual(saved["pages"][0]["line_map"], [0])
+            self.assertEqual(saved["ocr_diagnostics"]["cpu_fallbacks"][0]["model"], "kosmos-2.5")
+
+    def test_real_worker_failed_retry_never_saves_partial_pages(self):
+        self.install_retry_doubles()
+        self.failure_page = "1.2"
+        self.cpu_error = ValueError("CPU retry failed")
+        from PySide6.QtWidgets import QApplication
+        with patch.dict(os.environ, {"QT_QPA_PLATFORM": "offscreen", "YOLO_CONFIG_DIR": self.directory}):
+            app = QApplication.instance() or QApplication([])
+            jobs = importlib.import_module("app.controller.job")
+        for input_type in ("single_image", "folder", "pdf"):
+            worker = jobs.JobWorker(input_type, input_type, self.path, self.directory, self.directory)
+            failed, completed = [], []
+            worker.failed.connect(lambda *args: failed.append(args))
+            worker.completed.connect(lambda *args: completed.append(args))
+            with patch.object(jobs, "save_job") as save:
+                worker.run()
+            self.assertEqual(len(failed), 1)
+            self.assertEqual(completed, [])
+            self.assertIn("page_id=1.2", failed[0][1])
+            save.assert_not_called()
 
 
 if __name__ == "__main__":

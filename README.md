@@ -125,7 +125,8 @@ images and OCR crops stay RGB; only arrays handed to Ultralytics become BGR,
 matching its preprocessing. Labels use model class names with numeric fallbacks.
 Images close on success/failure, model references are released, and CUDA cache
 cleanup is guarded against context poisoning. TrOCR now owns a whole-page CPU
-retry and persists its recovery event; Kosmos automatic retry remains a later item.
+retry and persists its recovery event. Kosmos also retries GPU-failed pages on
+CPU, without involving these detectors.
 
 pretrained models are required, are not included in this repository, and must be placed in `resources/models/`.
 
@@ -156,8 +157,17 @@ Unrecovered Kosmos inference, decoding, postprocessing and page errors now fail
 the job rather than producing error text or a successful partial result. Page
 failures carry index, ID, path and original exception causes. All three input
 modes share the same checked page boundary; cancellation remains distinct from
-failure, and existing image/model/tensor cleanup stays active. Automatic CPU
-retry and truncation recovery are separate, later integration items.
+failure, and existing image/model/tensor cleanup stays active. A CUDA/OOM page
+failure releases the failed GPU model, loads a fresh float32 CPU model and
+retries that page once. Remaining pages use that CPU model; successful recovery
+retains annotations/order and a typed recovery event without an active error.
+Failed CPU recovery aborts without saving a partial job. Cancellation is checked
+before/after reloading and retrying, including cancellable model-lock waits.
+OOM changes only that job; poisoned CUDA contexts retain process CPU mode and
+the restart notice. CPU loaders/inference/cleanup bypass application CUDA
+queries and operations. Initial model-load failures and already-CPU failures
+remain fail-fast, matching the source retry boundary. Truncation recovery is a
+later integration item. Real CUDA/Windows/model parity is still unverified.
 
 - https://huggingface.co/microsoft/kosmos-2.5
 - location: `resources/models/kosmos-2.5/`

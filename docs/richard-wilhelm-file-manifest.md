@@ -16,6 +16,8 @@ I-01 edits only existing `app/models/job_result.py`, `app/controller/job.py`, `a
 
 R-06 edits only existing `app/modules/trocr.py`, `tests/test_trocr_cpu_retry.py` and the preflight test double in `tests/test_gpu_resource_manager.py`, plus README/status documents. The complete-attempt helper stays inside TrOCR. Existing YOLO forced CPU APIs and I-01 schema/worker persistence are used without new source paths, settings, dependencies or schema/DB changes. Generated fallback/debug images remain temporary; no assets or old branch snapshots are added.
 
+R-07 edits only existing `app/modules/kosmos.py` and `tests/test_kosmos_recovery.py`, plus README and these five status documents. Its shared job-model owner remains inside Kosmos; GPU failures replace it with fresh CPU weights, using existing resource callbacks/lock/schema/worker contracts without editing those consumers. Fourteen new tests bring the suite to 206 passing cases; generated input/settings/results remain temporary. No new file, asset, dependency, schema/DB/UI change, old inspect patch or pickle path is added. Real Windows/CUDA/model parity remains open. Next: R-09.
+
 Sections 1–3 are the proposed source-file scope. Test/helper names are proposed, not facts already frozen by implemented code. Do not silently add files outside this manifest: document the reason and ask before expanding it. Existing files must be edited selectively, never replaced with old branch snapshots. No tracked file deletion or rename is currently planned.
 
 ## 1. Existing tracked files expected to be modified
