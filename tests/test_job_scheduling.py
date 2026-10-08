@@ -34,6 +34,7 @@ class MemoryJobDB:
 class ControlledWorker(QObject):
     completed = Signal(str)
     failed = Signal(str, str)
+    cpu_fallback = Signal(str, str, str)
     finished = Signal()  # Actual QThread exit, distinct from OCR outcome.
 
     def __init__(self, job_id, *args):

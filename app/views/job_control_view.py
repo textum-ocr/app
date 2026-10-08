@@ -115,6 +115,7 @@ class JobControlView(QWidget):
         self._queued_reset_pagination = False
         self._active_refresh_worker: JobRefreshWorker | None = None
         self._is_closing = False
+        self._cpu_fallback_notices = {}
 
         self.refresh_interval = 15
         self.refresh_seconds_left = self.refresh_interval
@@ -132,6 +133,34 @@ class JobControlView(QWidget):
         refresh_signal = getattr(self.job_controller, "refresh_requested", None)
         if refresh_signal is not None:
             refresh_signal.connect(self._on_controller_refresh_requested)
+        self.job_controller.cpu_fallback_changed.connect(self._on_cpu_fallback_changed)
+        for job_id, notices in self.job_controller.cpu_fallback_notices().items():
+            self._on_cpu_fallback_changed(job_id, notices)
+
+    def _on_cpu_fallback_changed(self, job_id, notices):
+        first_notice = bool(notices) and job_id not in self._cpu_fallback_notices
+        if notices:
+            self._cpu_fallback_notices[job_id] = tuple(notices)
+        else:
+            self._cpu_fallback_notices.pop(job_id, None)
+        scroll = self._current_scroll_value()
+        self.job_model.set_cpu_fallback_notices(job_id, notices)
+        for row in range(self.job_model.rowCount()):
+            index = self.job_model.index(row)
+            if index.data(Qt.UserRole).id == job_id:
+                self.job_delegate.sizeHintChanged.emit(index)
+                break
+        count = len(self._cpu_fallback_notices)
+        self.cpu_fallback_note_label.setText(
+            f"CPU processing active in {count} running job(s). Some models may still use GPU; processing may be slower."
+            if count else "")
+        self.cpu_fallback_note_label.setVisible(bool(count))
+        self.jobs_list.verticalScrollBar().setValue(scroll)
+        self._pending_scroll_restore_value = scroll
+        self._restore_scroll_value_later()
+        if first_notice:
+            InfoBar.info(title="CPU processing", content="Some models for this job are using CPU; processing may be slower.",
+                         position=InfoBarPosition.TOP, parent=self, duration=5000)
 
     def _build_ui(self) -> None:
         """Construct the jobs panel, list, and header controls."""
@@ -159,6 +188,10 @@ class JobControlView(QWidget):
         self.refresh_btn.setMinimumWidth(self._refresh_button_width())
         header_layout.addWidget(self.refresh_btn)
         panel_layout.addLayout(header_layout)
+        self.cpu_fallback_note_label = BodyLabel("", self.jobs_panel)
+        self.cpu_fallback_note_label.setWordWrap(True)
+        self.cpu_fallback_note_label.hide()
+        panel_layout.addWidget(self.cpu_fallback_note_label)
 
         self.jobs_list = JobListView(self.jobs_panel)
         self.jobs_list.setViewMode(QListView.ViewMode.ListMode)

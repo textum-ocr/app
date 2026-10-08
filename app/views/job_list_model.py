@@ -6,10 +6,13 @@ from app.models.job_db import JobSummary
 
 
 class JobListModel(QAbstractListModel):
+    CPU_FALLBACK_ROLE = Qt.UserRole + 1
+
     def __init__(self, parent=None) -> None:
         """Initialize the in-memory list model for job summaries."""
         super().__init__(parent)
         self._jobs: list[JobSummary] = []
+        self._cpu_fallback_notices = {}
 
     def rowCount(self, parent=QModelIndex()) -> int:
         """Return the number of rows exposed by the model."""
@@ -31,7 +34,11 @@ class JobListModel(QAbstractListModel):
             return job
 
         if role == Qt.AccessibleTextRole:
-            return self._build_accessible_label(job)
+            notice = self._cpu_notice_text(job)
+            return self._build_accessible_label(job) + (f", {notice}" if notice else "")
+
+        if role in (self.CPU_FALLBACK_ROLE, Qt.ToolTipRole):
+            return self._cpu_notice_text(job)
 
         return None
 
@@ -40,6 +47,27 @@ class JobListModel(QAbstractListModel):
         self.beginResetModel()
         self._jobs = list(jobs)
         self.endResetModel()
+
+    def set_cpu_fallback_notices(self, job_id, notices):
+        notices = tuple(notices)
+        if notices == self._cpu_fallback_notices.get(job_id, ()):
+            return
+        if notices:
+            self._cpu_fallback_notices[job_id] = notices
+        else:
+            self._cpu_fallback_notices.pop(job_id, None)
+        for row, job in enumerate(self._jobs):
+            if job.id == job_id:
+                index = self.index(row)
+                self.dataChanged.emit(index, index, [self.CPU_FALLBACK_ROLE,
+                                                     Qt.ToolTipRole, Qt.AccessibleTextRole])
+                break
+
+    def _cpu_notice_text(self, job):
+        if job.status != "running":
+            return ""
+        notices = self._cpu_fallback_notices.get(job.id, ())
+        return "CPU: " + "; ".join(f"{model} — {reason}" for model, reason in notices) if notices else ""
 
     @classmethod
     def _build_accessible_label(cls, job: JobSummary) -> str:

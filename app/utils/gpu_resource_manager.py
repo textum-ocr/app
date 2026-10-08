@@ -8,6 +8,8 @@ CUDA-fault recovery belong to separate port items.
 """
 
 import logging
+from contextlib import contextmanager
+from contextvars import ContextVar
 from math import ceil, isfinite
 from typing import Callable
 
@@ -24,6 +26,21 @@ MODEL_MEMORY_ESTIMATES = {
 ACTIVATION_BUFFER_RATIO = 0.3
 SAFETY_MARGIN_BYTES = 1024**3
 FallbackCallback = Callable[[str, str], None]
+_fallback_callback: ContextVar[FallbackCallback | None] = ContextVar("ocr_cpu_fallback", default=None)
+
+
+@contextmanager
+def cpu_fallback_notifications(callback: FallbackCallback):
+    """Bind nested model loads to this worker, restoring context on every exit.
+
+    Unlike the source singleton, callbacks are not shared across worker threads.
+    Explicit per-load callbacks still take precedence over this scoped default.
+    """
+    token = _fallback_callback.set(callback)
+    try:
+        yield
+    finally:
+        _fallback_callback.reset(token)
 
 
 def required_memory_bytes(model_name: str) -> int:
@@ -83,9 +100,9 @@ def select_model_device(
     """Choose CUDA when its architecture and free memory pass preflight.
 
     Query the current CUDA device, matching loaders' ``device_map="cuda"`` /
-    ``model.to("cuda")``. Do not cache availability, memory or callbacks between
-    loads/jobs. Call this after a cancellable load-lock wait, before allocation.
-    A caller may bind its job ID into the callback; nothing is retained globally.
+    ``model.to("cuda")``. Do not cache availability or memory between loads.
+    Call this after a cancellable load-lock wait, before allocation. Explicit
+    callbacks override the worker-scoped default, which is reset after each job.
     Normal CPU-only operation never queries capability or CUDA memory. Reject
     architectures absent from the build's exact sm_* list before querying memory.
     Query failures choose CPU with a reason instead of preventing model loading.
@@ -94,6 +111,8 @@ def select_model_device(
     if device == "cuda":
         return device, reason
     logger.info("Using CPU for %s: %s", model_name, reason)
+    if fallback_callback is None:
+        fallback_callback = _fallback_callback.get()
     if fallback_callback is not None:
         try:
             fallback_callback(model_name, reason)

@@ -8,6 +8,7 @@ from app.modules.trocr import run_trocr_single_image, run_trocr_image_folder, ru
 from app.utils.resource_path import get_resource_path
 from app.utils.file_io import atomic_write_json
 from app.utils.log_context import set_job_id, reset_job_id
+from app.utils.gpu_resource_manager import cpu_fallback_notifications
 from app.models.job_result import save_job, build_fresh_page_result
 import os
 import json
@@ -39,6 +40,7 @@ class JobWorker(QThread):
     """Worker thread for processing a job"""
     completed = Signal(str)  # OCR outcome, not QThread's native finished signal.
     failed = Signal(str, str)
+    cpu_fallback = Signal(str, str, str)
 
     def __init__(self, job_id, input_type, input_path, cache_dir, images_out_dir, main_language="Unset", double_pages=False, selected_rotation=0, job_type="printed"):
         super().__init__()
@@ -59,9 +61,14 @@ class JobWorker(QThread):
     def run(self):
         token = set_job_id(self.job_id)
         try:
-            self._run()
+            with cpu_fallback_notifications(self._on_cpu_fallback):
+                self._run()
         finally:
             reset_job_id(token)
+
+    def _on_cpu_fallback(self, model_name, reason):
+        logger.info("Job %s uses CPU for %s: %s", self.job_id, model_name, reason)
+        self.cpu_fallback.emit(self.job_id, model_name, reason)
 
     def _run(self):
         logger.info(f"starting job (type: {self.job_type}) on input path {self.input_path}")
@@ -202,12 +209,14 @@ class JobWorker(QThread):
 class JobController(QObject):
     """Controller for managing job workers"""
     refresh_requested = Signal()
+    cpu_fallback_changed = Signal(str, object)  # job ID, immutable (model, reason) pairs
 
     def __init__(self, settings=None):
         super().__init__()
         self.settings = settings or Settings()
         self.job_db = JobDB(self.settings)
         self.workers = {}  # job_id: worker
+        self._cpu_fallback_notices = {}
         self._notification_sound = None
         logger.info("job controller initialized")
         self._recover_orphaned_running_jobs()
@@ -279,6 +288,29 @@ class JobController(QObject):
         running_ids = {j.id for j in jobs if getattr(j, 'status', None) == 'running'}
         return len(running_ids | self.workers.keys())
 
+    def cpu_fallback_notices(self):
+        """Replay transient state to newly shown/paginated views, not OCR data."""
+        return {job_id: tuple(notices.items())
+                for job_id, notices in self._cpu_fallback_notices.items()}
+
+    @Slot(str, str, str)
+    def _on_cpu_fallback(self, job_id, model_name, reason):
+        worker = self.workers.get(job_id)
+        if worker is None or self.sender() is not worker:
+            return  # Stale worker or wrong-job event cannot contaminate a run.
+        job = self.job_db.get_job(job_id)
+        if job is None or job.status != "running":
+            return
+        notices = self._cpu_fallback_notices.setdefault(job_id, {})
+        if notices.get(model_name) == reason:
+            return
+        notices[model_name] = reason
+        self.cpu_fallback_changed.emit(job_id, tuple(notices.items()))
+
+    def _clear_cpu_fallback(self, job_id):
+        if self._cpu_fallback_notices.pop(job_id, None) is not None:
+            self.cpu_fallback_changed.emit(job_id, ())
+
     def start_job(self, job_id) -> bool:
         logger.info(f"request to start job {job_id}")
         if job_id in self.workers:
@@ -302,6 +334,7 @@ class JobController(QObject):
         if running_count >= max_allowed:
             logger.info(f"concurrency limit reached ({running_count}/{max_allowed}). Not starting job {job_id}.")
             return False
+        self._clear_cpu_fallback(job_id)
         self.job_db.update_job(job_id, {
             "status": "running",
             "start_time": datetime.now().isoformat(),
@@ -319,12 +352,14 @@ class JobController(QObject):
         self.workers[job_id] = worker
         worker.completed.connect(self._on_job_finished)
         worker.failed.connect(self._on_job_failed)
+        worker.cpu_fallback.connect(self._on_cpu_fallback)
         worker.finished.connect(self._on_worker_thread_finished)
         logger.info(f"starting worker thread for job {job_id}")
         worker.start()
         return True
 
     def stop_job(self, job_id):
+        self._clear_cpu_fallback(job_id)
         worker = self.workers.get(job_id)
         if worker is not None:
             # Retain the slot until the native QThread.finished notification.
@@ -347,12 +382,14 @@ class JobController(QObject):
         if self.workers.get(job_id) is not worker:
             return
         self.workers.pop(job_id)
+        self._clear_cpu_fallback(job_id)
         worker.deleteLater()
         self.try_start_pending_jobs()
         self.refresh_requested.emit()
 
     @Slot(str)
     def _on_job_finished(self, job_id):
+        self._clear_cpu_fallback(job_id)
         logger.info(f"job {job_id} marked as complete.")
         job = self.job_db.get_job(job_id)
         # if job was cancelled or already marked error, don't overwrite
@@ -370,6 +407,7 @@ class JobController(QObject):
 
     @Slot(str, str)
     def _on_job_failed(self, job_id, error):
+        self._clear_cpu_fallback(job_id)
         logger.error(f"job {job_id} failed with error: {error}")
         job = self.job_db.get_job(job_id)
         if job and getattr(job, 'status', None) == "cancelled":

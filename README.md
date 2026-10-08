@@ -65,8 +65,21 @@ binary/PTX compatibility: PTX-only or non-exact entries are not accepted.
 
 These estimates are heuristics, not memory reservations or protection against
 every out-of-memory error. Different models within one job can select different
-devices. Real Windows/CUDA memory validation and per-job UI notices are separate
-integration steps; this preflight does not yet provide fault recovery.
+devices. Real Windows/CUDA memory validation remains pending; this preflight
+does not yet provide fault recovery.
+
+### Per-job CPU notices
+
+Running job cards show each model's CPU-selection reason, including normal
+CPU-only operation. Full reasons are available in tooltips and accessible text.
+The jobs panel counts affected running jobs and shows one informational popup
+per affected run. Some models in the same job may still use GPU; CPU selection
+can be slower and does not guarantee successful OCR or recovery from a fault.
+
+Notices are transient, isolated by job, replayed across pagination, and cleared
+on cancellation, completion, failure or thread exit. They do not change the job
+database or result schema. Persisted diagnostics and CUDA fault/restart notices
+are later integration steps.
 
 ### Job concurrency
 

@@ -1,6 +1,6 @@
 # Richard–Wilhelm port: behavior decisions and source context
 
-Updated 2026-10-08. These excerpts come from Richard's final branch tip `3b30b01fcc026371879a36e740ae8a0a06ae4036`, which includes Wilhelm's merged work. They describe source behavior, not blanket implementation status. R-01 memory preflight, W-01 capability checks and R-02 CUDA concurrency limits are implemented; the selector, fault recovery, restart, summary and startup-default decisions below remain future commits. See the semantic inventory for verification status.
+Updated 2026-10-08. These excerpts come from Richard's final branch tip `3b30b01fcc026371879a36e740ae8a0a06ae4036`, which includes Wilhelm's merged work. They describe source behavior, not blanket implementation status. R-01 memory preflight, W-01 capability checks, R-02 CUDA concurrency limits and R-08 per-job CPU notices are implemented; the selector, fault recovery, restart, Markdown summary and startup-default decisions below remain future commits. See the semantic inventory for verification status.
 
 ## Recorded user decisions
 

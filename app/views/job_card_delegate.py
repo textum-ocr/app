@@ -7,6 +7,7 @@ from qfluentwidgets import FluentIcon, ListItemDelegate, isDarkTheme, themeColor
 from qfluentwidgets.common.font import getFont
 
 from app.models.job_db import JobSummary
+from app.views.job_list_model import JobListModel
 
 # TODO move away from brittle pixel height based layout
 # to something dynamic, content based, esp to support
@@ -43,6 +44,8 @@ class JobCardDelegate(ListItemDelegate):
                 row_height = self._COMPLETE_ROW_HEIGHT
             if (job.error_message or "").strip():
                 row_height += 32
+            if index.data(JobListModel.CPU_FALLBACK_ROLE):
+                row_height += 32
         return QSize(option.rect.width(), row_height)
 
     def paint(self, painter, option, index) -> None:
@@ -59,7 +62,8 @@ class JobCardDelegate(ListItemDelegate):
 
         card_rect = self._card_rect(option.rect)
         self._draw_card_background(painter, card_rect)
-        self._draw_card_contents(painter, option, card_rect, job)
+        self._draw_card_contents(painter, option, card_rect, job,
+                                 index.data(JobListModel.CPU_FALLBACK_ROLE) or "")
         painter.restore()
 
     def editorEvent(self, event, model, option, index):
@@ -103,15 +107,20 @@ class JobCardDelegate(ListItemDelegate):
             QToolTip.showText(event.globalPos(), f"Internal job id: {job.id}", view)
             return True
 
-        hover_tooltip = self._body_hover_tooltip(option, job, event.pos())
+        notice = index.data(JobListModel.CPU_FALLBACK_ROLE) or ""
+        hover_tooltip = self._body_hover_tooltip(option, job, event.pos(), notice)
         if hover_tooltip:
             QToolTip.showText(event.globalPos(), hover_tooltip, view)
+            return True
+
+        if notice:
+            QToolTip.showText(event.globalPos(), notice, view)
             return True
 
         QToolTip.hideText()
         return False
 
-    def _body_hover_tooltip(self, option, job: JobSummary, pos) -> str:
+    def _body_hover_tooltip(self, option, job: JobSummary, pos, cpu_notice="") -> str:
         """Return tooltip text for hovered truncated path or error content."""
         card_rect = self._card_rect(option.rect)
         left = card_rect.left() + self._CARD_PADDING
@@ -136,6 +145,8 @@ class JobCardDelegate(ListItemDelegate):
             if metrics.elidedText(path_text, Qt.TextElideMode.ElideRight, path_rect.width()) != path_text:
                 return path_text
         line_y = self._advance_body_line(line_y, body_bottom, line_height, spacing=6)
+        if cpu_notice:
+            line_y += 32
 
         # Error row is wrapped and capped at two lines.
         error_message = (job.error_message or "").strip()
@@ -172,7 +183,7 @@ class JobCardDelegate(ListItemDelegate):
         painter.setPen(QPen(border_color, 1.2))
         painter.drawRoundedRect(QRectF(card_rect), self._CARD_RADIUS, self._CARD_RADIUS)
 
-    def _draw_card_contents(self, painter: QPainter, option, card_rect: QRect, job: JobSummary) -> None:
+    def _draw_card_contents(self, painter: QPainter, option, card_rect: QRect, job: JobSummary, cpu_notice="") -> None:
         """Draw title, metadata, optional error text, and action buttons."""
         left = card_rect.left() + self._CARD_PADDING
         top = card_rect.top() + self._CARD_PADDING
@@ -249,6 +260,11 @@ class JobCardDelegate(ListItemDelegate):
             self._secondary_text_color(),
             spacing=6,
         )
+
+        if cpu_notice:
+            self._draw_text_line(painter, QRect(left, line_y, right - left, line_height),
+                                 cpu_notice, meta_font, self._secondary_text_color())
+            line_y += 32
 
         error_message = (job.error_message or "").strip()
         if error_message:
