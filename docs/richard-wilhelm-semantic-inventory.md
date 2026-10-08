@@ -1,6 +1,6 @@
 # Richard–Wilhelm port: assessed semantic inventory
 
-Updated 2026-10-08. This is the implementation sequence produced by the source assessment. Each implementation row is one semantic commit, including its tests and necessary consumers. P-01 is committed as `56f49c2`, R-01 as `1dc72b1`, W-01 as `1198a79`, R-02 as `9b3550a`, R-08 as `58095d2`, R-03 as `36d7974`, R-04 as `64fb13a`, R-05 as `58fbe7e`, and R-20 as `59c191c`. R-21 Kosmos fail-fast error propagation is implemented and tested in the commit carrying `Semantic-ID: R-21`; full-page automatic engine retries remain later items. All other feature rows remain unimplemented. Original source commits that refine the same capability are represented by its final behavior, with all provenance retained.
+Updated 2026-10-08. This is the implementation sequence produced by the source assessment. Each implementation row is one semantic commit, including its tests and necessary consumers. P-01 is committed as `56f49c2`, R-01 as `1dc72b1`, W-01 as `1198a79`, R-02 as `9b3550a`, R-08 as `58095d2`, R-03 as `36d7974`, R-04 as `64fb13a`, R-05 as `58fbe7e`, R-20 as `59c191c`, and R-21 as `d8e6dfa`. I-01 typed v2 diagnostics are implemented and tested in the commit carrying `Semantic-ID: I-01`; full-page automatic engine retries remain later items. All other feature rows remain unimplemented. Original source commits that refine the same capability are represented by its final behavior, with all provenance retained.
 
 Read this alongside [the assessment evidence](richard-wilhelm-assessment-notes.md), [source context and decisions](richard-wilhelm-decision-context.md), and [integration workflow](richard-wilhelm-integration-plan.md).
 
@@ -109,6 +109,27 @@ W-07 from the earlier candidate plan is absorbed into W-06: the later OOM string
 | W07 | Final OOM/helper correction belongs to W-06; identical branch-tip module changes are shared. |
 
 ## Storage and caller contracts
+
+### I-01 implemented mapping, 2026-10-08
+
+Optional page `ocr_diagnostics` requires `engine` (`trocr`, `kosmos-2.5`, `churro3b`) and `status` (`processed`, `skipped`, `error`). It is a typed, validated copy, not arbitrary legacy payload pass-through. Old v2 files need no diagnostics; old v1/raw-list formats stay rejected. Current worker writes ordinary processed identity/output kind by default and preserves explicitly supplied native diagnostics.
+
+| Source behavior/flags | Native v2 diagnostic field |
+| --- | --- |
+| Engine and `status`/`skipped` | `engine`, `status`; skipped requires nonempty `skip_reason` |
+| `error` | Nonempty `error` only for `status=error`; current unrecovered worker failures still abort without saving partial jobs |
+| `skip_reason`, `skip_details` | `skip_reason`, typed `skip_details` with reason/message/should-skip, region counts, confidence/area metrics and typed region summaries (`bbox`, confidence, label, area ratio, valid) |
+| `manual_override` | Optional boolean `manual_override` |
+| CUDA retry/tiling/Markdown recovery | `recovery_events`: kind (`cpu_retry`, `tiling`, `markdown_fallback`), reason; optional device, succeeded and typed strategy; successful recovery has no active error |
+| `tiling_recovery` | `tile_strategy`: axis, positive tile count, finite overlap in [0,1), prompt and optional adaptive-attempts flag |
+| `md_fallback`, `md_truncated` / incomplete output | `output_kind` (`full_transcription`, `summary`, `partial`) and boolean `truncated`; future owning producers map their actual outcomes explicitly |
+| R-08 worker notices | Separate job `ocr_diagnostics.cpu_fallbacks`: distinct typed model/reason observations, job-wide only, not per-page device claims or fabricated retry events |
+
+Source flags are mapping guidance, not newly accepted legacy fields. Unknown keys/types in diagnostic objects and nested structures are rejected; numbers must be finite/nonnegative, counts must be integers (not booleans), region boxes have four coordinates, confidences/max area ratios and overlap are range-checked. Page status/active-error and skip-reason invariants are checked on load and save. Annotation/map validation remains unchanged; unboxed summary lines remain unmapped (`None`) rather than acquiring invented boxes. Review retains page metadata in its internal page model and whole-job metadata in `_job`; existing edit/done saves preserve both. Text export remains line-only.
+
+I-01 verification: all 178 unittest cases pass (163 prior + 15 new), including all 24 original line-tracking cases. Real JSON round trips cover processed, skipped, error, CPU-recovered, tiled, summary and partial states; nested copying, malformed input/unknown keys/nonfinite numbers, failed-save preservation and legacy rejection are exercised. All six worker routes persist native engine identity and job-scoped fallback history without callback leakage; active error output is rejected before writing. Actual offscreen review widgets load/edit/save/mark-done/reload/export all seven synthetic states. Native macOS frameless decoration is stubbed only in tests because its offscreen NSView conversion segfaults; cleanup prompts are disabled only while closing test windows. These are not native UI/hardware parity proof. Prior dependency/font/Qt shutdown warnings remain.
+
+Only approved schema/worker/review/new-test/README/status paths change. No weights/fixtures/pickles, v1/schema/UI restoration, dependency or export/DB changes are added. Real-model, Windows/CUDA, native visual UI and packaged checks remain open. Recovery/screening/summary event producers stay R-06/R-07/R-12/R-13/R-14/W-06; I-01 does not implement those capabilities. Next: R-06. This architecture-adaptation commit is identified by searchable `Semantic-ID: I-01` in its body; earlier history is not rewritten.
 
 I-01 keeps `_version=2`, existing page IDs, `image_path`, `done`, editable `lines`, `line_map`, and immutable `original_annotated`. Introduce optional **typed OCR diagnostics** for the source's additional states: engine, processed/skipped/error status, skip reason/details, manual override, recovery events, chosen tile strategy, output kind and truncation. Choose concrete field names in that commit and document their mapping from source flags; validation/normalization and review saves must preserve them. Do not silently whitelist arbitrary unknown payloads or restore v1 acceptance.
 

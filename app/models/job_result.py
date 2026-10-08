@@ -4,7 +4,9 @@ The application only supports wrapped v2 job files. Users must run the
 migration script before opening older job results.
 """
 
-from typing import TypedDict
+from typing import TypedDict, Literal, get_args, get_origin, get_type_hints, is_typeddict
+from types import UnionType
+from math import isfinite
 from difflib import SequenceMatcher
 
 from app.utils.file_io import atomic_write_json
@@ -20,7 +22,76 @@ class OriginalAnnotatedEntry(TypedDict):
     bbox: list       # [x0, y0, x1, y1]
 
 
-class PageResultV2(TypedDict):
+class CPUFallback(TypedDict):
+    model: Literal["trocr", "kosmos-2.5", "yolo", "churro3b"]
+    reason: str
+
+
+class TileStrategy(TypedDict):
+    axis: Literal["horizontal", "vertical"]
+    tiles: int
+    overlap_ratio: float
+    prompt: str
+
+
+class AdaptiveTileStrategy(TileStrategy, total=False):
+    adaptive_attempts: bool
+
+
+class RecoveryEvent(TypedDict):
+    kind: Literal["cpu_retry", "tiling", "markdown_fallback"]
+    reason: str
+
+
+class OCRRecoveryEvent(RecoveryEvent, total=False):
+    device: Literal["cpu", "cuda"]
+    succeeded: bool
+    strategy: AdaptiveTileStrategy
+
+
+class ScreeningRegion(TypedDict):
+    bbox: list[float]
+    confidence: float
+    label: str
+    area_ratio: float
+    valid: bool
+
+
+class ScreeningDetails(TypedDict, total=False):
+    should_skip: bool
+    reason_code: str
+    message: str
+    region_count: int
+    valid_region_count: int
+    small_region_count: int
+    avg_confidence: float | None
+    max_region_area_ratio: float
+    total_region_area_ratio: float
+    regions: list[ScreeningRegion]
+
+
+class OCRDiagnosticIdentity(TypedDict):
+    engine: Literal["trocr", "kosmos-2.5", "churro3b"]
+    status: Literal["processed", "skipped", "error"]
+
+
+class OCRDiagnostics(OCRDiagnosticIdentity, total=False):
+    error: str
+    skip_reason: str
+    skip_details: ScreeningDetails
+    manual_override: bool
+    recovery_events: list[OCRRecoveryEvent]
+    tile_strategy: AdaptiveTileStrategy
+    output_kind: Literal["full_transcription", "summary", "partial"]
+    truncated: bool
+
+
+class JobOCRDiagnostics(TypedDict, total=False):
+    # Job-wide observations, not claims about the device used by every page.
+    cpu_fallbacks: list[CPUFallback]
+
+
+class PageResultFields(TypedDict):
     page_id: str
     image_path: str
     done: bool
@@ -29,9 +100,72 @@ class PageResultV2(TypedDict):
     original_annotated: list # list[OriginalAnnotatedEntry]
 
 
-class JobResultV2(TypedDict):
+class PageResultV2(PageResultFields, total=False):
+    ocr_diagnostics: OCRDiagnostics
+
+
+class JobResultFields(TypedDict):
     _version: int
     pages: list              # list[PageResultV2]
+
+
+class JobResultV2(JobResultFields, total=False):
+    ocr_diagnostics: JobOCRDiagnostics
+
+
+def _typed_diagnostic(value, expected, path):
+    """Validate/copy only explicitly declared diagnostics, never opaque payloads."""
+    if is_typeddict(expected):
+        if not isinstance(value, dict):
+            raise ValueError(f"{path} must be an object")
+        fields = get_type_hints(expected)
+        if set(value) - fields.keys() or expected.__required_keys__ - value.keys():
+            raise ValueError(f"{path} has unknown or missing required fields")
+        return {key: _typed_diagnostic(item, fields[key], f"{path}.{key}") for key, item in value.items()}
+    origin, args = get_origin(expected), get_args(expected)
+    if origin is Literal:
+        if type(value) is not str or value not in args:
+            raise ValueError(f"{path} must be one of {args}")
+    elif origin is list:
+        if not isinstance(value, list):
+            raise ValueError(f"{path} must be a list")
+        result = [_typed_diagnostic(item, args[0], f"{path}[{i}]") for i, item in enumerate(value)]
+        if path.endswith(".bbox") and len(result) != 4:
+            raise ValueError(f"{path} must contain four coordinates")
+        return result
+    elif origin is UnionType:
+        if value is None and type(None) in args:
+            return None
+        return _typed_diagnostic(value, next(arg for arg in args if arg is not type(None)), path)
+    elif expected is float:
+        try:
+            valid = type(value) in (int, float) and isfinite(value) and value >= 0
+        except OverflowError:
+            valid = False
+        if not valid:
+            raise ValueError(f"{path} must be a finite nonnegative number")
+        if (path.endswith("overlap_ratio") and value >= 1) or (path.endswith(("confidence", "max_region_area_ratio")) and value > 1):
+            raise ValueError(f"{path} is outside its valid range")
+        return float(value)
+    elif type(value) is not expected:
+        raise ValueError(f"{path} must be {expected.__name__}")
+    if expected is int and (value < 0 or (path.endswith(".tiles") and value < 1)):
+        raise ValueError(f"{path} is outside its valid range")
+    if expected is str and not value.strip():
+        raise ValueError(f"{path} must not be empty")
+    return value
+
+
+def normalize_ocr_diagnostics(value: object) -> OCRDiagnostics:
+    result = _typed_diagnostic(value, OCRDiagnostics, "ocr_diagnostics")
+    if result["status"] == "error":
+        if not result.get("error"):
+            raise ValueError("error diagnostics require an active error")
+    elif "error" in result:
+        raise ValueError("processed/skipped diagnostics cannot contain an active error; use recovery_events")
+    if result["status"] == "skipped" and not result.get("skip_reason"):
+        raise ValueError("skipped diagnostics require a skip_reason")
+    return result
 
 
 # ---------------------------------------------------------------------------
@@ -79,7 +213,10 @@ def normalize_v2_job_payload(data: object) -> JobResultV2:
     pages = data.get("pages")
     if not isinstance(pages, list):
         raise ValueError("Invalid v2 job: 'pages' must be a list")
-    return {"_version": 2, "pages": [_normalize_v2_page(page) for page in pages]}
+    result = {"_version": 2, "pages": [_normalize_v2_page(page) for page in pages]}
+    if "ocr_diagnostics" in data:
+        result["ocr_diagnostics"] = _typed_diagnostic(data["ocr_diagnostics"], JobOCRDiagnostics, "job.ocr_diagnostics")
+    return result
 
 
 def _normalize_v2_page(page: object) -> PageResultV2:
@@ -114,7 +251,7 @@ def _normalize_v2_page(page: object) -> PageResultV2:
             "bbox": list(entry.get("bbox") or []),
         })
 
-    return {
+    result = {
         "page_id": str(page.get("page_id") or "1"),
         "image_path": str(page.get("image_path") or ""),
         "done": bool(page.get("done")),
@@ -122,6 +259,9 @@ def _normalize_v2_page(page: object) -> PageResultV2:
         "line_map": line_map,
         "original_annotated": original_annotated,
     }
+    if "ocr_diagnostics" in page:
+        result["ocr_diagnostics"] = normalize_ocr_diagnostics(page["ocr_diagnostics"])
+    return result
 
 
 def _identity_line_map(original_annotated: list) -> "list[int | None]":
@@ -146,9 +286,13 @@ def validate_job(job: JobResultV2) -> JobResultV2:
     pages = job.get("pages")
     if not isinstance(pages, list):
         raise ValueError("job['pages'] must be a list")
+    if "ocr_diagnostics" in job:
+        _typed_diagnostic(job["ocr_diagnostics"], JobOCRDiagnostics, "job.ocr_diagnostics")
     for i, page in enumerate(pages):
         if not isinstance(page, dict):
             raise ValueError(f"pages[{i}] is not a dict")
+        if "ocr_diagnostics" in page:
+            normalize_ocr_diagnostics(page["ocr_diagnostics"])
         lines   = page.get("lines",   [])
         lm      = page.get("line_map", [])
         oa      = page.get("original_annotated", [])

@@ -9,7 +9,7 @@ from app.utils.resource_path import get_resource_path
 from app.utils.file_io import atomic_write_json
 from app.utils.log_context import set_job_id, reset_job_id
 from app.utils.gpu_resource_manager import cpu_fallback_notifications, cuda_fault_reason, report_cuda_fault
-from app.models.job_result import save_job, build_fresh_page_result
+from app.models.job_result import save_job, build_fresh_page_result, normalize_ocr_diagnostics
 import os
 import json
 import platform
@@ -60,6 +60,7 @@ class JobWorker(QThread):
         self.selected_rotation = selected_rotation
         self.job_type = job_type
         self._should_stop = False
+        self._cpu_fallback_history = []
 
     def stop(self):
         self._should_stop = True
@@ -78,6 +79,9 @@ class JobWorker(QThread):
             reset_job_id(token)
 
     def _on_cpu_fallback(self, model_name, reason):
+        observation = {"model": model_name, "reason": reason}
+        if observation not in self._cpu_fallback_history:
+            self._cpu_fallback_history.append(observation)
         logger.info("Job %s uses CPU for %s: %s", self.job_id, model_name, reason)
         self.cpu_fallback.emit(self.job_id, model_name, reason)
 
@@ -189,6 +193,15 @@ class JobWorker(QThread):
             # Each page is freshly OCR'd (no user edits) so line_map is identity.
             pages_v2 = []
             for page in result:
+                if page.get("error"):
+                    raise RuntimeError(f"OCR page {page.get('page_id', '?')} failed: {page['error']}")
+                diagnostics = normalize_ocr_diagnostics(page.get("ocr_diagnostics", {
+                    "engine": "trocr" if self.job_type == "handwritten" else "kosmos-2.5",
+                    "status": "processed",
+                    "output_kind": "full_transcription",
+                }))
+                if diagnostics["status"] == "error":
+                    raise RuntimeError(f"OCR page {page.get('page_id', '?')} failed: {diagnostics['error']}")
                 oa = page.get("original_annotated") or []
                 lines = page.get("lines") or []
                 p = build_fresh_page_result(
@@ -198,11 +211,12 @@ class JobWorker(QThread):
                     original_annotated=oa,
                 )
                 p["done"] = bool(page.get("done"))
-                if page.get("error"):
-                    p["error"] = page["error"]
+                p["ocr_diagnostics"] = diagnostics
                 pages_v2.append(p)
 
             v2_job = {"_version": 2, "pages": pages_v2}
+            if self._cpu_fallback_history:
+                v2_job["ocr_diagnostics"] = {"cpu_fallbacks": self._cpu_fallback_history}
             save_job(result_path, v2_job)
             
             # free result data from memory after writing

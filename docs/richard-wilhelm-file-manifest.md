@@ -12,6 +12,8 @@ R-20 edits only existing `app/modules/trocr.py` and `tests/test_trocr_cpu_retry.
 
 R-21 edits only existing `app/modules/kosmos.py`, creates the already-proposed `tests/test_kosmos_recovery.py`, and updates README/status documents. A checked page helper stays inside the existing module. Existing worker/controller consumers are tested without editing them. Generated images/configuration are temporary only; no new fixture, model asset, persistence/schema field, dependency, old inspect patch or retry/recovery policy is imported.
 
+I-01 edits only existing `app/models/job_result.py`, `app/controller/job.py`, `app/views/review.py`, creates proposed `tests/test_job_result_diagnostics.py`, and updates README/status documents. No DB schema, export implementation, model/detector module, dependency or new helper path is changed. Optional typed diagnostics extend wrapped v2 only. Worker job-wide CPU observations use its existing callbacks; review preserves metadata without adding new summary/skip UI. Runtime-generated images/settings/results/exports stay temporary. The test-only macOS native-decoration/cleanup-prompt stubs do not patch shipped application code.
+
 Sections 1–3 are the proposed source-file scope. Test/helper names are proposed, not facts already frozen by implemented code. Do not silently add files outside this manifest: document the reason and ask before expanding it. Existing files must be edited selectively, never replaced with old branch snapshots. No tracked file deletion or rename is currently planned.
 
 ## 1. Existing tracked files expected to be modified

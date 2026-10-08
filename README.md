@@ -131,6 +131,25 @@ pretrained models are required, are not included in this repository, and must be
 
 from the repository root, run `python scripts/fetch_models.py -p resources` to download all required model files from Hugging Face into the expected directories.
 
+### Persisted OCR diagnostics
+
+Wrapped v2 jobs may now contain optional `ocr_diagnostics`. Older v2 files
+remain valid without it; v1/raw-list files are still rejected. On pages the
+object requires `engine` (`trocr`, `kosmos-2.5`, `churro3b`) and `status`
+(`processed`, `skipped`, `error`). Optional typed fields retain active errors,
+skip reasons/screening measurements, manual override, recovery events, selected
+tile strategy, output kind (`full_transcription`, `summary`, `partial`) and
+truncation. Unknown diagnostic keys, invalid types and nonfinite measurements
+are rejected. Successful recovery uses events, not a stale active error.
+
+Job-level `ocr_diagnostics.cpu_fallbacks` records distinct `(model, reason)`
+observations from that worker. These are job-wide notices, not claims that every
+page ran on CPU and not automatic retry events. Review edits/done saves retain
+diagnostics without changing raw annotations or line maps; text export still
+exports only editable text with its existing marker options/page headings.
+Failed runs still use the DB error outcome without saving partial results.
+Recovery/screening/summary producers remain separate later integration commits.
+
 ### kosmos-2.5
 
 Unrecovered Kosmos inference, decoding, postprocessing and page errors now fail

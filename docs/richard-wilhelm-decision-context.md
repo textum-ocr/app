@@ -1,6 +1,6 @@
 # Richard–Wilhelm port: behavior decisions and source context
 
-Updated 2026-10-08. These excerpts come from Richard's final branch tip `3b30b01fcc026371879a36e740ae8a0a06ae4036`, which includes Wilhelm's merged work. They describe source behavior, not blanket implementation status. R-01 memory preflight, W-01 capability checks, R-02 CUDA concurrency limits, R-08 per-job CPU notices, R-03 process fault state/restart notice, R-04 YOLO CUDA propagation/CPU controls, R-05 per-page TrOCR lifetime, R-20 TrOCR error propagation and R-21 Kosmos error propagation are implemented. Automatic full-page retries, selector, output restart cleanup, Markdown summary and startup-default decisions remain future commits. See the semantic inventory for verification status.
+Updated 2026-10-08. These excerpts come from Richard's final branch tip `3b30b01fcc026371879a36e740ae8a0a06ae4036`, which includes Wilhelm's merged work. They describe source behavior, not blanket implementation status. R-01 memory preflight, W-01 capability checks, R-02 CUDA concurrency limits, R-08 per-job CPU notices, R-03 process fault state/restart notice, R-04 YOLO CUDA propagation/CPU controls, R-05 per-page TrOCR lifetime, R-20 TrOCR error propagation, R-21 Kosmos error propagation and I-01 typed v2 diagnostics are implemented. Automatic full-page retries, selector, output restart cleanup, Markdown summary and startup-default decisions remain future commits. See the semantic inventory for verification status.
 
 ## Recorded user decisions
 

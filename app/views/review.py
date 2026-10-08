@@ -17,7 +17,7 @@ from PySide6.QtGui import QFont, QColor, QPainter, QPixmap, QImage, QPen, QIcon,
 from PySide6.QtCore import Qt, QSize, QRegularExpression, QTimer
 import os
 from app.models.settings import Settings
-from app.models.job_result import load_job, save_job, line_groups_to_line_map, line_map_to_line_groups, sync_live_line_groups
+from app.models.job_result import load_job, save_job, line_groups_to_line_map, line_map_to_line_groups, sync_live_line_groups, normalize_ocr_diagnostics
 from app.views.export_dialog import choose_export_path_and_format
 from app.controller.export import export_single_page_data, export_pages_data, convert_review_pages_to_export_data
 from app.utils.resource_path import get_resource_path
@@ -539,6 +539,8 @@ class JobReviewWindow(FluentWindow):
                 "line_map": res.get("line_map", []),
                 "done": bool(res.get("done")),
             })
+            if "ocr_diagnostics" in res:
+                pages[-1]["ocr_diagnostics"] = normalize_ocr_diagnostics(res["ocr_diagnostics"])
         return pages
 
     def _populate_pages_selector(self) -> None:
