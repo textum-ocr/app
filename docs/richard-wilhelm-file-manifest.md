@@ -1,6 +1,6 @@
 # Richard–Wilhelm integration: proposed file manifest
 
-Updated 2026-10-02. This is a reviewable **planning manifest**, not a completed diff. It enumerates intended changes against current main plus the user's existing macOS prerequisite. No application code has been ported. Read with the [semantic inventory](richard-wilhelm-semantic-inventory.md).
+Updated 2026-10-08. This is a reviewable **scope manifest**, not a completed integration diff. It enumerates intended changes against current main plus the user's existing macOS prerequisite. R-01 implements only `app/utils/gpu_resource_manager.py`, the three existing OCR/detector modules, `tests/test_gpu_resource_manager.py`, README policy documentation, and status updates in these planning documents. Remaining proposed files are not created. Read with the [semantic inventory](richard-wilhelm-semantic-inventory.md).
 
 Sections 1–3 are the proposed source-file scope. Test/helper names are proposed, not facts already frozen by implemented code. Do not silently add files outside this manifest: document the reason and ask before expanding it. Existing files must be edited selectively, never replaced with old branch snapshots. No tracked file deletion or rename is currently planned.
 
@@ -90,7 +90,7 @@ Splitting or combining these test modules is a layout choice, not a change to se
 
 ### Planning and verification documentation
 
-These files already exist in the untracked working-tree `docs/` directory; they would be **new tracked files**, then updated as implementation/verification progresses:
+These files were committed in P-01 (`56f49c2`) and are updated as implementation/verification progresses:
 
 ```text
 docs/richard-wilhelm-integration-plan.md

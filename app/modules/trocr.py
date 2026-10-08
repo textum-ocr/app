@@ -8,6 +8,7 @@ from PIL import Image as PIL_Image
 from transformers import TrOCRProcessor, VisionEncoderDecoderModel
 from app.utils.resource_path import get_resource_path
 from app.utils.model_lock import acquire_model_lock_with_cancellation
+from app.utils.gpu_resource_manager import select_model_device
 from app.utils.log_context import set_page_id, reset_page_id
 from .postprocessing import apply_language_processing
 from .preprocessing import enhance_contrast_for_ocr, preprocess_single_image, preprocess_image_folder, preprocess_pdf_file, add_page_identifiers
@@ -19,14 +20,9 @@ logger = logging.getLogger("TrOCR")
 # global lock to prevent concurrent model loading (prevents meta tensor race condition)
 _model_load_lock = Lock()
 
-def _load_trocr_model_and_processor(should_stop_check=None):
+def _load_trocr_model_and_processor(should_stop_check=None, *, fallback_callback=None):
     """load trocr model for handwritten text recognition"""
     environ.setdefault("HF_HUB_DISABLE_PROGRESS_BARS", "1")
-
-    has_cuda = cuda_is_available()
-    device = "cuda" if has_cuda else "cpu"
-    dtype = float16 if has_cuda else float32
-    logger.info(f"using device: {device} with dtype: {dtype}")
 
     # use local finetuned trocr model files
     repo = get_resource_path("resources/models/trocr/")
@@ -37,6 +33,9 @@ def _load_trocr_model_and_processor(should_stop_check=None):
         return None  # cancelled while waiting for lock
 
     try:
+        device, _ = select_model_device("trocr", fallback_callback)
+        dtype = float16 if device == "cuda" else float32
+        logger.info(f"using device: {device} with dtype: {dtype}")
         model = VisionEncoderDecoderModel.from_pretrained(
             repo, dtype=dtype, device_map=device, local_files_only=True
         )

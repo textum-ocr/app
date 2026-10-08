@@ -47,6 +47,21 @@ for windows a script is provided that handles setup:
 
 ## models
 
+### GPU memory preflight
+
+Before loading Kosmos, TrOCR, or either YOLO detector, Textum checks current free
+CUDA memory. It uses model estimates of 5.2, 0.7, and 0.3 GiB respectively, plus
+30% activation allowance and 1 GiB safety margin. If memory is insufficient or
+cannot be queried, it loads that model on CPU and logs the reason. CPU-only hosts
+use CPU without querying CUDA memory. Transformer loaders use float32 on CPU and
+float16 on CUDA, preserving their existing dtype policy.
+
+These estimates are heuristics, not memory reservations or protection against
+every out-of-memory error. Different models within one job can select different
+devices. Real Windows/CUDA memory validation and per-job UI notices are separate
+integration steps; this preflight does not yet provide fault recovery or GPU job
+scheduling.
+
 pretrained models are required, are not included in this repository, and must be placed in `resources/models/`.
 
 from the repository root, run `python scripts/fetch_models.py -p resources` to download all required model files from Hugging Face into the expected directories.
@@ -155,4 +170,3 @@ development and debugging utilities:
 - multiple instances running at the same time are untested, you may lose all data!
 - if building on linux and you get "no space left on device" errors, your tmpfs partition might be too small. nuitka uses /tmp extensively during compilation.
 - if building on windows and you get errors like `...\AppData\Local\Temp\1` file not found etc., this might be due to windows defender deleting the assembly files produced by Scons during build
-

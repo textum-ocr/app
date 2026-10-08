@@ -7,6 +7,7 @@ import logging
 from threading import Lock
 from app.utils.resource_path import get_resource_path
 from app.utils.model_lock import acquire_model_lock_with_cancellation
+from app.utils.gpu_resource_manager import select_model_device
 from app.utils.log_context import set_page_id, reset_page_id
 
 logger = logging.getLogger("Kosmos")
@@ -115,15 +116,10 @@ from transformers import AutoProcessor, Kosmos2_5ForConditionalGeneration
 from .postprocessing import post_process_kosmos, apply_language_processing
 from .preprocessing import preprocess_single_image, preprocess_image_folder, preprocess_pdf_file, add_page_identifiers
 
-def _load_kosmos_model_and_processor(should_stop_check=None):
+def _load_kosmos_model_and_processor(should_stop_check=None, *, fallback_callback=None):
     """load kosmos model fresh for each job"""
     # reduce noisy progress bars during local shard loading
     environ.setdefault("HF_HUB_DISABLE_PROGRESS_BARS", "1")
-
-    has_cuda = cuda_is_available()
-    device = "cuda" if has_cuda else "cpu"
-    dtype = float16 if has_cuda else float32
-    logger.info(f"using device: {device} with dtype: {dtype}")
 
     repo = get_resource_path("resources/models/kosmos-2.5/")
 
@@ -133,6 +129,9 @@ def _load_kosmos_model_and_processor(should_stop_check=None):
         return None  # cancelled while waiting for lock
 
     try:
+        device, _ = select_model_device("kosmos-2.5", fallback_callback)
+        dtype = float16 if device == "cuda" else float32
+        logger.info(f"using device: {device} with dtype: {dtype}")
         model = Kosmos2_5ForConditionalGeneration.from_pretrained(
             repo, device_map=device, dtype=dtype, local_files_only=True
         )

@@ -5,16 +5,16 @@ from typing import List, Dict, Any
 import numpy as np
 import cv2
 from PIL import Image as PIL_Image
-from torch.cuda import is_available as cuda_is_available
 from ultralytics import YOLO
 
 from app.utils.resource_path import get_resource_path
+from app.utils.gpu_resource_manager import select_model_device
 from app.modules.postprocessing import fix_yolo_line_bboxes, filter_vertical_boxes
 from app.modules.preprocessing import enhance_weak_strokes_for_yolo
 
 logger = logging.getLogger("YOLOSegmentation")
 
-def _load_yolo_model(model_name: str):
+def _load_yolo_model(model_name: str, *, fallback_callback=None):
     """load yolo model for region or line detection using ultralytics"""
     
     model_path = get_resource_path(f"resources/models/yolo/{model_name}")
@@ -22,8 +22,8 @@ def _load_yolo_model(model_name: str):
     if not exists(model_path):
         raise FileNotFoundError(f"model file not found: {model_path}")
     
+    device, _ = select_model_device("yolo", fallback_callback)
     model = YOLO(model_path)
-    device = "cuda" if cuda_is_available() else "cpu"
     model.to(device)
     
     logger.info(f"yolo model {model_name} loaded successfully on {device}")
