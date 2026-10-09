@@ -264,6 +264,25 @@ truncation and recovery history. Review shows a persistent completeness notice
 and absent-box explanation, including after text edits/save/reload. Ordinary
 OCR, raw annotations, line maps, cancellation and fresh CPU retry are preserved.
 
+Printed OCR now screens each processed page on CPU after border removal,
+rotation, splitting and page identification. It runs the region detector only,
+with weak-stroke enhancement, confidence 0.5, minimum area ratio 0.0025 and
+minimum short side 24 pixels. No-region and only-small-region pages are retained
+as empty skipped pages, with their identity/image and typed skip reasons/counts,
+rather than feeding them to Kosmos. Screening does not add a CPU fallback notice.
+Detector/load/import failures allow OCR instead of being treated as blank pages.
+Handwritten processing keeps its existing segmentation behavior and is not
+screened by this printed-page hook.
+
+Both `TEXTUM_PRINTED_TEXT_SCREENING` and `TEXTUM_PRINTED_TEXT_PREFLIGHT` default
+to `1`. Set screening to `0` to bypass detection, or preflight to `0` to run OCR
+despite a skip recommendation. The review notice explains why OCR was skipped
+and warns that screening can miss real text. Skip metadata survives save/load;
+exports retain the empty page's position. Cancellation is checked between pages
+and after screening, before OCR/save. These thresholds are heuristics: faint-text
+and false-negative accuracy need real-model validation. Per-page forced OCR is
+the separate R-15 item; job completeness/count sidecars are R-16.
+
 Revisit: the summary prompt deliberately shortens content. Confirm that this
 is wanted for OCR recovery before changing defaults. Real-model adherence to
 the prompt, quality/completeness, CUDA/Windows and packaged parity remain open.

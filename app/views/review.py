@@ -590,7 +590,12 @@ class JobReviewWindow(FluentWindow):
         page = self._pages[index]
         diagnostics = page.get("ocr_diagnostics") or {}
         kind = diagnostics.get("output_kind")
-        if kind in {"summary", "partial"} or diagnostics.get("truncated"):
+        if diagnostics.get("status") == "skipped":
+            details = diagnostics.get("skip_details") or {}
+            message = details.get("message") or diagnostics.get("skip_reason") or "No valid text regions"
+            self.ocr_output_notice.setText(f"OCR skipped — {message} Screening can miss real text.")
+            self.ocr_output_notice.show()
+        elif kind in {"summary", "partial"} or diagnostics.get("truncated"):
             message = ("Truncated partial output" if kind == "partial" or diagnostics.get("truncated")
                        else "Summary output")
             message += " — not a full transcription."

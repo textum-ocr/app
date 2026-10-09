@@ -1,4 +1,7 @@
 import logging
+from math import isfinite
+from numbers import Real
+from contextlib import ExitStack
 from os.path import exists
 from typing import List, Dict, Any
 
@@ -57,7 +60,8 @@ def _load_yolo_model(model_name: str, *, fallback_callback=None, force_cpu: bool
     return model, device
 
 
-def _detect_regions(image: np.ndarray, model, confidence_threshold: float = 0.5) -> List[Dict[str, Any]]:
+def _detect_regions(image: np.ndarray, model, confidence_threshold: float = 0.5,
+                    *, raise_on_error=False) -> List[Dict[str, Any]]:
     """
     detect text regions in image using yolo model
     
@@ -114,10 +118,83 @@ def _detect_regions(image: np.ndarray, model, confidence_threshold: float = 0.5)
     
     except Exception as e:
         report_cuda_fault(e)
-        if is_cuda_error(e):
+        if is_cuda_error(e) or raise_on_error:
             raise
         logger.error(f"failed to detect regions: {e}")
         return []
+
+def detect_text_regions_from_path_yolo(image_path, region_confidence=0.5,
+                                      apply_stroke_enhancement=True, min_region_area_ratio=0.0025,
+                                      min_region_short_side_px=24, *, force_cpu=True):
+    """Printed screening only: no HTR full-image fallback; failures allow OCR."""
+    details = {"should_skip": False, "reason_code": "screening_failed",
+               "message": "Automatic text screening failed", "region_count": 0,
+               "valid_region_count": 0, "small_region_count": 0, "avg_confidence": None,
+               "max_region_area_ratio": 0.0, "total_region_area_ratio": 0.0, "regions": []}
+    model = None
+    device = None
+    try:
+        if (not isinstance(region_confidence, Real) or not isfinite(region_confidence)
+            or not 0 <= region_confidence <= 1
+            or not isinstance(min_region_area_ratio, Real) or not isfinite(min_region_area_ratio)
+            or not 0 <= min_region_area_ratio <= 1
+            or type(min_region_short_side_px) is not int or min_region_short_side_px < 1):
+            raise ValueError("Invalid printed-screening thresholds")
+        with PIL_Image.open(image_path) as source, ExitStack() as images:
+            image = source.convert("RGB")
+            images.callback(image.close)
+            pixels = np.array(image)
+            height, width = pixels.shape[:2]
+            if not pixels.size:
+                return {**details, "should_skip": True, "reason_code": "empty_image",
+                        "message": "The page image is empty and could not be screened for text."}
+            detection_pixels = enhance_weak_strokes_for_yolo(pixels) if apply_stroke_enhancement else pixels
+            # Intentional CPU screening is not a GPU fallback/retry notice.
+            model, device = _load_yolo_model("yolov9-regions.pt", force_cpu=force_cpu,
+                                            fallback_callback=(lambda *args: None) if force_cpu else None)
+            regions = _detect_regions(detection_pixels, model, region_confidence, raise_on_error=True)
+            for region in regions:
+                box = [region[key] for key in ("x1", "y1", "x2", "y2")]
+                confidence = float(region.get("confidence", 0.0))
+                if (any(not isinstance(value, Real) or not isfinite(value) for value in box)
+                    or not isfinite(confidence) or not 0 <= confidence <= 1
+                    or any(value < 0 for value in box)
+                    or max(box[0], box[2]) > width or max(box[1], box[3]) > height):
+                    raise ValueError("Invalid text-region detector geometry/confidence")
+                x1, y1, x2, y2 = map(int, box)
+                region_width, region_height = max(0, x2 - x1), max(0, y2 - y1)
+                area = float(region_width * region_height / (width * height))
+                valid = area >= min_region_area_ratio and min(region_width, region_height) >= min_region_short_side_px
+                details["regions"].append({"bbox": list(map(float, box)), "confidence": confidence,
+                    "label": str(region.get("label") or "region"), "area_ratio": area, "valid": bool(valid)})
+            details["region_count"] = len(regions)
+            details["valid_region_count"] = sum(region["valid"] for region in details["regions"])
+            details["small_region_count"] = len(regions) - details["valid_region_count"]
+            details["avg_confidence"] = sum(region["confidence"] for region in details["regions"]) / len(regions) if regions else None
+            details["max_region_area_ratio"] = max((region["area_ratio"] for region in details["regions"]), default=0.0)
+            details["total_region_area_ratio"] = sum(region["area_ratio"] for region in details["regions"])
+            details["should_skip"] = details["valid_region_count"] == 0
+            if not regions:
+                details.update(reason_code="no_regions_detected", message="No text blocks were detected.")
+            elif details["should_skip"]:
+                details.update(reason_code="regions_below_min_area", message="Only very small text block candidates were detected.")
+            else:
+                details.update(reason_code="text_regions_detected", message=f"Detected {details['valid_region_count']} valid text block(s).")
+            return details
+    except Exception as error:
+        report_cuda_fault(error)
+        logger.warning("Printed text screening failed; allowing OCR for %s: %s", image_path, error)
+        # Drop incomplete observations: a partially failed detector is not
+        # evidence that a page is blank, nor safe skip metadata.
+        return {**details, "should_skip": False, "reason_code": "screening_failed",
+                "message": f"Automatic text screening failed: {error}", "regions": [],
+                "region_count": 0, "valid_region_count": 0, "small_region_count": 0,
+                "avg_confidence": None, "max_region_area_ratio": 0.0, "total_region_area_ratio": 0.0}
+    finally:
+        model = None
+        if device == "cuda":
+            safe_cuda_cleanup(torch.cuda.empty_cache)
+
 
 def _detect_lines_in_region(image: np.ndarray, region: Dict[str, Any], model, confidence_threshold) -> List[Dict[str, Any]]:
     """

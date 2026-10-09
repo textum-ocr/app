@@ -298,5 +298,44 @@ class DiagnosticConsumerTests(unittest.TestCase):
                     view.close()
 
 
+    def test_review_skipped_page_notice_and_empty_export_preserve_page_identity(self):
+        if sys.platform == "darwin":
+            from qframelesswindow.mac import MacFramelessWindowBase
+            self.enterContext(patch.object(MacFramelessWindowBase, "updateFrameless"))
+            self.enterContext(patch.object(MacFramelessWindowBase, "setSystemTitleBarButtonVisible"))
+        path = os.path.join(self.directory, "skipped.json")
+        page = build_fresh_page_result("1.2", self.image, [], [])
+        diagnostics = {"engine": "kosmos-2.5", "status": "skipped", "skip_reason": "no_valid_text_sections",
+            "skip_details": {"should_skip": True, "reason_code": "no_regions_detected", "message": "No text blocks were detected."}}
+        page["ocr_diagnostics"] = diagnostics
+        normal = self.page({"engine": "kosmos-2.5", "status": "processed", "output_kind": "full_transcription"})
+        save_job(path, {"_version": 2, "pages": [page, normal]})
+        settings = SimpleNamespace(working_directory=self.directory, editor_font_size=12, show_review_help_dialog=False)
+        with patch.object(self.review, "Settings", return_value=settings):
+            view = self.review.JobReviewWindow(path)
+            try:
+                view.load_json_fast(path)
+                view._apply_page(0)
+                self.assertIn("OCR skipped", view.ocr_output_notice.text())
+                self.assertIn("No text blocks", view.ocr_output_notice.text())
+                self.assertFalse(view.ocr_output_notice.isHidden())
+                self.assertEqual(view.text_edit.toPlainText(), "")
+                self.assertEqual(view.with_regions, [])
+                view._save_current_page()
+                self.assertEqual(load_job(path)["pages"][0]["ocr_diagnostics"], diagnostics)
+                view._apply_page(1)
+                self.assertTrue(view.ocr_output_notice.isHidden())
+                output = os.path.join(self.directory, "skipped.txt")
+                success, message = self.export.export_pages_data(self.export.load_and_parse_json_export_data(path), output, "txt")
+                self.assertTrue(success, message)
+                with open(output, encoding="utf-8") as stream:
+                    text = stream.read()
+                self.assertIn("===== Page 1 =====", text)
+                self.assertIn("===== Page 2 =====", text)
+            finally:
+                with patch.object(view, "_is_current_page_modified", return_value=False):
+                    view.close()
+
+
 if __name__ == "__main__":
     unittest.main()

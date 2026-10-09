@@ -121,6 +121,7 @@ except Exception as e:
 from transformers import AutoProcessor, Kosmos2_5ForConditionalGeneration
 from .postprocessing import post_process_kosmos, apply_language_processing
 from .preprocessing import preprocess_single_image, preprocess_image_folder, preprocess_pdf_file, add_page_identifiers
+from .preprocessing import _screen_preprocessed_pages_for_text
 
 def _load_kosmos_model_and_processor(should_stop_check=None, *, fallback_callback=None, force_cpu=False):
     """load kosmos model fresh for each job"""
@@ -606,6 +607,14 @@ def _run_kosmos_page(info, model, processor, device, dtype, language, page_index
     page_token = set_page_id(str(info["page_id"]))
     try:
         logger.info(f"page OCR started: {info['image_path']}")
+        screening = info.get("skip_details")
+        if (_kosmos_flag("TEXTUM_PRINTED_TEXT_PREFLIGHT", "1") and info.get("should_skip") is True):
+            logger.info("Skipping printed page %s: %s", info["page_id"], (screening or {}).get("reason_code", "no_valid_text_sections"))
+            return {"page_id": info["page_id"], "image_path": info["image_path"],
+                    "lines": [], "original_annotated": [], "line_map": [],
+                    "ocr_diagnostics": {"engine": "kosmos-2.5", "status": "skipped",
+                        "skip_reason": "no_valid_text_sections", "skip_details": screening or {},
+                        "manual_override": False}}
         try:
             result = _run_ocr_on_image_path(info["image_path"], model, processor, device, dtype, language)
         except RuntimeError as error:
@@ -618,6 +627,9 @@ def _run_kosmos_page(info, model, processor, device, dtype, language, page_index
         if result.get("error"):
             raise RuntimeError(str(result["error"]))
         _require_full_kosmos_result(result)
+        if screening:
+            result.setdefault("ocr_diagnostics", {"engine": "kosmos-2.5", "status": "processed",
+                "output_kind": "full_transcription"})["skip_details"] = screening
         result["page_id"] = info["page_id"]
         result["image_path"] = info["image_path"]
         logger.info(f"page OCR finished ({len(result.get('lines') or [])} line(s))")
@@ -717,7 +729,9 @@ def run_kosmos_single_image(image_path: str, output_dir: str, page_num: int = 1,
         processed_paths = preprocess_single_image(image_path, output_dir, page_num, double_pages, selected_rotation)
         
         # add page identifiers
-        page_info = add_page_identifiers(processed_paths, double_pages)
+        page_info = _screen_preprocessed_pages_for_text(add_page_identifiers(processed_paths, double_pages), should_stop_check)
+        if page_info is None:
+            return None
         
         # run ocr on all processed images (1-2 images if double_pages)
         results = []
@@ -746,7 +760,9 @@ def run_kosmos_image_folder(folder_path: str, output_dir: str, language: str = "
         processed_paths = preprocess_image_folder(folder_path, output_dir, double_pages, selected_rotation)
         
         # add page identifiers
-        page_info = add_page_identifiers(processed_paths, double_pages)
+        page_info = _screen_preprocessed_pages_for_text(add_page_identifiers(processed_paths, double_pages), should_stop_check)
+        if page_info is None:
+            return None
         
         # run ocr on all processed images
         results = []
@@ -822,7 +838,9 @@ def run_kosmos_pdf(pdf_path: str, output_dir: str, language: str = "Unset", doub
         )
         
         # add page identifiers
-        page_info = add_page_identifiers(processed_paths, double_pages)
+        page_info = _screen_preprocessed_pages_for_text(add_page_identifiers(processed_paths, double_pages), should_stop_check)
+        if page_info is None:
+            return None
         
         # run ocr on all processed images
         results = []

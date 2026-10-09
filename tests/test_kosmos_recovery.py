@@ -30,6 +30,8 @@ class KosmosErrorTests(unittest.TestCase):
         self.pages = [{"image_path": self.path, "page_id": "1.1"},
                       {"image_path": self.path, "page_id": "1.2"}]
         self.model, self.processor = Mock(), Mock()
+        # Recovery tests isolate inference; R-14 owns detector-to-worker checks.
+        self.enterContext(patch.object(self.kosmos, "_screen_preprocessed_pages_for_text", side_effect=lambda pages, stop=None: pages))
         self.enterContext(patch.object(resources, "_cuda_fault_reason", None))
         self.available = self.enterContext(patch.object(self.kosmos, "cuda_is_available", return_value=False))
         self.cache = self.enterContext(patch.object(self.kosmos, "cuda_empty_cache"))
@@ -713,6 +715,7 @@ class KosmosTilingTests(unittest.TestCase):
         with Image.new("RGB", (120, 120), "white") as image:
             image.save(self.path)
         self.model, self.processor = Mock(), Mock()
+        self.enterContext(patch.object(self.kosmos, "_screen_preprocessed_pages_for_text", side_effect=lambda pages, stop=None: pages))
         self.enterContext(patch.dict(os.environ, {"TEXTUM_KOSMOS_TRUNCATION_RECOVERY": "1",
             "TEXTUM_KOSMOS_TRUNCATION_MD_FALLBACK": "0", "TEXTUM_REQUIRE_FULL_RESULTS": "1"}))
         self.enterContext(patch.object(resources, "_cuda_fault_reason", None))

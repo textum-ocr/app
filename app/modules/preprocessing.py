@@ -595,6 +595,32 @@ def preprocess_pdf_pages(pdf_pages: List[np.ndarray], output_dir: str, double_pa
     return processed_paths
 
 
+def _screen_preprocessed_pages_for_text(page_info, should_stop_check=None):
+    """Opt-in caller hook: only printed OCR calls this after preprocessing."""
+    enabled = os.environ.get("TEXTUM_PRINTED_TEXT_SCREENING", "1").strip() in {"1", "true", "yes", "on"}
+    if not enabled:
+        return [{**page, "should_skip": False, "skip_details": {}} for page in page_info]
+    try:
+        from .yolo_segmentation import detect_text_regions_from_path_yolo
+    except ImportError as error:
+        logger.warning("Printed detector import failed; allowing OCR: %s", error)
+        return [{**page, "should_skip": False, "skip_details": {
+            "should_skip": False, "reason_code": "screening_failed", "message": str(error)}} for page in page_info]
+    screened = []
+    for page in page_info:
+        if should_stop_check and should_stop_check():
+            return None
+        try:
+            details = detect_text_regions_from_path_yolo(page["image_path"], force_cpu=True)
+        except Exception as error:
+            logger.warning("Printed screening failed for %s; allowing OCR: %s", page["page_id"], error)
+            details = {"should_skip": False, "reason_code": "screening_failed", "message": str(error) or type(error).__name__}
+        screened.append({**page, "should_skip": details.get("should_skip") is True, "skip_details": details})
+    if should_stop_check and should_stop_check():
+        return None
+    return screened
+
+
 def add_page_identifiers(processed_paths: List[str], double_pages: bool = False) -> List[dict]:
     """add page identifiers to processed image paths for consistent JSON output"""
     page_info = []
