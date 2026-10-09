@@ -6,6 +6,8 @@ from PIL import Image as PIL_Image
 import logging
 from threading import Lock
 from numbers import Integral
+from math import isfinite
+from contextlib import ExitStack
 from app.utils.resource_path import get_resource_path
 from app.utils.model_lock import acquire_model_lock_with_cancellation
 from app.utils.gpu_resource_manager import (
@@ -230,9 +232,11 @@ def _run_ocr_on_pil_image(image: PIL_Image.Image, model, processor, device: str,
     inputs = None
     generated_ids = None
     generated_text = None
+    owned_image = None
     try:
         ensure_device_usable(device)
-        image = image.convert("RGB")
+        owned_image = image.convert("RGB")
+        image = owned_image
         prompt = "<ocr>"
         inputs = processor(text=prompt, images=image, return_tensors="pt")
         height, width = inputs.pop("height"), inputs.pop("width")
@@ -307,6 +311,9 @@ def _run_ocr_on_pil_image(image: PIL_Image.Image, model, processor, device: str,
         
         if generated_text is not None:
             del generated_text
+
+        if owned_image is not None:
+            owned_image.close()
         
         # force garbage collection to free memory immediately
         import gc
@@ -318,18 +325,196 @@ def _run_ocr_on_pil_image(image: PIL_Image.Image, model, processor, device: str,
             logger.debug("_run_ocr_on_pil_image: cleared cuda cache")
 
 
-def _run_kosmos_page(info, model, processor, device, dtype, language, page_index, total_pages):
+class _KosmosCancelled(Exception):
+    """Internal control flow: a cancelled crop attempt is not OCR failure."""
+
+
+def _check_kosmos_cancellation(should_stop_check):
+    if should_stop_check and should_stop_check():
+        raise _KosmosCancelled()
+
+
+def _is_kosmos_truncation_error(error):
+    # Only our generation guards trigger crops, never arbitrary error-like text.
+    return isinstance(error, RuntimeError) and str(error).startswith((
+        "Kosmos generation likely truncated before completion:",
+        "Input sequence too long for Kosmos context window:",
+    ))
+
+
+def _merge_kosmos_tile_results(tile_results_with_offsets):
+    """Merge native editable/raw lines; dedupe only coincident cross-crop boxes."""
+    records = []
+    for tile_index, (result, (x_offset, y_offset)) in enumerate(tile_results_with_offsets):
+        annotations = result.get("original_annotated") or []
+        by_id = {entry["line_id"]: entry for entry in annotations}
+        lines = result.get("lines") or []
+        mapping = result.get("line_map")
+        if mapping is None:
+            mapping = [entry["line_id"] for entry in annotations]
+            mapping += [None] * max(0, len(lines) - len(mapping))
+        if len(mapping) != len(lines):
+            raise ValueError("Kosmos crop line_map must match its lines")
+        if len(by_id) != len(annotations) or set(by_id) != {line_id for line_id in mapping if line_id is not None}:
+            raise ValueError("Kosmos crop line_map must retain every annotation")
+        for line_index, (text, line_id) in enumerate(zip(lines, mapping)):
+            annotation = by_id.get(line_id) if line_id is not None else None
+            if line_id is not None and annotation is None:
+                raise ValueError("Kosmos crop line_map references an unknown annotation")
+            if annotation is not None:
+                box = annotation.get("bbox")
+                if (not isinstance(box, (list, tuple)) or len(box) != 4
+                    or any(type(value) not in (int, float) or not isfinite(value) for value in box)
+                    or box[0] >= box[2] or box[1] >= box[3]):
+                    raise ValueError("Kosmos crop annotation has an invalid bounding box")
+                box = [box[0] + x_offset, box[1] + y_offset,
+                       box[2] + x_offset, box[3] + y_offset]
+                annotation = {**annotation, "bbox": box}
+                key = (box[1], box[0], tile_index, line_index)
+            else:
+                # No fabricated bounding box: retain every unlocalized line in
+                # crop order, anchored to the crop origin for stable ordering.
+                key = (y_offset, x_offset, tile_index, line_index)
+            records.append((key, text, annotation, tile_index))
+    records.sort(key=lambda record: record[0])
+    lines, annotations, mapping, accepted = [], [], [], []
+    for _, text, annotation, tile_index in records:
+        if annotation is not None:
+            box = annotation["bbox"]
+            duplicate = any(
+                old_tile != tile_index and old["text"] == annotation["text"]
+                and all(abs(a - b) <= 3 for a, b in zip(old["bbox"], box))
+                and min(old["bbox"][2], box[2]) > max(old["bbox"][0], box[0])
+                and min(old["bbox"][3], box[3]) > max(old["bbox"][1], box[1])
+                for old, old_tile in accepted
+            )
+            if duplicate:
+                continue
+            line_id = len(annotations)
+            annotation = {**annotation, "line_id": line_id}
+            annotations.append(annotation)
+            accepted.append((annotation, tile_index))
+            mapping.append(line_id)
+        else:
+            mapping.append(None)
+        lines.append(text)
+    return {"lines": lines, "original_annotated": annotations, "line_map": mapping}
+
+
+def _run_ocr_on_image_path_with_tiling(image_path, model, processor, device, dtype,
+                                     language="Unset", *, tile_axis="horizontal",
+                                     tile_count=2, overlap_ratio=0.03, should_stop_check=None):
+    if tile_axis not in ("horizontal", "vertical"):
+        raise ValueError("Kosmos tile axis must be horizontal or vertical")
+    if type(tile_count) is not int or tile_count < 2:
+        raise ValueError("Kosmos tile count must be an integer >= 2")
+    if type(overlap_ratio) not in (int, float) or not isfinite(overlap_ratio):
+        raise ValueError("Kosmos tile overlap must be finite")
+    overlap_ratio = max(0.0, min(float(overlap_ratio), 0.2))
+    _check_kosmos_cancellation(should_stop_check)
+    with PIL_Image.open(image_path) as source, ExitStack() as images:
+        base = source.convert("RGB")
+        images.callback(base.close)
+        width, height = base.size
+        length = height if tile_axis == "horizontal" else width
+        # Avoid empty or backwards crops for unusually small images; adaptive
+        # recovery skips impossible strategies rather than padding fake content.
+        if tile_count > length:
+            raise ValueError("Kosmos tile count exceeds image axis length")
+        overlap = int(length * overlap_ratio)
+        span = (length + tile_count - 1) // tile_count
+        results = []
+        for index in range(tile_count):
+            _check_kosmos_cancellation(should_stop_check)
+            start = index * span
+            end = min(length, (index + 1) * span)
+            # Use balanced boundaries for the whole strategy when ceil spans
+            # would leave an empty crop, preventing duplicated/missing coverage.
+            if (tile_count - 1) * span >= length:
+                start, end = index * length // tile_count, (index + 1) * length // tile_count
+            start = max(0, start - (overlap if index else 0))
+            end = min(length, end + (overlap if index < tile_count - 1 else 0))
+            box = (0, start, width, end) if tile_axis == "horizontal" else (start, 0, end, height)
+            with ExitStack() as tile_images:
+                crop = base.crop(box)
+                tile_images.callback(crop.close)
+                result = _run_ocr_on_pil_image(crop, model, processor, device, dtype, language)
+                if result.get("error"):
+                    raise RuntimeError(str(result["error"]))
+                # Fail malformed/out-of-crop boxes rather than storing bogus
+                # page coordinates or silently discarding recognized text.
+                for annotation in result.get("original_annotated") or []:
+                    bbox = annotation.get("bbox")
+                    if (not isinstance(bbox, (list, tuple)) or len(bbox) != 4
+                        or any(type(v) not in (int, float) or not isfinite(v) for v in bbox)
+                        or not (0 <= bbox[0] < bbox[2] <= crop.width
+                                and 0 <= bbox[1] < bbox[3] <= crop.height)):
+                        raise ValueError("Kosmos crop annotation lies outside its image")
+                results.append((result, box[:2]))
+            _check_kosmos_cancellation(should_stop_check)
+        return _merge_kosmos_tile_results(results)
+
+
+def _run_ocr_on_image_path_with_truncation_recovery(image_path, model, processor, device,
+                                                  dtype, language, reason, should_stop_check=None):
+    last_error = None
+    with PIL_Image.open(image_path) as image:
+        width, height = image.size
+    for axis, length in (("horizontal", height), ("vertical", width)):
+        for count in (2, 4, 8, 12):
+            _check_kosmos_cancellation(should_stop_check)
+            if count > length:
+                continue
+            logger.info("Kosmos truncation recovery: trying %s/%s for %s", axis, count, image_path)
+            try:
+                result = _run_ocr_on_image_path_with_tiling(
+                    image_path, model, processor, device, dtype, language,
+                    tile_axis=axis, tile_count=count, should_stop_check=should_stop_check)
+            except RuntimeError as error:
+                if not _is_kosmos_truncation_error(error):
+                    raise
+                last_error = error
+                continue
+            strategy = {"axis": axis, "tiles": count, "overlap_ratio": 0.03,
+                        "prompt": "<ocr>", "adaptive_attempts": True}
+            _check_kosmos_cancellation(should_stop_check)
+            diagnostics = result.setdefault("ocr_diagnostics", {
+                "engine": "kosmos-2.5", "status": "processed", "output_kind": "full_transcription"})
+            diagnostics["tile_strategy"] = strategy
+            diagnostics.setdefault("recovery_events", []).append({
+                "kind": "tiling", "reason": reason, "device": device,
+                "succeeded": True, "strategy": dict(strategy)})
+            return result
+    # No incomplete crop output escapes. The next semantic item adds the
+    # separately approved opt-in Markdown fallback at this boundary.
+    if last_error is not None:
+        raise last_error
+    raise RuntimeError(reason)
+
+
+def _run_kosmos_page(info, model, processor, device, dtype, language, page_index, total_pages,
+                     should_stop_check=None):
     """Keep unrecovered errors out of successful page results; retain causes."""
     page_token = set_page_id(str(info["page_id"]))
     try:
         logger.info(f"page OCR started: {info['image_path']}")
-        result = _run_ocr_on_image_path(info["image_path"], model, processor, device, dtype, language)
+        try:
+            result = _run_ocr_on_image_path(info["image_path"], model, processor, device, dtype, language)
+        except RuntimeError as error:
+            enabled = environ.get("TEXTUM_KOSMOS_TRUNCATION_RECOVERY", "1").strip() in {"1", "true", "yes", "on"}
+            if not enabled or not _is_kosmos_truncation_error(error):
+                raise
+            result = _run_ocr_on_image_path_with_truncation_recovery(
+                info["image_path"], model, processor, device, dtype, language,
+                str(error), should_stop_check)
         if result.get("error"):
             raise RuntimeError(str(result["error"]))
         result["page_id"] = info["page_id"]
         result["image_path"] = info["image_path"]
         logger.info(f"page OCR finished ({len(result.get('lines') or [])} line(s))")
         return result
+    except _KosmosCancelled:
+        return None
     except Exception as error:
         report_cuda_fault(error)
         raise RuntimeError(
@@ -362,7 +547,7 @@ class _KosmosJobModel:
     def page(self, info, language, page_index, total_pages):
         try:
             result = _run_kosmos_page(info, self.model, self.processor, self.device,
-                                      self.dtype, language, page_index, total_pages)
+                                      self.dtype, language, page_index, total_pages, self.should_stop_check)
         except Exception as error:
             report_cuda_fault(error)
             if self.device != "cuda" or not is_cuda_error(error):
@@ -384,20 +569,20 @@ class _KosmosJobModel:
             if not self.load(force_cpu=True) or self.stopped():
                 return None
             result = _run_kosmos_page(info, self.model, self.processor, self.device,
-                                      self.dtype, language, page_index, total_pages)
+                                      self.dtype, language, page_index, total_pages, self.should_stop_check)
         except Exception as error:
             report_cuda_fault(error)
             if self.stopped():
                 return None
             raise RuntimeError(f"{reason}; CPU retry failed: {error}") from error
-        if self.stopped():
+        if result is None or self.stopped():
             return None
-        result["ocr_diagnostics"] = {
+        diagnostics = result.setdefault("ocr_diagnostics", {
             "engine": "kosmos-2.5", "status": "processed",
             "output_kind": "full_transcription",
-            "recovery_events": [{"kind": "cpu_retry", "reason": reason,
-                                 "device": "cpu", "succeeded": True}],
-        }
+        })
+        diagnostics.setdefault("recovery_events", []).insert(0, {
+            "kind": "cpu_retry", "reason": reason, "device": "cpu", "succeeded": True})
         return result
 
     def empty_cuda_cache(self):

@@ -620,6 +620,7 @@ class KosmosErrorTests(unittest.TestCase):
         self.native_processor.batch_decode.assert_not_called()
 
     def test_truncation_all_modes_fails_current_page_without_cpu_retry(self):
+        self.enterContext(patch.dict(os.environ, {"TEXTUM_KOSMOS_TRUNCATION_RECOVERY": "0"}))
         self.generation_fixture(last_token=9)
         for entry in self.modes():
             self.loader.reset_mock()
@@ -628,6 +629,7 @@ class KosmosErrorTests(unittest.TestCase):
             self.loader.assert_called_once()  # Truncation is not CUDA failure.
 
     def test_truncated_second_page_actual_workers_fail_without_partial_save(self):
+        self.enterContext(patch.dict(os.environ, {"TEXTUM_KOSMOS_TRUNCATION_RECOVERY": "0"}))
         self.generation_fixture()
         generate = self.native_model.generate.side_effect
         def fail_second(**kwargs):
@@ -651,6 +653,331 @@ class KosmosErrorTests(unittest.TestCase):
             self.assertIn("page 2/2 page_id=1.2", failed[0][1])
             self.assertEqual(complete, [])
             save.assert_not_called()
+
+    def test_actual_tensor_generation_recovers_full_page_cap_with_crops(self):
+        self.enterContext(patch.dict(os.environ, {"TEXTUM_KOSMOS_TRUNCATION_RECOVERY": "1"}))
+        self.generation_fixture()
+        generate = self.native_model.generate.side_effect
+        def recognize(**kwargs):
+            output = generate(**kwargs)
+            if self.native_model.generate.call_count == 1:
+                output[0, -1] = 9
+            return output
+        self.native_model.generate.side_effect = recognize
+        self.post.return_value = {"lines": ["raw"], "original_annotated": [
+            {"line_id": 0, "text": "raw", "bbox": [0, 0, 12, 3]}]}
+        for entry in self.modes():
+            self.native_model.generate.reset_mock()
+            result = entry(self.path, self.directory, language="German")
+            self.assertEqual(self.native_model.generate.call_count, 4)
+            self.assertEqual(result[0]["lines"], ["raw", "raw"])
+            self.assertEqual(result[0]["original_annotated"][1]["bbox"], [0, 4, 12, 7])
+            self.assertEqual(result[0]["ocr_diagnostics"]["tile_strategy"]["tiles"], 2)
+            self.assertNotIn("ocr_diagnostics", result[1])
+            self.assertEqual(self.language.call_args.args[1], "German")
+
+
+class KosmosTilingTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.kosmos = importlib.import_module("app.modules.kosmos")
+
+    def setUp(self):
+        self.directory = self.enterContext(TemporaryDirectory(prefix="textum-kosmos-tiles-"))
+        self.path = os.path.join(self.directory, "generated.png")
+        with Image.new("RGB", (120, 120), "white") as image:
+            image.save(self.path)
+        self.model, self.processor = Mock(), Mock()
+        self.enterContext(patch.dict(os.environ, {"TEXTUM_KOSMOS_TRUNCATION_RECOVERY": "1"}))
+        self.enterContext(patch.object(resources, "_cuda_fault_reason", None))
+        self.ocr = self.enterContext(patch.object(self.kosmos, "_run_ocr_on_pil_image", return_value=self.regional()))
+
+    def truncation(self):
+        return RuntimeError("Kosmos generation likely truncated before completion: cap hit")
+
+    def regional(self, text="raw", bbox=None):
+        return {"lines": [f"=={text}=="], "original_annotated": [
+            {"text": text, "bbox": bbox or [1, 2, 10, 7], "line_id": 0}]}
+
+    def recover(self, stop=None):
+        return self.kosmos._run_ocr_on_image_path_with_truncation_recovery(
+            self.path, self.model, self.processor, "cpu", self.kosmos.float32,
+            "German", str(self.truncation()), stop)
+
+    def page(self, stop=None):
+        return self.kosmos._run_kosmos_page({"image_path": self.path, "page_id": "1.1"},
+            self.model, self.processor, "cpu", self.kosmos.float32, "German", 1, 1, stop)
+
+    def test_every_source_strategy_order_and_early_success(self):
+        strategies = [(axis, count) for axis in ("horizontal", "vertical") for count in (2, 4, 8, 12)]
+        for successful in range(len(strategies)):
+            attempts = []
+            def attempt(*args, **kwargs):
+                attempts.append((kwargs["tile_axis"], kwargs["tile_count"]))
+                if len(attempts) <= successful:
+                    raise self.truncation()
+                return self.regional()
+            with patch.object(self.kosmos, "_run_ocr_on_image_path_with_tiling", side_effect=attempt):
+                result = self.recover()
+            self.assertEqual(attempts, strategies[:successful + 1])
+            diagnostics = result["ocr_diagnostics"]
+            self.assertEqual((diagnostics["tile_strategy"]["axis"], diagnostics["tile_strategy"]["tiles"]), strategies[successful])
+            self.assertTrue(diagnostics["tile_strategy"]["adaptive_attempts"])
+            self.assertEqual(diagnostics["recovery_events"][0]["kind"], "tiling")
+            self.assertNotIn("error", diagnostics)
+
+    def test_real_crops_dimensions_offsets_and_language_for_all_strategies(self):
+        for axis in ("horizontal", "vertical"):
+            for count in (2, 4, 8, 12):
+                captured = []
+                def recognize(image, *args):
+                    captured.append((image, image.size))
+                    self.assertEqual(args[-1], "German")
+                    return self.regional()
+                self.ocr.side_effect = recognize
+                result = self.kosmos._run_ocr_on_image_path_with_tiling(
+                    self.path, self.model, self.processor, "cpu", None, "German", tile_axis=axis, tile_count=count)
+                self.assertEqual(len(captured), count)
+                self.assertEqual(len(result["lines"]), count)
+                self.assertEqual(result["line_map"], list(range(count)))
+                span = 120 // count
+                for index, annotation in enumerate(result["original_annotated"]):
+                    start = max(0, index * span - (3 if index else 0))
+                    expected = [1, start + 2, 10, start + 7] if axis == "horizontal" else [start + 1, 2, start + 10, 7]
+                    self.assertEqual(annotation["bbox"], expected)
+                    self.assertEqual(annotation["text"], "raw")
+                    self.assertTrue(all(0 <= coordinate <= 120 for coordinate in annotation["bbox"]))
+                for image, size in captured:
+                    with self.assertRaises(ValueError):
+                        image.getpixel((0, 0))
+
+    def test_overlap_dedupe_preserves_columns_same_tile_repeats_and_regionless_text(self):
+        first = {"lines": ["==same==", "same again"], "original_annotated": [
+            {"line_id": 0, "text": "same", "bbox": [1, 48, 20, 55]},
+            {"line_id": 1, "text": "same", "bbox": [60, 48, 80, 55]}]}
+        second = self.regional("same", [1, 1, 20, 8])
+        raw = {"lines": ["unlocalized", "unlocalized"], "original_annotated": []}
+        result = self.kosmos._merge_kosmos_tile_results([(first, (0, 0)), (second, (0, 47)), (raw, (0, 80))])
+        self.assertEqual(result["lines"], ["==same==", "same again", "unlocalized", "unlocalized"])
+        self.assertEqual(result["line_map"], [0, 1, None, None])
+        self.assertEqual(len(result["original_annotated"]), 2)
+        self.assertEqual(first["original_annotated"][1]["line_id"], 1)
+        result = self.kosmos._merge_kosmos_tile_results([(self.regional(), (0, 50)), (raw, (0, 0))])
+        self.assertEqual(result["line_map"], [None, None, 0])
+        self.assertEqual(result["lines"], ["unlocalized", "unlocalized", "==raw=="])
+
+    def test_no_text_only_or_same_y_dedupe(self):
+        result = self.kosmos._merge_kosmos_tile_results([
+            (self.regional("repeat"), (0, 0)), (self.regional("repeat"), (40, 0)),
+            (self.regional("repeat"), (0, 20))])
+        self.assertEqual(len(result["lines"]), 3)
+
+    def test_default_enabled_and_disable_flags_fail_before_crops(self):
+        self.ocr.side_effect = self.truncation()
+        for flag in ("0", "false", "off"):
+            with patch.dict(os.environ, {"TEXTUM_KOSMOS_TRUNCATION_RECOVERY": flag}), \
+                 patch.object(self.kosmos, "_run_ocr_on_image_path_with_tiling") as tiles:
+                with self.assertRaisesRegex(RuntimeError, "page_id=1.1.*likely truncated"):
+                    self.page()
+                tiles.assert_not_called()
+        with patch.dict(os.environ):
+            os.environ.pop("TEXTUM_KOSMOS_TRUNCATION_RECOVERY", None)
+            with patch.object(self.kosmos, "_run_ocr_on_image_path_with_tiling", return_value=self.regional()) as tiles:
+                self.assertEqual(self.page()["ocr_diagnostics"]["tile_strategy"]["tiles"], 2)
+                tiles.assert_called_once()
+
+    def test_only_generation_guard_errors_trigger_recovery(self):
+        for error in (ValueError("likely truncated"), RuntimeError("decoder failed"),
+                      RuntimeError("CUDA out of memory"), RuntimeError("unrelated likely truncated")):
+            self.ocr.side_effect = error
+            with patch.object(self.kosmos, "_run_ocr_on_image_path_with_tiling") as tiles:
+                with self.assertRaises(RuntimeError):
+                    self.page()
+                tiles.assert_not_called()
+        self.ocr.side_effect = RuntimeError("Input sequence too long for Kosmos context window: exhausted")
+        with patch.object(self.kosmos, "_run_ocr_on_image_path_with_tiling", return_value=self.regional()):
+            self.assertEqual(self.page()["ocr_diagnostics"]["recovery_events"][0]["kind"], "tiling")
+
+    def test_unrelated_crop_failure_stops_without_other_strategies(self):
+        for error in (OSError("decode failed"), RuntimeError("CUDA out of memory"), ValueError("bad box")):
+            with patch.object(self.kosmos, "_run_ocr_on_image_path_with_tiling", side_effect=error) as tiles:
+                with self.assertRaises(type(error)) as caught:
+                    self.recover()
+                self.assertIs(caught.exception, error)
+                self.assertEqual(tiles.call_count, 1)
+
+    def test_persistent_truncation_exhausts_strategies_and_raises_last_error(self):
+        error = self.truncation()
+        with patch.object(self.kosmos, "_run_ocr_on_image_path_with_tiling", side_effect=error) as tiles:
+            with self.assertRaises(RuntimeError) as caught:
+                self.recover()
+            self.assertIs(caught.exception, error)
+            self.assertEqual(tiles.call_count, 8)
+
+    def test_cancel_before_between_and_after_last_crop_discards_attempt(self):
+        for after in (0, 1, 2):
+            self.ocr.reset_mock()
+            self.ocr.side_effect = [self.truncation(), self.regional(), self.regional()]
+            result = self.page(lambda: self.ocr.call_count >= after + 1)
+            self.assertIsNone(result)
+            self.assertEqual(self.ocr.call_count, after + 1)
+            self.assertIsNone(log_context._page_id_var.get())
+        with patch.object(self.kosmos, "_run_ocr_on_image_path_with_tiling") as tiles:
+            with self.assertRaises(self.kosmos._KosmosCancelled):
+                self.recover(lambda: True)
+            tiles.assert_not_called()
+
+    def test_invalid_strategy_box_and_mapping_fail_not_silently_drop_text(self):
+        for kwargs in ({"tile_axis": "diagonal"}, {"tile_count": True}, {"tile_count": 1},
+                       {"tile_count": 121}, {"overlap_ratio": float("nan")}):
+            with self.assertRaises(ValueError):
+                self.kosmos._run_ocr_on_image_path_with_tiling(self.path, self.model, self.processor, "cpu", None, **kwargs)
+        self.ocr.return_value = self.regional(bbox=[1, 2, 200, 7])
+        with self.assertRaisesRegex(ValueError, "outside"):
+            self.recover()
+        with self.assertRaisesRegex(ValueError, "line_map"):
+            self.kosmos._merge_kosmos_tile_results([({**self.regional(), "line_map": [8]}, (0, 0))])
+
+    def test_tiny_images_skip_impossible_strategies_and_cover_axis(self):
+        with Image.new("RGB", (3, 3)) as image:
+            image.save(self.path)
+        self.ocr.return_value = {"lines": ["text"], "original_annotated": []}
+        result = self.recover()
+        self.assertEqual(result["lines"], ["text", "text"])
+        self.assertEqual(result["line_map"], [None, None])
+        self.ocr.side_effect = self.truncation()
+        with self.assertRaises(RuntimeError):
+            self.recover()
+        # Two valid axes, each stopping at its first truncated crop.
+        self.assertEqual(self.ocr.call_count, 4)
+
+    def test_real_workers_persist_mixed_maps_and_strategy_all_modes(self):
+        from PySide6.QtWidgets import QApplication
+        from app.models.job_result import load_job
+        with patch.dict(os.environ, {"QT_QPA_PLATFORM": "offscreen", "YOLO_CONFIG_DIR": self.directory}):
+            app = QApplication.instance() or QApplication([])
+            jobs = importlib.import_module("app.controller.job")
+        self.enterContext(patch.object(self.kosmos, "_load_kosmos_model_and_processor", return_value=(self.model, self.processor, "cpu", self.kosmos.float32)))
+        self.enterContext(patch.object(self.kosmos, "add_page_identifiers", return_value=[{"page_id": "1", "image_path": self.path}]))
+        for name in ("preprocess_single_image", "preprocess_image_folder", "preprocess_pdf_file"):
+            self.enterContext(patch.object(self.kosmos, name, return_value=[self.path]))
+        for input_type in ("single_image", "folder", "pdf"):
+            self.ocr.side_effect = [self.truncation(), {"lines": ["unlocalized"], "original_annotated": []}, self.regional()]
+            worker = jobs.JobWorker(input_type, input_type, self.path, os.path.join(self.directory, "jobs"), os.path.join(self.directory, "processed_images", input_type))
+            failed, completed = [], []
+            worker.failed.connect(lambda *args: failed.append(args))
+            worker.completed.connect(lambda *args: completed.append(args))
+            worker.run()
+            self.assertEqual(failed, [])
+            self.assertEqual(len(completed), 1)
+            page = load_job(os.path.join(self.directory, "jobs", f"{input_type}.json"))["pages"][0]
+            self.assertEqual(page["line_map"], [None, 0])
+            self.assertEqual(page["lines"], ["unlocalized", "==raw=="])
+            self.assertEqual(page["original_annotated"][0]["bbox"], [1, 59, 10, 64])
+            self.assertEqual(page["ocr_diagnostics"]["tile_strategy"]["tiles"], 2)
+
+    def test_cpu_retry_and_tiling_keep_both_events(self):
+        owner = self.kosmos._KosmosJobModel(None)
+        owner.model, owner.processor, owner.device, owner.dtype = self.model, self.processor, "cuda", self.kosmos.float16
+        def load(*, force_cpu=False):
+            self.assertTrue(force_cpu)
+            owner.model, owner.processor, owner.device, owner.dtype = self.model, self.processor, "cpu", self.kosmos.float32
+            return True
+        self.ocr.side_effect = [RuntimeError("CUDA out of memory"), self.truncation(), self.regional(), self.regional()]
+        with patch.object(owner, "load", side_effect=load), patch.object(self.kosmos, "safe_cuda_cleanup"):
+            result = owner.page({"page_id": "1", "image_path": self.path}, "German", 1, 1)
+        diagnostics = result["ocr_diagnostics"]
+        self.assertEqual([event["kind"] for event in diagnostics["recovery_events"]], ["cpu_retry", "tiling"])
+        self.assertEqual(diagnostics["tile_strategy"]["tiles"], 2)
+        self.assertTrue(all(event["device"] == "cpu" for event in diagnostics["recovery_events"]))
+
+    def test_fault_in_gpu_crop_restarts_full_page_on_cpu(self):
+        owner = self.kosmos._KosmosJobModel(None)
+        owner.model, owner.processor, owner.device, owner.dtype = self.model, self.processor, "cuda", self.kosmos.float16
+        def load(*, force_cpu=False):
+            owner.model, owner.processor, owner.device, owner.dtype = self.model, self.processor, "cpu", self.kosmos.float32
+            return True
+        captured = []
+        outputs = iter([self.truncation(), RuntimeError("CUDA out of memory"), self.regional()])
+        def recognize(image, *args):
+            captured.append((args[2], image.size))
+            result = next(outputs)
+            if isinstance(result, Exception):
+                raise result
+            return result
+        self.ocr.side_effect = recognize
+        with patch.object(owner, "load", side_effect=load), patch.object(self.kosmos, "safe_cuda_cleanup"):
+            result = owner.page({"page_id": "1", "image_path": self.path}, "Unset", 1, 1)
+        self.assertEqual(captured, [("cuda", (120, 120)), ("cuda", (120, 63)), ("cpu", (120, 120))])
+        self.assertEqual([event["kind"] for event in result["ocr_diagnostics"]["recovery_events"]], ["cpu_retry"])
+
+    def test_uneven_tiny_crop_boundaries_preserve_every_pixel(self):
+        for axis in ("horizontal", "vertical"):
+            image = Image.new("RGB", (13, 13))
+            for x in range(13):
+                for y in range(13):
+                    image.putpixel((x, y), (x if axis == "vertical" else y, 0, 0))
+            image.save(self.path)
+            image.close()
+            for count in (2, 4, 8, 12):
+                pixels = []
+                def recognize(crop, *args):
+                    pixels.extend(pixel[0] for pixel in crop.getdata())
+                    return {"lines": ["raw"], "original_annotated": []}
+                self.ocr.side_effect = recognize
+                self.kosmos._run_ocr_on_image_path_with_tiling(self.path, self.model, self.processor, "cpu", None,
+                    tile_axis=axis, tile_count=count, overlap_ratio=0)
+                self.assertEqual(set(pixels), set(range(13)))
+                self.assertEqual(len(pixels), 13 * 13)
+
+    def test_failed_crop_is_closed_and_no_partial_merge(self):
+        images = []
+        def recognize(crop, *args):
+            images.append(crop)
+            if len(images) == 2:
+                raise OSError("second crop failed")
+            return self.regional()
+        self.ocr.side_effect = recognize
+        with patch.object(self.kosmos, "_merge_kosmos_tile_results") as merge:
+            with self.assertRaisesRegex(OSError, "second crop failed"):
+                self.recover()
+            merge.assert_not_called()
+        self.assertEqual(len(images), 2)
+        for image in images:
+            with self.assertRaises(ValueError):
+                image.getpixel((0, 0))
+
+    def test_enabled_recovery_workers_never_save_failed_or_cancelled_attempts(self):
+        from PySide6.QtWidgets import QApplication
+        with patch.dict(os.environ, {"QT_QPA_PLATFORM": "offscreen", "YOLO_CONFIG_DIR": self.directory}):
+            app = QApplication.instance() or QApplication([])
+            jobs = importlib.import_module("app.controller.job")
+        self.enterContext(patch.object(self.kosmos, "_load_kosmos_model_and_processor", return_value=(self.model, self.processor, "cpu", self.kosmos.float32)))
+        self.enterContext(patch.object(self.kosmos, "add_page_identifiers", return_value=[{"page_id": "1", "image_path": self.path}]))
+        for name in ("preprocess_single_image", "preprocess_image_folder", "preprocess_pdf_file"):
+            self.enterContext(patch.object(self.kosmos, name, return_value=[self.path]))
+        for input_type in ("single_image", "folder", "pdf"):
+            for outcome in ("exhausted", "cancelled"):
+                worker = jobs.JobWorker(input_type, input_type, self.path, os.path.join(self.directory, "jobs"), os.path.join(self.directory, "processed_images", input_type))
+                failed, completed, captured = [], [], []
+                worker.failed.connect(lambda *args: failed.append(args))
+                worker.completed.connect(lambda *args: completed.append(args))
+                def recognize(image, *args):
+                    captured.append(image)
+                    if outcome == "exhausted" or len(captured) == 1:
+                        raise self.truncation()
+                    worker.stop()
+                    return self.regional()
+                self.ocr.side_effect = recognize
+                with patch.object(jobs, "save_job") as save:
+                    worker.run()
+                    save.assert_not_called()
+                # Existing worker lifecycle emits completed on cancellation;
+                # controller preserves cancelled status and no result is saved.
+                self.assertEqual(len(completed), 0 if outcome == "exhausted" else 1)
+                self.assertEqual(len(failed), 1 if outcome == "exhausted" else 0)
+                self.assertEqual(len(captured), 9 if outcome == "exhausted" else 2)
+                self.assertFalse(os.path.exists(os.path.join(self.directory, "jobs", f"{input_type}.json")))
 
 
 if __name__ == "__main__":

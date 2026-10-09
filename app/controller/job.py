@@ -247,7 +247,8 @@ class JobWorker(QThread):
             logger.debug(f"writing results to disk (RAM: {mem_before_write:.1f}MB)")
             
             # Wrap raw OCR page list into the v2 schema.
-            # Each page is freshly OCR'd (no user edits) so line_map is identity.
+            # Most fresh OCR has an identity map. Mixed regional/regionless
+            # crop results supply an explicit map, validated by save_job below.
             pages_v2 = []
             for page in result:
                 if page.get("error"):
@@ -268,6 +269,8 @@ class JobWorker(QThread):
                     original_annotated=oa,
                 )
                 p["done"] = bool(page.get("done"))
+                if "line_map" in page:
+                    p["line_map"] = page["line_map"]
                 p["ocr_diagnostics"] = diagnostics
                 pages_v2.append(p)
 

@@ -207,8 +207,8 @@ before/after reloading and retrying, including cancellable model-lock waits.
 OOM changes only that job; poisoned CUDA contexts retain process CPU mode and
 the restart notice. CPU loaders/inference/cleanup bypass application CUDA
 queries and operations. Initial model-load failures and already-CPU failures
-remain fail-fast, matching the source retry boundary. Truncation recovery is a
-later integration item. Real CUDA/Windows/model parity is still unverified.
+remain fail-fast, matching the source retry boundary. Real CUDA/Windows/model
+parity is still unverified.
 
 Kosmos now limits generation to the configured text context minus input tokens
 and one-token headroom. It rejects an effectively exhausted budget (one token
@@ -222,8 +222,26 @@ postprocessing or result saving. Generation-config EOS overrides model fallback
 IDs; unknown EOS at the cap is treated as likely truncation. Structured output
 sequences and token shapes/types are checked. Below-cap output keeps the source
 heuristic, not a proof of complete OCR. Truncation is not a CUDA retry trigger;
-adaptive tiling and optional Markdown recovery remain later items. Real model,
-CUDA/Windows, OCR-quality and packaged parity are still unverified.
+adaptive tiling handles these guard errors separately from device recovery.
+
+Tiling recovery is enabled by default; set `TEXTUM_KOSMOS_TRUNCATION_RECOVERY=0`
+to disable it. It tries horizontal splits of 2, 4, 8 and 12, then vertical
+splits of 2, 4, 8 and 12, with 3% page-axis overlap. Impossible strategies on
+tiny images are skipped. The first successful strategy wins; unrelated errors
+stop recovery, and exhausting the strategies fails without saving partial text.
+Fine strategies can be expensive: every crop runs OCR using the current model.
+
+Merged annotations use page coordinates and stable top-to-bottom/left-to-right
+ordering. Only near-identical boxes with matching raw text from different crops
+are deduplicated, preserving repeated text in distinct columns or lines. Text
+without boxes is retained in crop order anchored to crop origins, without
+inventing coordinates or text-only deduplication. Editable language markers,
+immutable raw annotations and explicit line maps survive worker persistence.
+The selected strategy and recovery event are recorded in v2 diagnostics, along
+with CPU retry events if applicable. Cancellation is checked between crops and
+attempts; unfinished recovery is discarded. Optional Markdown recovery remains
+R-13. Real-model completeness/quality, CUDA/Windows and packaged parity are still
+unverified; successful EOS/crop recovery is not proof of perfect transcription.
 
 - https://huggingface.co/microsoft/kosmos-2.5
 - location: `resources/models/kosmos-2.5/`
