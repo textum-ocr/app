@@ -24,6 +24,8 @@ R-18 (2026-10-09) edits only existing `app/controller/job.py`, `app/views/job_co
 
 R-10 (2026-10-09) edits only existing `app/modules/preprocessing.py`, creates the already-proposed `tests/test_pdf_render_budget.py`, and updates README/five status docs. Budget/math helpers remain inside preprocessing; no new source helper or caller/schema/settings/dependency change is needed. All 255 tests pass. Generated PDF/JPEG fixtures are temporary only; no historical image, model asset, old preprocessing snapshot or pickle path is restored. Per-page bounds are not a whole-document memory guarantee. Next: R-11.
 
+R-11 (2026-10-09) edits only existing `app/modules/kosmos.py`, `tests/test_kosmos_recovery.py`, README and these five status documents. Budget/EOS helpers remain within Kosmos; no new file, model/caller/schema/settings/dependency change or old patch restoration. Sixteen guard methods bring the suite to 271 passing cases, with actual CPU tensors/config and worker routes but offline model doubles. The R-21 stage double is adjusted only to supply native token output under the new guard. Generated inputs/settings/results remain temporary; no real weights/CUDA/Windows/quality/package parity is claimed. Next: R-12.
+
 Sections 1–3 are the proposed source-file scope. Test/helper names are proposed, not facts already frozen by implemented code. Do not silently add files outside this manifest: document the reason and ask before expanding it. Existing files must be edited selectively, never replaced with old branch snapshots. No tracked file deletion or rename is currently planned.
 
 ## 1. Existing tracked files expected to be modified

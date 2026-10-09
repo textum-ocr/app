@@ -163,7 +163,7 @@ class KosmosErrorTests(unittest.TestCase):
                 processor = Mock(side_effect=lambda **kwargs: step("encode", {"height": 8, "width": 12, "input_ids": tensor, "flattened_patches": tensor}))
                 processor.batch_decode.side_effect = lambda *args, **kwargs: step("decode", ["text"])
                 embedding = SimpleNamespace(padding_idx=0, weights=SimpleNamespace(size=lambda axis: 10000))
-                model = SimpleNamespace(text_model=SimpleNamespace(model=SimpleNamespace(embed_positions=embedding)), generate=lambda **kwargs: step("generate", "tokens"))
+                model = SimpleNamespace(text_model=SimpleNamespace(model=SimpleNamespace(embed_positions=embedding)), generate=lambda **kwargs: step("generate", resources.torch.tensor([[1, 1, 2]])))
                 with patch.object(self.kosmos, "post_process_kosmos", side_effect=lambda *args: step("postprocess", self.success())), \
                      patch.object(self.kosmos, "apply_language_processing", side_effect=lambda *args: step("language", self.success())):
                     with self.assertRaises(ValueError) as caught:
@@ -463,6 +463,193 @@ class KosmosErrorTests(unittest.TestCase):
             self.assertEqual(len(failed), 1)
             self.assertEqual(completed, [])
             self.assertIn("page_id=1.2", failed[0][1])
+            save.assert_not_called()
+
+    def generation_fixture(self, *, context=8, input_len=2, last_token=2, at_cap=True, eos=2):
+        """Actual CPU tensors through encoding/transfer/generation/decode boundaries."""
+        torch = resources.torch
+        self.input_ids = torch.ones((1, input_len), dtype=torch.int64)
+        self.generation_inputs = {
+            "height": 8, "width": 12, "input_ids": self.input_ids,
+            "flattened_patches": torch.ones((1, 2, 3), dtype=torch.float32),
+            "extra_float": torch.ones((1, 2), dtype=torch.float64),
+            "bfloat_pixels": torch.ones((1, 2), dtype=torch.bfloat16),
+            "attention_mask": torch.ones((1, input_len), dtype=torch.int64),
+            "optional": None,
+        }
+        self.native_processor = Mock(side_effect=lambda **kwargs: dict(self.generation_inputs))
+        self.native_processor.batch_decode.return_value = ["recognized"]
+        self.embedding = SimpleNamespace(padding_idx=0, offset=2, embedding_dim=4,
+                                         weights=SimpleNamespace(size=lambda axis: 10000), make_weights=Mock())
+        def generate(**kwargs):
+            count = kwargs["max_new_tokens"] if at_cap else max(0, kwargs["max_new_tokens"] - 1)
+            result = torch.ones((1, input_len + count), dtype=torch.int64)
+            result[0, -1] = last_token
+            return result
+        self.native_model = SimpleNamespace(config=SimpleNamespace(text_config=SimpleNamespace(max_position_embeddings=context, eos_token_id=eos)),
+                                             generation_config=SimpleNamespace(eos_token_id=eos),
+                                             text_model=SimpleNamespace(model=SimpleNamespace(embed_positions=self.embedding)),
+                                             generate=Mock(side_effect=generate))
+        self.post = self.enterContext(patch.object(self.kosmos, "post_process_kosmos", return_value=self.success()))
+        self.language = self.enterContext(patch.object(self.kosmos, "apply_language_processing", side_effect=lambda result, language: result))
+        self.loader.return_value = (self.native_model, self.native_processor, "cpu", self.kosmos.float32)
+        self.enterContext(patch.object(self.kosmos, "_run_ocr_on_pil_image", new=self.real_inference))
+
+    def native_page(self, dtype=None):
+        with Image.new("RGB", (12, 8)) as image:
+            return self.real_inference(image, self.native_model, self.native_processor, "cpu", dtype or self.kosmos.float32, "German")
+
+    def test_generation_budget_uses_actual_nested_context_and_one_token_headroom(self):
+        self.generation_fixture(context=8, input_len=2)
+        self.native_page()
+        self.assertEqual(self.native_model.generate.call_args.kwargs["max_new_tokens"], 5)
+        self.assertEqual(self.language.call_args.args[1], "German")
+
+    def test_config_context_variants_and_fallback(self):
+        tokens = resources.torch.ones((1, 2), dtype=resources.torch.int64)
+        cases = [(None, 4096), ({}, 4096), ({"max_position_embeddings": 20}, 20),
+                 ({"text_config": {"max_position_embeddings": 10}, "max_position_embeddings": 20}, 10),
+                 (SimpleNamespace(text_config=SimpleNamespace(), max_position_embeddings=12), 12)]
+        for config, limit in cases:
+            model = SimpleNamespace(config=config)
+            self.assertEqual(self.kosmos._kosmos_generation_budget(model, tokens), (2, limit, limit - 3))
+        from transformers import Kosmos2_5Config
+        self.assertEqual(self.kosmos._kosmos_generation_budget(SimpleNamespace(config=Kosmos2_5Config()), tokens), (2, 4096, 4093))
+
+    def test_invalid_context_limits_fail_instead_of_inventing_a_budget(self):
+        self.generation_fixture()
+        for limit in (0, -1, True, 8.5, "8", float("inf")):
+            self.native_model.config.text_config.max_position_embeddings = limit
+            with self.assertRaisesRegex(ValueError, "positive integer"):
+                self.native_page()
+        self.native_model.generate.assert_not_called()
+
+    def test_exhausted_context_does_not_generate_or_decode(self):
+        self.generation_fixture(context=3, input_len=2)
+        with self.assertRaisesRegex(RuntimeError, "Input sequence too long.*input_len=2.*max_positions=3"):
+            self.native_page()
+        self.native_model.generate.assert_not_called()
+        self.native_processor.batch_decode.assert_not_called()
+        for dtype in (resources.torch.float32, resources.torch.complex64, resources.torch.bool):
+            self.generation_inputs["input_ids"] = resources.torch.ones((1, 2), dtype=dtype)
+            with self.assertRaisesRegex(ValueError, "integer tokens"):
+                self.native_page()
+
+    def test_single_remaining_generation_token_keeps_source_exhaustion_guard(self):
+        self.generation_fixture(context=4, input_len=2)
+        with self.assertRaisesRegex(RuntimeError, "Input sequence too long"):
+            self.native_page()
+        self.native_model.generate.assert_not_called()
+
+    def test_terminal_eos_at_cap_is_complete(self):
+        self.generation_fixture(last_token=2)
+        self.assertEqual(self.native_page()["original_annotated"], self.success()["original_annotated"])
+        self.native_processor.batch_decode.assert_called_once()
+
+    def test_hit_cap_without_eos_fails_before_decode_or_postprocessing(self):
+        self.generation_fixture(last_token=9)
+        with self.assertRaisesRegex(RuntimeError, "likely truncated.*generated_new_tokens=5.*max_new_tokens=5.*input_len=2.*max_positions=8"):
+            self.native_page()
+        self.native_processor.batch_decode.assert_not_called()
+        self.post.assert_not_called()
+        self.language.assert_not_called()
+        self.assertIsNone(resources.cuda_fault_reason())
+
+    def test_unknown_eos_at_cap_is_not_silently_accepted(self):
+        self.generation_fixture(eos=None)
+        with self.assertRaisesRegex(RuntimeError, "eos_ids=unknown"):
+            self.native_page()
+
+    def test_below_cap_keeps_source_nontruncation_policy(self):
+        self.generation_fixture(eos=None, last_token=9, at_cap=False)
+        self.native_page()
+        self.native_processor.batch_decode.assert_called_once()
+
+    def test_effective_generation_eos_overrides_model_eos_and_supports_multiple_ids(self):
+        self.generation_fixture(last_token=3, eos=3)
+        self.native_model.generation_config.eos_token_id = [2, 4]
+        with self.assertRaisesRegex(RuntimeError, "likely truncated"):
+            self.native_page()
+        self.native_model.generation_config.eos_token_id = [2, 3]
+        self.native_page()
+        self.native_model.generation_config = None
+        self.assertEqual(self.kosmos._get_eos_token_ids(self.native_model), {3})
+        self.native_model.config = {"eos_token_id": 7}
+        self.assertEqual(self.kosmos._get_eos_token_ids(self.native_model), {7})
+        self.native_model.generation_config = {"eos_token_id": [True, -1, "3", 2.5]}
+        self.assertEqual(self.kosmos._get_eos_token_ids(self.native_model), set())
+
+    def test_dtype_conversion_preserves_integer_tokens_masks_and_casts_all_floats(self):
+        self.generation_fixture()
+        self.native_page(dtype=self.kosmos.float16)
+        inputs = self.native_model.generate.call_args.kwargs
+        self.assertEqual(inputs["input_ids"].dtype, resources.torch.int64)
+        self.assertEqual(inputs["attention_mask"].dtype, resources.torch.int64)
+        self.assertEqual(inputs["flattened_patches"].dtype, self.kosmos.float16)
+        self.assertEqual(inputs["extra_float"].dtype, self.kosmos.float16)
+        self.assertEqual(inputs["bfloat_pixels"].dtype, self.kosmos.float16)
+        self.assertIsNone(inputs["optional"])
+        self.available.assert_not_called()
+        self.cache.assert_not_called()
+
+    def test_position_embedding_workaround_uses_bounded_budget(self):
+        self.generation_fixture(context=10)
+        self.embedding.weights.size = lambda axis: 3
+        self.native_page()
+        self.embedding.make_weights.assert_called_once_with(12, 4, 0)
+
+    def test_structured_generation_outputs_are_checked_and_decoded(self):
+        self.generation_fixture()
+        self.native_model.generate.side_effect = None
+        sequences = resources.torch.tensor([[1, 1, 3, 2]])
+        self.native_model.generate.return_value = SimpleNamespace(sequences=sequences)
+        self.native_page()
+        self.assertIs(self.native_processor.batch_decode.call_args.args[0], sequences)
+
+    def test_malformed_generated_tokens_cannot_bypass_truncation_checks(self):
+        self.generation_fixture()
+        self.native_model.generate.side_effect = None
+        for tokens in (resources.torch.ones(3, dtype=resources.torch.int64),
+                       resources.torch.ones((1, 1), dtype=resources.torch.int64),
+                       resources.torch.ones((1, 7), dtype=resources.torch.float32),
+                       resources.torch.ones((1, 4), dtype=resources.torch.bool),
+                       resources.torch.ones((1, 4), dtype=resources.torch.complex64)):
+            self.native_model.generate.return_value = tokens
+            with self.assertRaises(ValueError):
+                self.native_page()
+        self.native_processor.batch_decode.assert_not_called()
+
+    def test_truncation_all_modes_fails_current_page_without_cpu_retry(self):
+        self.generation_fixture(last_token=9)
+        for entry in self.modes():
+            self.loader.reset_mock()
+            with self.assertRaisesRegex(RuntimeError, "page 1/2 page_id=1.1.*likely truncated"):
+                entry(self.path, self.directory)
+            self.loader.assert_called_once()  # Truncation is not CUDA failure.
+
+    def test_truncated_second_page_actual_workers_fail_without_partial_save(self):
+        self.generation_fixture()
+        generate = self.native_model.generate.side_effect
+        def fail_second(**kwargs):
+            output = generate(**kwargs)
+            if log_context._page_id_var.get() == "1.2":
+                output[0, -1] = 9
+            return output
+        self.native_model.generate.side_effect = fail_second
+        from PySide6.QtWidgets import QApplication
+        with patch.dict(os.environ, {"QT_QPA_PLATFORM": "offscreen", "YOLO_CONFIG_DIR": self.directory}):
+            app = QApplication.instance() or QApplication([])
+            jobs = importlib.import_module("app.controller.job")
+        for input_type in ("single_image", "folder", "pdf"):
+            worker = jobs.JobWorker(input_type, input_type, self.path, os.path.join(self.directory, "jobs"), os.path.join(self.directory, "processed_images", input_type))
+            failed, complete = [], []
+            worker.failed.connect(lambda *args: failed.append(args))
+            worker.completed.connect(lambda *args: complete.append(args))
+            with patch.object(jobs, "save_job") as save:
+                worker.run()
+            self.assertEqual(len(failed), 1)
+            self.assertIn("page 2/2 page_id=1.2", failed[0][1])
+            self.assertEqual(complete, [])
             save.assert_not_called()
 
 

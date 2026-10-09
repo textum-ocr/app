@@ -210,6 +210,21 @@ queries and operations. Initial model-load failures and already-CPU failures
 remain fail-fast, matching the source retry boundary. Truncation recovery is a
 later integration item. Real CUDA/Windows/model parity is still unverified.
 
+Kosmos now limits generation to the configured text context minus input tokens
+and one-token headroom. It rejects an effectively exhausted budget (one token
+or less); missing context metadata uses the source 4096 fallback, while invalid
+known limits fail explicitly. The existing positional-embedding workaround is
+retained with bounded sizing. Integer tokens/masks keep their dtype; floating
+inputs convert to model dtype.
+
+Hitting the output cap without a terminal effective EOS fails before decoding,
+postprocessing or result saving. Generation-config EOS overrides model fallback
+IDs; unknown EOS at the cap is treated as likely truncation. Structured output
+sequences and token shapes/types are checked. Below-cap output keeps the source
+heuristic, not a proof of complete OCR. Truncation is not a CUDA retry trigger;
+adaptive tiling and optional Markdown recovery remain later items. Real model,
+CUDA/Windows, OCR-quality and packaged parity are still unverified.
+
 - https://huggingface.co/microsoft/kosmos-2.5
 - location: `resources/models/kosmos-2.5/`
 - size: ~5GB

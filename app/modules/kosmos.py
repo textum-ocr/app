@@ -1,10 +1,11 @@
 from os import environ, getpid
 from typing import List, Dict, Any, Optional
 from torch.cuda import is_available as cuda_is_available, empty_cache as cuda_empty_cache
-from torch import float16, float32, no_grad
+from torch import float16, float32, no_grad, bool as torch_bool
 from PIL import Image as PIL_Image
 import logging
 from threading import Lock
+from numbers import Integral
 from app.utils.resource_path import get_resource_path
 from app.utils.model_lock import acquire_model_lock_with_cancellation
 from app.utils.gpu_resource_manager import (
@@ -169,6 +170,62 @@ def _run_ocr_on_image_path(image_path: str, model, processor, device: str, dtype
             logger.debug("_run_ocr_on_image_path: closed and deleted PIL image")
 
 
+def _config_value(config, key):
+    return config.get(key) if isinstance(config, dict) else getattr(config, key, None)
+
+
+def _kosmos_generation_budget(model, input_ids):
+    shape = input_ids.shape
+    if len(shape) != 2 or shape[0] != 1 or shape[1] <= 0:
+        raise ValueError("Kosmos input_ids must contain one nonempty token sequence")
+    if (hasattr(input_ids, "is_floating_point") and input_ids.is_floating_point()
+        or hasattr(input_ids, "is_complex") and input_ids.is_complex()
+        or getattr(input_ids, "dtype", None) == torch_bool):
+        raise ValueError("Kosmos input_ids must use integer tokens")
+    input_len = int(shape[1])
+    config = getattr(model, "config", None)
+    limit = _config_value(_config_value(config, "text_config"), "max_position_embeddings")
+    if limit is None:
+        limit = _config_value(config, "max_position_embeddings")
+    if limit is None:
+        limit = 4096  # Richard's fallback when no context limit is supplied.
+    if isinstance(limit, bool) or not isinstance(limit, Integral) or limit <= 0:
+        raise ValueError("Kosmos max_position_embeddings must be a positive integer")
+    max_positions = int(limit)
+    max_new_tokens = max_positions - input_len - 1  # One-token headroom.
+    if max_new_tokens <= 1:  # Preserve Richard's effectively-exhausted guard too.
+        raise RuntimeError(
+            f"Input sequence too long for Kosmos context window: input_len={input_len}, "
+            f"max_positions={max_positions}, headroom=1"
+        )
+    return input_len, max_positions, max_new_tokens
+
+
+def _get_eos_token_ids(model):
+    config = getattr(model, "config", None)
+    # generate() uses generation_config first; accepting an overridden model
+    # EOS here could incorrectly declare a cap-exhausted sequence complete.
+    for owner in (getattr(model, "generation_config", None),
+                  _config_value(config, "text_config"), config):
+        value = _config_value(owner, "eos_token_id")
+        if value is not None:
+            values = value if isinstance(value, (list, tuple, set)) else [value]
+            return {int(token) for token in values
+                    if isinstance(token, Integral) and not isinstance(token, bool) and token >= 0}
+    return set()
+
+
+def _is_likely_truncated(generated_ids, input_len, max_new_tokens, eos_token_ids):
+    shape = generated_ids.shape
+    if len(shape) != 2 or shape[0] != 1 or shape[1] < input_len:
+        raise ValueError("Kosmos generated tokens must contain one sequence including the input prefix")
+    if generated_ids.is_floating_point() or generated_ids.is_complex() or generated_ids.dtype == torch_bool:
+        raise ValueError("Kosmos generated tokens must use integer token IDs")
+    if int(shape[1]) - input_len < max_new_tokens:
+        return False
+    return int(generated_ids[0, -1].item()) not in eos_token_ids
+
+
 def _run_ocr_on_pil_image(image: PIL_Image.Image, model, processor, device: str, dtype, language: str = "Unset") -> Dict[str, Any]:
     inputs = None
     generated_ids = None
@@ -182,9 +239,13 @@ def _run_ocr_on_pil_image(image: PIL_Image.Image, model, processor, device: str,
         raw_width, raw_height = image.size
         scale_height = raw_height / height
         scale_width = raw_width / width
+        input_len, max_positions, max_new_tokens = _kosmos_generation_budget(model, inputs["input_ids"])
+        logger.debug("Kosmos generation budget: input_len=%s, max_positions=%s, max_new_tokens=%s", input_len, max_positions, max_new_tokens)
         ensure_device_usable(device)
         inputs = {k: v.to(device) if v is not None else None for k, v in inputs.items()}
-        inputs["flattened_patches"] = inputs["flattened_patches"].to(dtype)
+        for key, value in inputs.items():
+            if value is not None and hasattr(value, "is_floating_point") and value.is_floating_point():
+                inputs[key] = value.to(dtype)
 
         # Workaround for a bug in transformers' Kosmos2_5TextSinusoidalPositionalEmbedding:
         # the resize guard in forward() computes max_pos using past_key_values_length=0 (hardcoded
@@ -192,8 +253,7 @@ def _run_ocr_on_pil_image(image: PIL_Image.Image, model, processor, device: str,
         # absolute indices into the full sequence and grow past the initial table size of 4098 after
         # ~2044 generated tokens, causing an "index out of range in self" IndexError.
         # Fix: pre-expand the table here to cover prompt length + max_new_tokens before generation.
-        max_new_tokens = 4096
-        _max_seq = inputs["input_ids"].shape[1] + max_new_tokens
+        _max_seq = input_len + max_new_tokens
         # modify embed positions in place
         _embed_pos = model.text_model.model.embed_positions
         _required_size = _max_seq + _embed_pos.padding_idx + 1
@@ -210,6 +270,18 @@ def _run_ocr_on_pil_image(image: PIL_Image.Image, model, processor, device: str,
         with no_grad():
             ensure_device_usable(device)
             generated_ids = model.generate(**inputs, max_new_tokens=max_new_tokens)
+        # Support Hugging Face's optional structured generation return too.
+        if hasattr(generated_ids, "sequences"):
+            generated_ids = generated_ids.sequences
+        ensure_device_usable(device)
+        eos_ids = _get_eos_token_ids(model)
+        if _is_likely_truncated(generated_ids, input_len, max_new_tokens, eos_ids):
+            raise RuntimeError(
+                "Kosmos generation likely truncated before completion: "
+                f"generated_new_tokens={int(generated_ids.shape[1]) - input_len}, "
+                f"max_new_tokens={max_new_tokens}, input_len={input_len}, "
+                f"max_positions={max_positions}, eos_ids={sorted(eos_ids) if eos_ids else 'unknown'}"
+            )
         
         generated_text = processor.batch_decode(generated_ids, skip_special_tokens=True)
         output = post_process_kosmos(generated_text[0], scale_height, scale_width)
