@@ -7,6 +7,8 @@ from typing import Tuple, List
 from PIL import Image as PIL_Image
 from fitz import open as fitz_open # pymupdf
 from fitz import csRGB as fitz_csRGB
+from fitz import Matrix as fitz_Matrix
+import math
 import logging
 
 logger = logging.getLogger("Preprocessing")
@@ -485,19 +487,83 @@ def preprocess_image_folder(folder_path: str, output_dir: str, double_pages: boo
     files = _list_image_files(folder_path)
     return preprocess_images(files, output_dir, double_pages, selected_rotation=selected_rotation)
 
+def _pdf_render_budget():
+    value = os.environ.get("TEXTUM_PDF_RENDER_MAX_PIXELS", "80000000")
+    try:
+        budget = int(value)
+    except (ValueError, TypeError) as error:
+        raise ValueError("TEXTUM_PDF_RENDER_MAX_PIXELS must be a positive integer") from error
+    if budget <= 0:
+        raise ValueError("TEXTUM_PDF_RENDER_MAX_PIXELS must be a positive integer")
+    return budget
+
+
+def _pdf_render_matrix(rect, dpi, budget):
+    """Keep requested DPI or find a bounded uniform MuPDF raster transform.
+
+    Use MuPDF's integer bounding box, not rounded continuous area. There is no
+    72-DPI floor and no exception path that falls back to an unbounded render.
+    """
+    if not all(math.isfinite(value) for value in (*rect, rect.width, rect.height)) or rect.width <= 0 or rect.height <= 0:
+        raise ValueError("PDF page has invalid or empty geometry")
+    if any(abs(value) >= 2_147_483_647 for value in rect):
+        raise ValueError("PDF page geometry exceeds the renderer coordinate range")
+
+    def pixels(scale):
+        mapped = rect * fitz_Matrix(scale, scale)
+        if not all(math.isfinite(value) and abs(value) < 2_147_483_647 for value in mapped):
+            return math.inf
+        bounds = mapped.irect
+        return bounds.width * bounds.height if bounds.width > 0 and bounds.height > 0 else 0
+
+    requested = dpi / 72.0
+    count = pixels(requested)
+    if 0 < count <= budget:
+        return None  # Preserve the existing get_pixmap(dpi=...) call exactly.
+    # Logs avoid overflow in the area of extreme page metadata.
+    candidate = math.exp(min(math.log(requested), (math.log(budget) - math.log(rect.width) - math.log(rect.height)) / 2))
+    count = pixels(candidate)
+    if count > budget:
+        low, high = 0.0, candidate
+        for _ in range(80):
+            middle = (low + high) / 2
+            if pixels(middle) <= budget:
+                low = middle
+            else:
+                high = middle
+        candidate = low
+        count = pixels(candidate)
+    if not 0 < count <= budget:
+        raise ValueError("PDF geometry cannot produce a nonempty raster within the pixel budget")
+    return fitz_Matrix(candidate, candidate)
+
+
 def preprocess_pdf_file(pdf_path: str, output_dir: str, double_pages: bool = False, dpi: int = 500, selected_rotation: int = 0) -> List[str]:
     """preprocess a PDF file by extracting pages and optionally splitting double pages"""
+    if isinstance(dpi, bool) or not isinstance(dpi, int) or not 0 < dpi <= 2_147_483_647:
+        raise ValueError("PDF DPI must be a positive 32-bit integer")
+    budget = _pdf_render_budget()
     output_dir = Path(output_dir)
     output_dir.mkdir(parents=True, exist_ok=True)
     
     # extract pdf pages as numpy arrays
     pdf_pages = []
     with fitz_open(pdf_path) as doc:
-        for page in doc:
-            pix = page.get_pixmap(dpi=dpi, colorspace=fitz_csRGB, alpha=False)
-            image = PIL_Image.frombytes("RGB", (pix.width, pix.height), pix.samples)
-            # convert PIL to numpy array for preprocessing
-            pdf_pages.append(np.array(image))
+        for index, page in enumerate(doc, start=1):
+            try:
+                matrix = _pdf_render_matrix(page.rect, dpi, budget)
+                if matrix is None:
+                    pix = page.get_pixmap(dpi=dpi, colorspace=fitz_csRGB, alpha=False)
+                else:
+                    logger.warning("PDF page %s: reducing requested DPI %s to scale %.8g for pixel budget %s", index, dpi, matrix.a, budget)
+                    pix = page.get_pixmap(matrix=matrix, colorspace=fitz_csRGB, alpha=False)
+                if pix.width <= 0 or pix.height <= 0 or pix.width * pix.height > budget:
+                    raise ValueError("Rendered PDF raster violates pixel budget or is empty")
+                with PIL_Image.frombytes("RGB", (pix.width, pix.height), pix.samples) as image:
+                    pdf_pages.append(np.array(image))
+                del pix
+            except Exception as error:
+                raise RuntimeError(f"PDF page {index} path={pdf_path} rendering failed: {error}") from error
     
     return preprocess_pdf_pages(pdf_pages, output_dir, double_pages, selected_rotation=selected_rotation)
 

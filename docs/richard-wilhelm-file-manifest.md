@@ -22,6 +22,8 @@ R-09 (2026-10-09) edits existing `app/controller/job.py` and `app/views/job_cont
 
 R-18 (2026-10-09) edits only existing `app/controller/job.py`, `app/views/job_control_view.py`, `tests/test_job_restart.py`, README and these five status documents. Controller batch state/signals and timer steps stay inside the current controller; the header control uses the current virtualized model/list/coalesced refresh. No new file, DB query/schema, settings/dependency/helper/asset or old widget restoration is needed. All 239 tests pass, with temporary deletion targets only; no installed jobs are changed. UI yields between jobs, not during a single synchronous cleanup. Next: R-10.
 
+R-10 (2026-10-09) edits only existing `app/modules/preprocessing.py`, creates the already-proposed `tests/test_pdf_render_budget.py`, and updates README/five status docs. Budget/math helpers remain inside preprocessing; no new source helper or caller/schema/settings/dependency change is needed. All 255 tests pass. Generated PDF/JPEG fixtures are temporary only; no historical image, model asset, old preprocessing snapshot or pickle path is restored. Per-page bounds are not a whole-document memory guarantee. Next: R-11.
+
 Sections 1–3 are the proposed source-file scope. Test/helper names are proposed, not facts already frozen by implemented code. Do not silently add files outside this manifest: document the reason and ask before expanding it. Existing files must be edited selectively, never replaced with old branch snapshots. No tracked file deletion or rename is currently planned.
 
 ## 1. Existing tracked files expected to be modified

@@ -132,6 +132,22 @@ pretrained models are required, are not included in this repository, and must be
 
 from the repository root, run `python scripts/fetch_models.py -p resources` to download all required model files from Hugging Face into the expected directories.
 
+### PDF render budget
+
+`TEXTUM_PDF_RENDER_MAX_PIXELS` limits each PDF page raster (default 80,000,000).
+It must be a positive integer; invalid/zero/negative values fail explicitly.
+Normal pages keep requested DPI and RGB/no-alpha rendering. Oversized pages
+use a checked uniform lower scale, including below 72 DPI, without changing
+aspect ratio. Integer bounds are checked before rendering and actual raster
+dimensions before copying image samples. Invalid/unrenderable geometry fails
+with page/path context rather than bypassing the limit. Rotation, split pages
+and the RGB JPEG save path are retained.
+
+This limits individual page rasters, not total memory for a multi-page PDF;
+page arrays are still retained for downstream processing. Reduced resolution
+can affect OCR quality. Generated-PDF tests exercise the installed macOS
+renderer; Windows/Linux/packaged and large-memory-pressure parity remain open.
+
 ### Restarting jobs
 
 Restarting a failed or cancelled job permanently discards its previous generated
