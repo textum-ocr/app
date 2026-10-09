@@ -1,5 +1,5 @@
 import logging
-from PySide6.QtCore import QObject, QThread, Signal, Slot, QUrl
+from PySide6.QtCore import QObject, QThread, Signal, Slot, QUrl, QTimer
 from torch.cuda import is_available as cuda_is_available
 from app.models.job_db import JobDB
 from app.models.settings import Settings
@@ -297,6 +297,8 @@ class JobController(QObject):
     refresh_requested = Signal()
     cpu_fallback_changed = Signal(str, object)  # job ID, immutable (model, reason) pairs
     cuda_fault_changed = Signal(str)  # Persistent process notice, independent of job status.
+    bulk_restart_active_changed = Signal(bool)
+    bulk_restart_finished = Signal(object)  # Metadata-only counts, not OCR results.
 
     def __init__(self, settings=None):
         super().__init__()
@@ -306,6 +308,8 @@ class JobController(QObject):
         self._cpu_fallback_notices = {}
         self._published_cuda_fault = None
         self._notification_sound = None
+        self._bulk_restart_ids = None
+        self._bulk_restart_summary = None
         logger.info("job controller initialized")
         self._recover_orphaned_running_jobs()
         self.try_start_pending_jobs()
@@ -489,6 +493,66 @@ class JobController(QObject):
         self.start_job(job_id)
         self.refresh_requested.emit()
         return True
+
+    def bulk_restart_active(self) -> bool:
+        return self._bulk_restart_ids is not None
+
+    def restart_failed_and_cancelled_jobs(self) -> bool:
+        """Snapshot all restartable jobs, yielding between safe single restarts.
+
+        One batch at a time. Revalidate each job at execution time; a cancelled
+        worker that has not exited cannot race destructive output cleanup.
+        """
+        if self.bulk_restart_active():
+            return False
+        # Keep oldest-first scheduling consistent with the existing pending queue.
+        from collections import deque
+        self._bulk_restart_ids = deque(
+            job.id for job in reversed(self.job_db.list_jobs())
+            if job.status in {"cancelled", "error"}
+        )
+        self._bulk_restart_summary = dict(
+            total=len(self._bulk_restart_ids), requeued=0, started=0,
+            pending=0, blocked=0, skipped=0, failed=0,
+        )
+        self.bulk_restart_active_changed.emit(True)
+        QTimer.singleShot(0, self._restart_next_batch_job)
+        return True
+
+    def _restart_next_batch_job(self):
+        if not self._bulk_restart_ids:
+            summary = dict(self._bulk_restart_summary)
+            self._bulk_restart_ids = self._bulk_restart_summary = None
+            self.bulk_restart_active_changed.emit(False)
+            self.refresh_requested.emit()
+            self.bulk_restart_finished.emit(summary)
+            return
+        job_id = self._bulk_restart_ids.popleft()
+        summary = self._bulk_restart_summary
+        try:
+            job = self.job_db.get_job(job_id)
+            if job is None or job.status not in {"cancelled", "error"}:
+                summary["skipped"] += 1
+            elif job_id in self.workers:
+                summary["blocked"] += 1
+            elif self.restart_job(job_id):
+                state = self.job_db.get_job(job_id).status
+                summary["requeued"] += 1
+                summary["started" if state == "running" else "pending"] += 1
+            else:
+                summary["failed"] += 1
+        except Exception as error:
+            # A failed job must not prevent the rest of the batch being attempted.
+            logger.exception("Bulk restart failed for job %s", job_id)
+            summary["failed"] += 1
+            try:
+                self.job_db.update_job(job_id, {
+                    "status": "error", "error_message": f"Bulk restart failed: {error}",
+                    "end_time": datetime.now().isoformat(),
+                })
+            except Exception:
+                logger.exception("Could not record bulk restart error for job %s", job_id)
+        QTimer.singleShot(0, self._restart_next_batch_job)
 
     def stop_job(self, job_id):
         self._clear_cpu_fallback(job_id)

@@ -135,6 +135,9 @@ class JobControlView(QWidget):
             refresh_signal.connect(self._on_controller_refresh_requested)
         self.job_controller.cpu_fallback_changed.connect(self._on_cpu_fallback_changed)
         self.job_controller.cuda_fault_changed.connect(self._on_cuda_fault_changed)
+        self.job_controller.bulk_restart_active_changed.connect(self._on_bulk_restart_active_changed)
+        self.job_controller.bulk_restart_finished.connect(self._on_bulk_restart_finished)
+        self._on_bulk_restart_active_changed(self.job_controller.bulk_restart_active())
         if self.job_controller.cuda_fault_reason() is not None:
             self._on_cuda_fault_changed(self.job_controller.cuda_fault_reason())
         for job_id, notices in self.job_controller.cpu_fallback_notices().items():
@@ -183,6 +186,12 @@ class JobControlView(QWidget):
         header_layout.setSpacing(12)
         self.jobs_count_label = BodyLabel("Job cards will load when this view is shown.", self.jobs_panel)
         header_layout.addWidget(self.jobs_count_label, 1)
+
+        self.restart_all_btn = PushButton(FluentIcon.SYNC, "Restart cancelled / failed jobs", self.jobs_panel)
+        self.restart_all_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.restart_all_btn.setToolTip("Requeue all cancelled and failed jobs. Previous generated results and edits are permanently discarded.")
+        self.restart_all_btn.clicked.connect(self.restart_all_cancelled_jobs)
+        header_layout.addWidget(self.restart_all_btn)
 
         self.load_more_btn = PushButton(FluentIcon.ADD, "Load More Jobs", self.jobs_panel)
         self.load_more_btn.setCursor(Qt.CursorShape.PointingHandCursor)
@@ -748,6 +757,29 @@ class JobControlView(QWidget):
             InfoBar.success(title="Job Restarted", content=f"Job '{job.name}' restarted. Previous generated results and edits were discarded.", position=InfoBarPosition.TOP, parent=self, duration=5000)
         else:
             InfoBar.info(title="Job Pending", content="Previous generated results and edits were discarded. Start the job when a slot is available, or enable automatic starting.", position=InfoBarPosition.TOP, duration=5000, parent=self)
+
+    def restart_all_cancelled_jobs(self) -> None:
+        """Richard's bulk action includes failed jobs, not just visible rows."""
+        self._pending_scroll_restore_value = self._current_scroll_value()
+        self.job_controller.restart_failed_and_cancelled_jobs()
+
+    def _on_bulk_restart_active_changed(self, active):
+        self.restart_all_btn.setEnabled(not active)
+
+    def _on_bulk_restart_finished(self, summary):
+        self.force_immediate_refresh()  # No pagination reset or old widget rebuild.
+        if not summary["total"]:
+            InfoBar.info(title="No restartable jobs", content="There are no cancelled or failed jobs to restart.", position=InfoBarPosition.TOP, parent=self, duration=4000)
+            return
+        content = (
+            f"Requeued {summary['requeued']} job(s); started {summary['started']} immediately, "
+            f"{summary['pending']} queued. Previous generated results and edits for requeued jobs were discarded. "
+            f"{summary['blocked']} still have exiting workers; {summary['skipped']} changed or disappeared; "
+            f"{summary['failed']} failed to restart. Check job errors; retry blocked jobs after their workers exit. "
+            "Queued jobs follow the existing automatic-start setting, or can be started manually."
+        )
+        notice = InfoBar.warning if summary["failed"] or summary["blocked"] or summary["skipped"] else InfoBar.success
+        notice(title="Bulk restart finished", content=content, position=InfoBarPosition.TOP, parent=self, duration=7000)
 
     def _confirm_delete(self, job) -> bool:
         """Ask the user to confirm job deletion."""

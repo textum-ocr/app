@@ -146,6 +146,17 @@ create an empty processed-image directory before OCR. Cancellation before start
 does not delete outputs; cancellation during cleanup stops subsequent OCR.
 Real Windows locking/junction and native UI checks remain unverified.
 
+The jobs header also offers **Restart cancelled / failed jobs**, including jobs
+beyond the visible page. It attempts available slots immediately, respecting
+CPU concurrency/CUDA serialization and workers still exiting. Remaining jobs
+stay pending and follow the existing automatic-start setting, or can be started
+manually. Retained workers block cleanup; changed/deleted jobs are skipped and
+individual failures are reported without aborting the batch. The action reports
+counts, warns of permanent output/edit discard and cannot run duplicate batches.
+Pagination and scroll use the current virtualized refresh path. Processing one
+restart per event-loop turn yields between jobs; a large individual cleanup can
+still pause that turn, so this is not background or nonblocking deletion.
+
 ### Persisted OCR diagnostics
 
 Wrapped v2 jobs may now contain optional `ocr_diagnostics`. Older v2 files
