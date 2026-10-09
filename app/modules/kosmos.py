@@ -228,7 +228,8 @@ def _is_likely_truncated(generated_ids, input_len, max_new_tokens, eos_token_ids
     return int(generated_ids[0, -1].item()) not in eos_token_ids
 
 
-def _run_ocr_on_pil_image(image: PIL_Image.Image, model, processor, device: str, dtype, language: str = "Unset") -> Dict[str, Any]:
+def _run_ocr_on_pil_image(image: PIL_Image.Image, model, processor, device: str, dtype,
+                          language: str = "Unset", *, prompt="<ocr>") -> Dict[str, Any]:
     inputs = None
     generated_ids = None
     generated_text = None
@@ -237,7 +238,7 @@ def _run_ocr_on_pil_image(image: PIL_Image.Image, model, processor, device: str,
         ensure_device_usable(device)
         owned_image = image.convert("RGB")
         image = owned_image
-        prompt = "<ocr>"
+        markdown = prompt.lower().startswith("<md>")
         inputs = processor(text=prompt, images=image, return_tensors="pt")
         height, width = inputs.pop("height"), inputs.pop("width")
         raw_width, raw_height = image.size
@@ -279,7 +280,8 @@ def _run_ocr_on_pil_image(image: PIL_Image.Image, model, processor, device: str,
             generated_ids = generated_ids.sequences
         ensure_device_usable(device)
         eos_ids = _get_eos_token_ids(model)
-        if _is_likely_truncated(generated_ids, input_len, max_new_tokens, eos_ids):
+        truncated = _is_likely_truncated(generated_ids, input_len, max_new_tokens, eos_ids)
+        if truncated and not markdown:
             raise RuntimeError(
                 "Kosmos generation likely truncated before completion: "
                 f"generated_new_tokens={int(generated_ids.shape[1]) - input_len}, "
@@ -288,6 +290,15 @@ def _run_ocr_on_pil_image(image: PIL_Image.Image, model, processor, device: str,
             )
         
         generated_text = processor.batch_decode(generated_ids, skip_special_tokens=True)
+        if markdown:
+            text = generated_text[0] if generated_text else ""
+            if text.lower().startswith("<md>"):
+                text = text[4:]
+            lines = [line.strip() for line in text.splitlines() if line.strip()]
+            output = {"lines": lines, "original_annotated": [], "line_map": [None] * len(lines),
+                      "ocr_diagnostics": {"engine": "kosmos-2.5", "status": "processed",
+                          "output_kind": "partial" if truncated else "summary", "truncated": truncated}}
+            return apply_language_processing(output, language)
         output = post_process_kosmos(generated_text[0], scale_height, scale_width)
         # Apply language-specific processing (unknown word marking)
         output = apply_language_processing(output, language)
@@ -403,7 +414,8 @@ def _merge_kosmos_tile_results(tile_results_with_offsets):
 
 def _run_ocr_on_image_path_with_tiling(image_path, model, processor, device, dtype,
                                      language="Unset", *, tile_axis="horizontal",
-                                     tile_count=2, overlap_ratio=0.03, should_stop_check=None):
+                                     tile_count=2, overlap_ratio=0.03, should_stop_check=None,
+                                     prompt="<ocr>"):
     if tile_axis not in ("horizontal", "vertical"):
         raise ValueError("Kosmos tile axis must be horizontal or vertical")
     if type(tile_count) is not int or tile_count < 2:
@@ -438,9 +450,16 @@ def _run_ocr_on_image_path_with_tiling(image_path, model, processor, device, dty
             with ExitStack() as tile_images:
                 crop = base.crop(box)
                 tile_images.callback(crop.close)
-                result = _run_ocr_on_pil_image(crop, model, processor, device, dtype, language)
+                if prompt == "<ocr>":
+                    result = _run_ocr_on_pil_image(crop, model, processor, device, dtype, language)
+                else:
+                    result = _run_ocr_on_pil_image(crop, model, processor, device, dtype, language, prompt=prompt)
                 if result.get("error"):
                     raise RuntimeError(str(result["error"]))
+                if result.get("ocr_diagnostics", {}).get("truncated"):
+                    # Markdown returns partial text, not an error. Inspect that
+                    # flag explicitly so adaptive Markdown crops are reachable.
+                    raise RuntimeError("Kosmos generation likely truncated before completion: Markdown crop capped")
                 # Fail malformed/out-of-crop boxes rather than storing bogus
                 # page coordinates or silently discarding recognized text.
                 for annotation in result.get("original_annotated") or []:
@@ -485,11 +504,100 @@ def _run_ocr_on_image_path_with_truncation_recovery(image_path, model, processor
                 "kind": "tiling", "reason": reason, "device": device,
                 "succeeded": True, "strategy": dict(strategy)})
             return result
-    # No incomplete crop output escapes. The next semantic item adds the
-    # separately approved opt-in Markdown fallback at this boundary.
+    if _kosmos_flag("TEXTUM_KOSMOS_TRUNCATION_MD_FALLBACK", "0"):
+        return _run_md_fallback_on_image_path(image_path, model, processor, device, dtype,
+                                             language, reason, should_stop_check)
+    # No incomplete OCR crop output escapes as a completed transcription.
     if last_error is not None:
         raise last_error
     raise RuntimeError(reason)
+
+
+def _kosmos_flag(name, default):
+    return environ.get(name, default).strip() in {"1", "true", "yes", "on"}
+
+
+_KOSMOS_MD_PROMPT = "<md> Summarize the visible text content concisely. Do not transcribe all text."
+
+
+def _finish_md_fallback(result, reason, device, strategy=None):
+    diagnostics = result.setdefault("ocr_diagnostics", {})
+    truncated = bool(diagnostics.get("truncated", False))
+    diagnostics.update(engine="kosmos-2.5", status="processed",
+                       output_kind="partial" if truncated else "summary", truncated=truncated)
+    event = {"kind": "markdown_fallback", "reason": reason, "device": device, "succeeded": True}
+    if strategy is not None:
+        diagnostics["tile_strategy"] = strategy
+        event["strategy"] = dict(strategy)
+        diagnostics.setdefault("recovery_events", []).append({
+            "kind": "tiling", "reason": "Full-page Markdown summary exceeded the context limit",
+            "device": device, "succeeded": True, "strategy": dict(strategy)})
+    diagnostics.setdefault("recovery_events", []).append(event)
+    label = ("[TRUNCATED SUMMARY: decoder context limit hit; not a full transcription; no bounding boxes]"
+             if truncated else "[SUMMARY: not a full transcription; no bounding boxes]")
+    result["lines"] = [label] + list(result.get("lines") or [])
+    result["original_annotated"] = []
+    result["line_map"] = [None] * len(result["lines"])
+    logger.warning("Kosmos Markdown fallback: %s", label)
+    return result
+
+
+def _run_md_fallback_on_image_path(image_path, model, processor, device, dtype,
+                                   language, reason, should_stop_check=None):
+    """Optional source summary, with reachable crop retries and explicit flags."""
+    _check_kosmos_cancellation(should_stop_check)
+    result = None
+    last_error = None
+    with PIL_Image.open(image_path) as source, ExitStack() as images:
+        image = source.convert("RGB")
+        images.callback(image.close)
+        width, height = image.size
+        try:
+            result = _run_ocr_on_pil_image(image, model, processor, device, dtype, language, prompt=_KOSMOS_MD_PROMPT)
+        except RuntimeError as error:
+            if not _is_kosmos_truncation_error(error):
+                raise
+            last_error = error
+    _check_kosmos_cancellation(should_stop_check)
+    if result is not None:
+        if result.get("error"):
+            raise RuntimeError(str(result["error"]))
+        if not result.get("ocr_diagnostics", {}).get("truncated"):
+            return _finish_md_fallback(result, reason, device)
+    for axis, counts, length in (("horizontal", (2, 3, 4, 6, 8), height),
+                                 ("vertical", (2, 3, 4, 6), width)):
+        for count in counts:
+            _check_kosmos_cancellation(should_stop_check)
+            if count > length:
+                continue
+            try:
+                candidate = _run_ocr_on_image_path_with_tiling(
+                    image_path, model, processor, device, dtype, language,
+                    tile_axis=axis, tile_count=count, prompt=_KOSMOS_MD_PROMPT,
+                    should_stop_check=should_stop_check)
+            except RuntimeError as error:
+                if not _is_kosmos_truncation_error(error):
+                    raise
+                last_error = error
+                continue
+            _check_kosmos_cancellation(should_stop_check)
+            strategy = {"axis": axis, "tiles": count, "overlap_ratio": 0.03,
+                        "prompt": _KOSMOS_MD_PROMPT, "adaptive_attempts": True}
+            return _finish_md_fallback(candidate, reason, device, strategy)
+    if result is not None:
+        # Retain the visibly capped full-page summary, never a partial subset
+        # of failed crops. The full-result gate still rejects it by default.
+        return _finish_md_fallback(result, reason, device)
+    raise last_error or RuntimeError(reason)
+
+
+def _require_full_kosmos_result(result):
+    diagnostics = result.get("ocr_diagnostics") or {}
+    if (_kosmos_flag("TEXTUM_REQUIRE_FULL_RESULTS", "1")
+        and (diagnostics.get("output_kind") in {"summary", "partial"}
+             or diagnostics.get("truncated"))):
+        raise RuntimeError("Kosmos full-result requirement rejected Markdown summary/partial output; "
+                           "TEXTUM_REQUIRE_FULL_RESULTS=1 (default). Summary is not a full transcription.")
 
 
 def _run_kosmos_page(info, model, processor, device, dtype, language, page_index, total_pages,
@@ -501,7 +609,7 @@ def _run_kosmos_page(info, model, processor, device, dtype, language, page_index
         try:
             result = _run_ocr_on_image_path(info["image_path"], model, processor, device, dtype, language)
         except RuntimeError as error:
-            enabled = environ.get("TEXTUM_KOSMOS_TRUNCATION_RECOVERY", "1").strip() in {"1", "true", "yes", "on"}
+            enabled = _kosmos_flag("TEXTUM_KOSMOS_TRUNCATION_RECOVERY", "1")
             if not enabled or not _is_kosmos_truncation_error(error):
                 raise
             result = _run_ocr_on_image_path_with_truncation_recovery(
@@ -509,6 +617,7 @@ def _run_kosmos_page(info, model, processor, device, dtype, language, page_index
                 str(error), should_stop_check)
         if result.get("error"):
             raise RuntimeError(str(result["error"]))
+        _require_full_kosmos_result(result)
         result["page_id"] = info["page_id"]
         result["image_path"] = info["image_path"]
         logger.info(f"page OCR finished ({len(result.get('lines') or [])} line(s))")

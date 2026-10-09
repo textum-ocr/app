@@ -259,5 +259,44 @@ class DiagnosticConsumerTests(unittest.TestCase):
                         view.close()
 
 
+    def test_review_summary_partial_notice_persists_after_edits_and_clears_on_normal_page(self):
+        if sys.platform == "darwin":
+            from qframelesswindow.mac import MacFramelessWindowBase
+            self.enterContext(patch.object(MacFramelessWindowBase, "updateFrameless"))
+            self.enterContext(patch.object(MacFramelessWindowBase, "setSystemTitleBarButtonVisible"))
+        path = os.path.join(self.directory, "summary.json")
+        pages = []
+        for kind in ("summary", "partial", "full_transcription"):
+            page = build_fresh_page_result(str(len(pages) + 1), self.image, ["summary text"], [])
+            page["ocr_diagnostics"] = {"engine": "kosmos-2.5", "status": "processed", "output_kind": kind,
+                "truncated": kind == "partial"}
+            pages.append(page)
+        save_job(path, {"_version": 2, "pages": pages})
+        settings = SimpleNamespace(working_directory=self.directory, editor_font_size=12, show_review_help_dialog=False)
+        with patch.object(self.review, "Settings", return_value=settings):
+            view = self.review.JobReviewWindow(path)
+            try:
+                view.load_json_fast(path)
+                for index, expected in ((0, "Summary output"), (1, "Truncated partial output")):
+                    view._apply_page(index)
+                    self.assertFalse(view.ocr_output_notice.isHidden())
+                    self.assertIn(expected, view.ocr_output_notice.text())
+                    self.assertIn("No bounding boxes", view.ocr_output_notice.text())
+                    self.assertEqual(view.with_regions, [])
+                    view.text_edit.setPlainText("edited text without label")
+                    view._save_current_page()
+                    self.assertIn(expected, view.ocr_output_notice.text())
+                    self.assertEqual(load_job(path)["pages"][index]["ocr_diagnostics"], pages[index]["ocr_diagnostics"])
+                view._apply_page(2)
+                self.assertTrue(view.ocr_output_notice.isHidden())
+                self.assertEqual(view.ocr_output_notice.text(), "")
+                view.load_json_fast(path)
+                view._apply_page(1)
+                self.assertIn("Truncated partial output", view.ocr_output_notice.text())
+            finally:
+                with patch.object(view, "_is_current_page_modified", return_value=False):
+                    view.close()
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -655,7 +655,8 @@ class KosmosErrorTests(unittest.TestCase):
             save.assert_not_called()
 
     def test_actual_tensor_generation_recovers_full_page_cap_with_crops(self):
-        self.enterContext(patch.dict(os.environ, {"TEXTUM_KOSMOS_TRUNCATION_RECOVERY": "1"}))
+        self.enterContext(patch.dict(os.environ, {"TEXTUM_KOSMOS_TRUNCATION_RECOVERY": "1",
+            "TEXTUM_KOSMOS_TRUNCATION_MD_FALLBACK": "0", "TEXTUM_REQUIRE_FULL_RESULTS": "1"}))
         self.generation_fixture()
         generate = self.native_model.generate.side_effect
         def recognize(**kwargs):
@@ -677,6 +678,30 @@ class KosmosErrorTests(unittest.TestCase):
             self.assertEqual(self.language.call_args.args[1], "German")
 
 
+    def test_actual_markdown_generation_cap_is_flagged_and_bypasses_region_parser(self):
+        self.generation_fixture()
+        self.native_processor.batch_decode.return_value = ["<md>\nsummary text\n\nsecond line"]
+        generate = self.native_model.generate.side_effect
+        for truncated in (False, True):
+            def recognize(**kwargs):
+                output = generate(**kwargs)
+                if truncated:
+                    output[0, -1] = 9
+                return output
+            self.native_model.generate.side_effect = recognize
+            with Image.new("RGB", (12, 8)) as image:
+                result = self.real_inference(image, self.native_model, self.native_processor, "cpu", self.kosmos.float32,
+                    "German", prompt=self.kosmos._KOSMOS_MD_PROMPT)
+            self.assertEqual(result["lines"], ["summary text", "second line"])
+            self.assertEqual(result["original_annotated"], [])
+            self.assertEqual(result["line_map"], [None, None])
+            self.assertEqual(result["ocr_diagnostics"]["truncated"], truncated)
+            self.assertEqual(result["ocr_diagnostics"]["output_kind"], "partial" if truncated else "summary")
+            self.assertEqual(self.native_processor.call_args.kwargs["text"], self.kosmos._KOSMOS_MD_PROMPT)
+            self.assertEqual(self.language.call_args.args[1], "German")
+        self.post.assert_not_called()
+
+
 class KosmosTilingTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
@@ -688,7 +713,8 @@ class KosmosTilingTests(unittest.TestCase):
         with Image.new("RGB", (120, 120), "white") as image:
             image.save(self.path)
         self.model, self.processor = Mock(), Mock()
-        self.enterContext(patch.dict(os.environ, {"TEXTUM_KOSMOS_TRUNCATION_RECOVERY": "1"}))
+        self.enterContext(patch.dict(os.environ, {"TEXTUM_KOSMOS_TRUNCATION_RECOVERY": "1",
+            "TEXTUM_KOSMOS_TRUNCATION_MD_FALLBACK": "0", "TEXTUM_REQUIRE_FULL_RESULTS": "1"}))
         self.enterContext(patch.object(resources, "_cuda_fault_reason", None))
         self.ocr = self.enterContext(patch.object(self.kosmos, "_run_ocr_on_pil_image", return_value=self.regional()))
 
@@ -978,6 +1004,205 @@ class KosmosTilingTests(unittest.TestCase):
                 self.assertEqual(len(failed), 1 if outcome == "exhausted" else 0)
                 self.assertEqual(len(captured), 9 if outcome == "exhausted" else 2)
                 self.assertFalse(os.path.exists(os.path.join(self.directory, "jobs", f"{input_type}.json")))
+
+
+class KosmosMarkdownTests(unittest.TestCase):
+    setUpClass = KosmosTilingTests.__dict__["setUpClass"]
+    regional = KosmosTilingTests.regional
+    truncation = KosmosTilingTests.truncation
+    page = KosmosTilingTests.page
+
+    def setUp(self):
+        KosmosTilingTests.setUp(self)
+        self.enterContext(patch.dict(os.environ, {
+            "TEXTUM_KOSMOS_TRUNCATION_RECOVERY": "1", "TEXTUM_KOSMOS_TRUNCATION_MD_FALLBACK": "1",
+            "TEXTUM_REQUIRE_FULL_RESULTS": "0"}))
+
+    def summary(self, truncated=False):
+        return {"lines": ["summary text"], "original_annotated": [], "line_map": [None],
+                "ocr_diagnostics": {"engine": "kosmos-2.5", "status": "processed",
+                    "output_kind": "partial" if truncated else "summary", "truncated": truncated}}
+
+    def md(self, stop=None):
+        return self.kosmos._run_md_fallback_on_image_path(self.path, self.model, self.processor,
+            "cpu", self.kosmos.float32, "German", str(self.truncation()), stop)
+
+    def test_flag_matrix_defaults_and_full_result_requirement(self):
+        for recovery in ("0", "1"):
+            for md in ("0", "1"):
+                for full in ("0", "1"):
+                    def recognize(*args, **kwargs):
+                        if "prompt" in kwargs:
+                            return self.summary()
+                        raise self.truncation()
+                    self.ocr.side_effect = recognize
+                    with patch.dict(os.environ, {"TEXTUM_KOSMOS_TRUNCATION_RECOVERY": recovery,
+                        "TEXTUM_KOSMOS_TRUNCATION_MD_FALLBACK": md, "TEXTUM_REQUIRE_FULL_RESULTS": full}), \
+                        patch.object(self.kosmos, "_run_ocr_on_image_path_with_tiling", side_effect=self.truncation()) as tiles:
+                        if recovery == md == "1" and full == "0":
+                            result = self.page()
+                            self.assertEqual(result["ocr_diagnostics"]["output_kind"], "summary")
+                            self.assertIn("SUMMARY", result["lines"][0])
+                            self.assertEqual(result["original_annotated"], [])
+                        else:
+                            with self.assertRaisesRegex(RuntimeError, "page_id=1.1"):
+                                self.page()
+                        self.assertEqual(tiles.call_count, 8 if recovery == "1" else 0)
+        with patch.dict(os.environ):
+            for flag in ("TEXTUM_KOSMOS_TRUNCATION_MD_FALLBACK", "TEXTUM_REQUIRE_FULL_RESULTS"):
+                os.environ.pop(flag, None)
+            self.assertFalse(self.kosmos._kosmos_flag("TEXTUM_KOSMOS_TRUNCATION_MD_FALLBACK", "0"))
+            with self.assertRaisesRegex(RuntimeError, "full-result requirement"):
+                self.kosmos._require_full_kosmos_result(self.summary())
+
+    def test_exact_prompt_and_no_summary_when_regular_ocr_succeeds(self):
+        self.assertEqual(self.kosmos._KOSMOS_MD_PROMPT, "<md> Summarize the visible text content concisely. Do not transcribe all text.")
+        self.ocr.return_value = self.regional()
+        with patch.object(self.kosmos, "_run_md_fallback_on_image_path") as md:
+            result = self.page()
+            md.assert_not_called()
+            self.assertEqual(result["lines"], ["==raw=="])
+
+    def test_every_markdown_strategy_order_and_early_success(self):
+        strategies = [("horizontal", count) for count in (2, 3, 4, 6, 8)] + [("vertical", count) for count in (2, 3, 4, 6)]
+        for successful in range(len(strategies)):
+            attempts = []
+            self.ocr.return_value = self.summary(True)
+            def attempt(*args, **kwargs):
+                self.assertEqual(kwargs["prompt"], self.kosmos._KOSMOS_MD_PROMPT)
+                attempts.append((kwargs["tile_axis"], kwargs["tile_count"]))
+                if len(attempts) <= successful:
+                    raise self.truncation()
+                return {"lines": ["crop summary"], "original_annotated": [], "line_map": [None]}
+            with patch.object(self.kosmos, "_run_ocr_on_image_path_with_tiling", side_effect=attempt):
+                result = self.md()
+            self.assertEqual(attempts, strategies[:successful + 1])
+            self.assertEqual(result["ocr_diagnostics"]["output_kind"], "summary")
+            self.assertFalse(result["ocr_diagnostics"]["truncated"])
+            self.assertEqual([event["kind"] for event in result["ocr_diagnostics"]["recovery_events"]], ["tiling", "markdown_fallback"])
+
+    def test_capped_markdown_flag_reaches_real_crop_recovery_and_closes_images(self):
+        captured = []
+        def recognize(image, *args, **kwargs):
+            captured.append(image)
+            self.assertEqual(kwargs["prompt"], self.kosmos._KOSMOS_MD_PROMPT)
+            self.assertEqual(args[-1], "German")
+            return self.summary(len(captured) == 1)
+        self.ocr.side_effect = recognize
+        result = self.md()
+        self.assertEqual(len(captured), 3)
+        self.assertEqual(result["lines"][1:], ["summary text", "summary text"])
+        self.assertEqual(result["line_map"], [None, None, None])
+        self.assertEqual(result["original_annotated"], [])
+        self.assertEqual(result["ocr_diagnostics"]["tile_strategy"]["tiles"], 2)
+        for image in captured:
+            with self.assertRaises(ValueError):
+                image.getpixel((0, 0))
+
+    def test_exhausted_markdown_crops_retain_labeled_full_page_partial_not_crop_prefix(self):
+        self.ocr.return_value = self.summary(True)
+        result = self.md()
+        self.assertEqual(self.ocr.call_count, 10)  # full page + first capped crop of nine strategies
+        self.assertEqual(result["lines"][1:], ["summary text"])
+        self.assertIn("TRUNCATED SUMMARY", result["lines"][0])
+        self.assertEqual(result["ocr_diagnostics"]["output_kind"], "partial")
+        self.assertTrue(result["ocr_diagnostics"]["truncated"])
+        self.assertNotIn("tile_strategy", result["ocr_diagnostics"])
+        with patch.dict(os.environ, {"TEXTUM_REQUIRE_FULL_RESULTS": "1"}):
+            with self.assertRaisesRegex(RuntimeError, "full-result requirement"):
+                self.kosmos._require_full_kosmos_result(result)
+
+    def test_context_guard_without_partial_text_retries_crops_or_fails(self):
+        self.ocr.side_effect = RuntimeError("Input sequence too long for Kosmos context window: no budget")
+        with patch.object(self.kosmos, "_run_ocr_on_image_path_with_tiling", return_value=self.summary()) as tiles:
+            self.assertEqual(self.md()["ocr_diagnostics"]["output_kind"], "summary")
+            self.assertEqual(tiles.call_count, 1)
+        with self.assertRaisesRegex(RuntimeError, "Input sequence too long"):
+            self.md()
+
+    def test_unrelated_errors_stop_markdown_recovery_not_return_partial(self):
+        for error in (OSError("decode failed"), RuntimeError("CUDA out of memory"), ValueError("bad token")):
+            self.ocr.side_effect = error
+            with patch.object(self.kosmos, "_run_ocr_on_image_path_with_tiling") as tiles:
+                with self.assertRaises(type(error)) as caught:
+                    self.md()
+                self.assertIs(caught.exception, error)
+                tiles.assert_not_called()
+            self.ocr.side_effect = None
+            self.ocr.return_value = self.summary(True)
+            with patch.object(self.kosmos, "_run_ocr_on_image_path_with_tiling", side_effect=error) as tiles:
+                with self.assertRaises(type(error)) as caught:
+                    self.md()
+                self.assertIs(caught.exception, error)
+                self.assertEqual(tiles.call_count, 1)
+
+    def test_cancel_before_summary_after_summary_and_between_crops(self):
+        for after in (0, 1, 2):
+            self.ocr.reset_mock()
+            self.ocr.return_value = self.summary(True)
+            with self.assertRaises(self.kosmos._KosmosCancelled):
+                self.md(lambda: self.ocr.call_count >= after)
+            self.assertEqual(self.ocr.call_count, after)
+
+    def test_cpu_retry_preserves_summary_and_tile_history(self):
+        owner = self.kosmos._KosmosJobModel(None)
+        owner.model, owner.processor, owner.device, owner.dtype = self.model, self.processor, "cuda", self.kosmos.float16
+        def load(*, force_cpu=False):
+            owner.model, owner.processor, owner.device, owner.dtype = self.model, self.processor, "cpu", self.kosmos.float32
+            return True
+        self.ocr.side_effect = [RuntimeError("CUDA out of memory"), self.truncation(), self.summary(True)]
+        def tiles(*args, **kwargs):
+            if "prompt" in kwargs:
+                return {"lines": ["crop summary"], "original_annotated": [], "line_map": [None]}
+            raise self.truncation()
+        with patch.object(owner, "load", side_effect=load), patch.object(self.kosmos, "safe_cuda_cleanup"), \
+             patch.object(self.kosmos, "_run_ocr_on_image_path_with_tiling", side_effect=tiles):
+            result = owner.page({"page_id": "1", "image_path": self.path}, "German", 1, 1)
+        self.assertEqual([event["kind"] for event in result["ocr_diagnostics"]["recovery_events"]], ["cpu_retry", "tiling", "markdown_fallback"])
+        self.assertEqual(result["ocr_diagnostics"]["output_kind"], "summary")
+
+
+    def test_real_workers_gate_and_persist_summary_partial_all_modes(self):
+        from PySide6.QtWidgets import QApplication
+        from app.models.job_result import load_job
+        with patch.dict(os.environ, {"QT_QPA_PLATFORM": "offscreen", "YOLO_CONFIG_DIR": self.directory}):
+            app = QApplication.instance() or QApplication([])
+            jobs = importlib.import_module("app.controller.job")
+        self.enterContext(patch.object(self.kosmos, "_load_kosmos_model_and_processor", return_value=(self.model, self.processor, "cpu", self.kosmos.float32)))
+        self.enterContext(patch.object(self.kosmos, "add_page_identifiers", return_value=[{"page_id": "1", "image_path": self.path}]))
+        for name in ("preprocess_single_image", "preprocess_image_folder", "preprocess_pdf_file"):
+            self.enterContext(patch.object(self.kosmos, name, return_value=[self.path]))
+        for input_type in ("single_image", "folder", "pdf"):
+            for truncated in (False, True):
+                for full in ("0", "1"):
+                    job_id = f"{input_type}-{truncated}-{full}"
+                    def recognize(*args, **kwargs):
+                        if "prompt" in kwargs:
+                            return self.summary(truncated)
+                        raise self.truncation()
+                    self.ocr.side_effect = recognize
+                    worker = jobs.JobWorker(job_id, input_type, self.path, os.path.join(self.directory, "jobs"),
+                        os.path.join(self.directory, "processed_images", job_id))
+                    failed, completed = [], []
+                    worker.failed.connect(lambda *args: failed.append(args))
+                    worker.completed.connect(lambda *args: completed.append(args))
+                    with patch.dict(os.environ, {"TEXTUM_REQUIRE_FULL_RESULTS": full}):
+                        worker.run()
+                    output = os.path.join(self.directory, "jobs", f"{job_id}.json")
+                    if full == "1":
+                        self.assertEqual(len(failed), 1)
+                        self.assertIn("full-result requirement", failed[0][1])
+                        self.assertEqual(completed, [])
+                        self.assertFalse(os.path.exists(output))
+                    else:
+                        self.assertEqual(failed, [])
+                        self.assertEqual(len(completed), 1)
+                        page = load_job(output)["pages"][0]
+                        self.assertEqual(page["ocr_diagnostics"]["truncated"], truncated)
+                        self.assertEqual(page["ocr_diagnostics"]["output_kind"], "partial" if truncated else "summary")
+                        self.assertEqual(page["original_annotated"], [])
+                        self.assertEqual(page["line_map"], [None] * len(page["lines"]))
+                        self.assertIn("SUMMARY", page["lines"][0])
 
 
 if __name__ == "__main__":

@@ -239,9 +239,34 @@ inventing coordinates or text-only deduplication. Editable language markers,
 immutable raw annotations and explicit line maps survive worker persistence.
 The selected strategy and recovery event are recorded in v2 diagnostics, along
 with CPU retry events if applicable. Cancellation is checked between crops and
-attempts; unfinished recovery is discarded. Optional Markdown recovery remains
-R-13. Real-model completeness/quality, CUDA/Windows and packaged parity are still
-unverified; successful EOS/crop recovery is not proof of perfect transcription.
+attempts; unfinished recovery is discarded. Real-model completeness/quality,
+CUDA/Windows and packaged parity are still unverified; successful EOS/crop
+recovery is not proof of perfect transcription.
+
+After all full-transcription crop strategies truncate, an optional Markdown
+fallback uses the same Kosmos model with Richard's prompt:
+`<md> Summarize the visible text content concisely. Do not transcribe all text.`
+This is a summary, not OCR of every word, and has no bounding boxes. It is
+disabled by default (`TEXTUM_KOSMOS_TRUNCATION_MD_FALLBACK=0`). The default
+`TEXTUM_REQUIRE_FULL_RESULTS=1` rejects summary/partial pages without saving
+the job, even when fallback is enabled. Accepting them requires both
+`TEXTUM_KOSMOS_TRUNCATION_MD_FALLBACK=1` and `TEXTUM_REQUIRE_FULL_RESULTS=0`;
+crop recovery must remain enabled too.
+
+A capped full-page summary tries Markdown crops: horizontal 2/3/4/6/8, then
+vertical 2/3/4/6, stopping at the first complete strategy. Capped crop flags
+explicitly trigger retries; unrelated failures still stop immediately. If all
+strategies truncate, the original full-page partial summary is retained and
+visibly marked, never a prefix from failed crops. If generation produced no
+usable full-page summary and every crop fails, the job fails. Accepted summary
+text includes a warning line; v2 diagnostics record summary/partial kind,
+truncation and recovery history. Review shows a persistent completeness notice
+and absent-box explanation, including after text edits/save/reload. Ordinary
+OCR, raw annotations, line maps, cancellation and fresh CPU retry are preserved.
+
+Revisit: the summary prompt deliberately shortens content. Confirm that this
+is wanted for OCR recovery before changing defaults. Real-model adherence to
+the prompt, quality/completeness, CUDA/Windows and packaged parity remain open.
 
 - https://huggingface.co/microsoft/kosmos-2.5
 - location: `resources/models/kosmos-2.5/`

@@ -348,6 +348,11 @@ class JobReviewWindow(FluentWindow):
 
         content_layout.addWidget(self.splitter)
         root_layout.addWidget(self.ribbon)
+        self.ocr_output_notice = BodyLabel("", self)
+        self.ocr_output_notice.setWordWrap(True)
+        self.ocr_output_notice.setAccessibleName("OCR output completeness notice")
+        self.ocr_output_notice.hide()
+        root_layout.addWidget(self.ocr_output_notice)
         root_layout.addLayout(content_layout)
         review_page.setLayout(root_layout)
         # add as a single subinterface
@@ -583,6 +588,19 @@ class JobReviewWindow(FluentWindow):
         self._overlay_timer.stop()
         self._current_page_index = index
         page = self._pages[index]
+        diagnostics = page.get("ocr_diagnostics") or {}
+        kind = diagnostics.get("output_kind")
+        if kind in {"summary", "partial"} or diagnostics.get("truncated"):
+            message = ("Truncated partial output" if kind == "partial" or diagnostics.get("truncated")
+                       else "Summary output")
+            message += " — not a full transcription."
+            if not page.get("original_annotated"):
+                message += " No bounding boxes are available."
+            self.ocr_output_notice.setText(message)
+            self.ocr_output_notice.show()
+        else:
+            self.ocr_output_notice.clear()
+            self.ocr_output_notice.hide()
         oa = page.get("original_annotated") or []
         self.with_regions = oa
         # build line_id → index-in-original_annotated lookup for bbox display
