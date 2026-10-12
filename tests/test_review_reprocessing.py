@@ -97,7 +97,13 @@ class ReviewReprocessingTests(unittest.TestCase):
             self.pump(lambda: self.view._reprocess_worker is None)
 
     def test_success_preserves_identity_unrelated_edits_counts_and_history(self):
+        self.assertEqual(self.view.treat_as_text_btn.text(), "Re-run OCR on this page")
+        tooltip = self.view.treat_as_text_btn.toolTip()
+        for explanation in ("screening skipped", "Screening can miss real text", "confirm",
+                            "bounding boxes", "Done state", "other pages stay unchanged", "cancel"):
+            self.assertIn(explanation, tooltip)
         self.run_ui()
+        self.assertEqual(self.view.treat_as_text_btn.text(), "Re-run OCR on this page")
         self.assertEqual(self.errors, [])
         saved = load_job(self.path)
         page = saved["pages"][0]

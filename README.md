@@ -281,7 +281,7 @@ and warns that screening can miss real text. Skip metadata survives save/load;
 exports retain the empty page's position. Cancellation is checked between pages
 and after screening, before OCR/save. These thresholds are heuristics: faint-text
 and false-negative accuracy need real-model validation. Review can force OCR
-of a selected skipped printed page using **Treat as text**, bypassing screening.
+of a selected skipped printed page using **Re-run OCR on this page**, bypassing screening.
 
 New job results now include a metadata-only `<job>.integrity.json` sidecar.
 Physical input pages are counted before OCR; expected generated/split pages are
@@ -307,7 +307,7 @@ page counts and completeness/summary warnings without changing job status or
 CPU notices. Legacy results without expected-count metadata are not assigned
 invented counts.
 
-**Treat as text** asks before replacing the selected page's OCR text, annotations,
+**Re-run OCR on this page** asks before replacing the selected page's OCR text, annotations,
 line map and Done state. It uses that already-processed image: no rotation,
 splitting, detector screening or generated-image rewrite is repeated. Inference
 runs on a cancellable background thread with the normal Kosmos context limits,

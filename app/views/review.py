@@ -295,8 +295,14 @@ class JobReviewWindow(FluentWindow):
         self.save_btn.setIcon(FluentIcon.SAVE)
         self.save_btn.setCursor(Qt.CursorShape.PointingHandCursor)
         self.save_btn.clicked.connect(self._save_current_page)
-        self.treat_as_text_btn = PushButton("Treat as text", self)
-        self.treat_as_text_btn.setToolTip("Run OCR again on this processed page, bypassing text screening")
+        self.treat_as_text_btn = PushButton("Re-run OCR on this page", self)
+        self.treat_as_text_btn.setToolTip(
+            "Automatic screening skipped this page because it found no usable text regions.\n"
+            "Screening can miss real text. Run OCR on this page without that screening.\n\n"
+            "You will be asked to confirm. A successful run replaces only this page's\n"
+            "OCR text and bounding boxes and resets its Done state; other pages stay unchanged.\n"
+            "Processing may wait for the GPU. You can cancel while waiting or processing."
+        )
         self.treat_as_text_btn.clicked.connect(self._treat_current_page_as_text)
         self.treat_as_text_btn.hide()
         self.cancel_reprocess_btn = PushButton("Cancel page OCR", self)
@@ -810,10 +816,10 @@ class JobReviewWindow(FluentWindow):
         if not image_path or not os.path.isfile(image_path):
             self._show_reprocess_error("The processed page image could not be found.")
             return
-        box = MessageBox("Treat skipped page as text?",
+        box = MessageBox("Run OCR on this skipped page?",
                          "OCR will bypass screening and replace this page's text, annotations and Done state. "
                          "Other pages are kept. Cancellation or OCR failure leaves the page unchanged.", self)
-        box.yesButton.setText("Reprocess")
+        box.yesButton.setText("Run OCR")
         if not box.exec():
             return
         try:
@@ -933,7 +939,7 @@ class JobReviewWindow(FluentWindow):
         self._reprocess_target = None
         self._reprocess_page_order = None
         worker.deleteLater()
-        self.treat_as_text_btn.setText("Treat as text")
+        self.treat_as_text_btn.setText("Re-run OCR on this page")
         self.cancel_reprocess_btn.setText("Cancel page OCR")
         self.cancel_reprocess_btn.setEnabled(True)
         self._update_reprocess_controls()
