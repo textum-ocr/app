@@ -3,16 +3,21 @@ from datetime import datetime
 from PySide6.QtCore import QAbstractListModel, QModelIndex, Qt
 
 from app.models.job_db import JobSummary
+from pathlib import Path
+from app.utils.ocr_integrity import read_integrity, result_signature
 
 
 class JobListModel(QAbstractListModel):
     CPU_FALLBACK_ROLE = Qt.UserRole + 1
+    COMPLETENESS_ROLE = Qt.UserRole + 2
 
     def __init__(self, parent=None) -> None:
         """Initialize the in-memory list model for job summaries."""
         super().__init__(parent)
         self._jobs: list[JobSummary] = []
         self._cpu_fallback_notices = {}
+        self._integrity_cache = {}
+        self._completeness_notices = {}
 
     def rowCount(self, parent=QModelIndex()) -> int:
         """Return the number of rows exposed by the model."""
@@ -34,11 +39,15 @@ class JobListModel(QAbstractListModel):
             return job
 
         if role == Qt.AccessibleTextRole:
-            notice = self._cpu_notice_text(job)
+            notice = "; ".join(filter(None, (self._cpu_notice_text(job), self._completeness_notices.get(job.id, ""))))
             return self._build_accessible_label(job) + (f", {notice}" if notice else "")
 
-        if role in (self.CPU_FALLBACK_ROLE, Qt.ToolTipRole):
+        if role == self.CPU_FALLBACK_ROLE:
             return self._cpu_notice_text(job)
+        if role == self.COMPLETENESS_ROLE:
+            return self._completeness_notices.get(job.id, "")
+        if role == Qt.ToolTipRole:
+            return "; ".join(filter(None, (self._cpu_notice_text(job), self._completeness_notices.get(job.id, ""))))
 
         return None
 
@@ -46,7 +55,40 @@ class JobListModel(QAbstractListModel):
         """Replace the current job list and notify attached views."""
         self.beginResetModel()
         self._jobs = list(jobs)
+        self._completeness_notices = {job.id: self._integrity_notice(job) for job in self._jobs}
+        if len(self._integrity_cache) > 256:
+            self._integrity_cache.clear()
         self.endResetModel()
+
+    def _integrity_notice(self, job):
+        if job.status != "complete" or not job.json_path:
+            return ""
+        path = Path(job.json_path)
+        sidecar = path.with_suffix(".integrity.json")
+        try:
+            signature = (result_signature(path), result_signature(sidecar))
+        except OSError:
+            return "Integrity unavailable" if sidecar.exists() else ""
+        cached = self._integrity_cache.get(str(path))
+        if cached and cached[0] == signature:
+            return cached[1]
+        # Metadata-only UI refresh: producer-bound inode/size/mtime/ctime detect
+        # replacement/edits without hashing large result files on the UI thread.
+        # The shared reader defaults to full SHA validation for audits/scripts.
+        summary = read_integrity(path, verify_digest=False)
+        if summary is None:
+            notice = "Integrity unavailable (stale or invalid)"
+        else:
+            notice = f"OCR: {summary['counts']['skipped_pages']} skipped / {summary['result_pages']} pages"
+            if (summary["pages_match_expected"] is False or summary["flags"].get("duplicate_page_ids")
+                or summary["flags"].get("fewer_generated_than_input")):
+                notice += " — completeness mismatch"
+            elif summary["pages_match_expected"] is None:
+                notice += " — expected count unknown"
+            if summary["flags"].get("any_md_fallback") or summary["flags"].get("any_md_truncated"):
+                notice += " — summary/partial output"
+        self._integrity_cache[str(path)] = (signature, notice)
+        return notice
 
     def set_cpu_fallback_notices(self, job_id, notices):
         notices = tuple(notices)

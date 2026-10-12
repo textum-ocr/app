@@ -44,7 +44,7 @@ class JobCardDelegate(ListItemDelegate):
                 row_height = self._COMPLETE_ROW_HEIGHT
             if (job.error_message or "").strip():
                 row_height += 32
-            if index.data(JobListModel.CPU_FALLBACK_ROLE):
+            if index.data(JobListModel.CPU_FALLBACK_ROLE) or index.data(JobListModel.COMPLETENESS_ROLE):
                 row_height += 32
         return QSize(option.rect.width(), row_height)
 
@@ -63,7 +63,7 @@ class JobCardDelegate(ListItemDelegate):
         card_rect = self._card_rect(option.rect)
         self._draw_card_background(painter, card_rect)
         self._draw_card_contents(painter, option, card_rect, job,
-                                 index.data(JobListModel.CPU_FALLBACK_ROLE) or "")
+                                 index.data(JobListModel.CPU_FALLBACK_ROLE) or index.data(JobListModel.COMPLETENESS_ROLE) or "")
         painter.restore()
 
     def editorEvent(self, event, model, option, index):
@@ -107,7 +107,7 @@ class JobCardDelegate(ListItemDelegate):
             QToolTip.showText(event.globalPos(), f"Internal job id: {job.id}", view)
             return True
 
-        notice = index.data(JobListModel.CPU_FALLBACK_ROLE) or ""
+        notice = index.data(JobListModel.CPU_FALLBACK_ROLE) or index.data(JobListModel.COMPLETENESS_ROLE) or ""
         hover_tooltip = self._body_hover_tooltip(option, job, event.pos(), notice)
         if hover_tooltip:
             QToolTip.showText(event.globalPos(), hover_tooltip, view)

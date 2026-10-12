@@ -89,6 +89,10 @@ class OCRDiagnostics(OCRDiagnosticIdentity, total=False):
 class JobOCRDiagnostics(TypedDict, total=False):
     # Job-wide observations, not claims about the device used by every page.
     cpu_fallbacks: list[CPUFallback]
+    input_pages: int | None
+    expected_pages: int | None
+    job_type: Literal["printed", "handwritten"]
+    input_type: Literal["single_image", "folder", "pdf"]
 
 
 class PageResultFields(TypedDict):
@@ -192,6 +196,9 @@ def save_job(path: str, job: JobResultV2) -> None:
     """
     job = validate_job(job)
     atomic_write_json(path, job)
+    if "expected_pages" in (job.get("ocr_diagnostics") or {}):
+        from app.utils.ocr_integrity import write_integrity
+        write_integrity(path, job)
 
 
 # ---------------------------------------------------------------------------

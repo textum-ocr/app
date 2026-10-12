@@ -10,6 +10,7 @@ from app.utils.file_io import atomic_write_json
 from app.utils.log_context import set_job_id, reset_job_id
 from app.utils.gpu_resource_manager import cpu_fallback_notifications, cuda_fault_reason, report_cuda_fault
 from app.models.job_result import save_job, build_fresh_page_result, normalize_ocr_diagnostics
+from app.utils.ocr_integrity import count_input_pages, count_generated_pages
 import os
 import json
 import platform
@@ -163,6 +164,7 @@ class JobWorker(QThread):
                 logger.info("no user-specified rotation for job")
             
             # route to appropriate engine based on job type
+            input_pages = count_input_pages(self.input_type, self.input_path)
             if self.job_type == "handwritten":
                 # TrOCR with YOLO segmentation for handwritten text
                 logger.info("using TrOCR for handwritten text recognition")
@@ -274,9 +276,12 @@ class JobWorker(QThread):
                 p["ocr_diagnostics"] = diagnostics
                 pages_v2.append(p)
 
-            v2_job = {"_version": 2, "pages": pages_v2}
+            v2_job = {"_version": 2, "pages": pages_v2, "ocr_diagnostics": {
+                "input_pages": input_pages,
+                "expected_pages": count_generated_pages(self.images_out_dir),
+                "job_type": self.job_type, "input_type": self.input_type}}
             if self._cpu_fallback_history:
-                v2_job["ocr_diagnostics"] = {"cpu_fallbacks": self._cpu_fallback_history}
+                v2_job["ocr_diagnostics"]["cpu_fallbacks"] = self._cpu_fallback_history
             save_job(result_path, v2_job)
             
             # free result data from memory after writing

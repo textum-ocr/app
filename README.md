@@ -283,6 +283,30 @@ and after screening, before OCR/save. These thresholds are heuristics: faint-tex
 and false-negative accuracy need real-model validation. Per-page forced OCR is
 the separate R-15 item; job completeness/count sidecars are R-16.
 
+New job results now include a metadata-only `<job>.integrity.json` sidecar.
+Physical input pages are counted before OCR; expected generated/split pages are
+counted independently from the fresh `PAGE*.jpg` output directory, not from the
+result list. Unreadable counts stay unknown. Summaries report result/skip/line/
+region counts, recovery-event counts, summary/truncation flags, duplicate IDs
+and fewer generated pages than physical inputs. Count agreement is not proof
+of OCR accuracy or complete text recognition.
+
+Original input/expected counts live in typed v2 job diagnostics and survive
+review edits, done toggles and reloads, along with page recovery history. Saves
+refresh the sidecar using the current result; it never includes OCR text, boxes,
+input paths or recovery-error text. Result and sidecar writes are individually
+atomic, **not a two-file transaction**. A sidecar-write failure can leave a valid
+new result and an old/missing sidecar; stale counts must not be accepted.
+
+Sidecars bind to the result's SHA-256 and file identity/size/timestamps. The
+shared reader defaults to digest verification. Job-list refresh uses the
+producer-recorded file signature and caches metadata checks, avoiding result
+reads/hashing during UI refresh or paint. This is stale-file detection, not a
+tamper-proof signature. Complete job cards/tooltips/accessibility show skipped
+page counts and completeness/summary warnings without changing job status or
+CPU notices. Legacy results without expected-count metadata are not assigned
+invented counts. Async forced-page OCR remains the next R-15 integration item.
+
 Revisit: the summary prompt deliberately shortens content. Confirm that this
 is wanted for OCR recovery before changing defaults. Real-model adherence to
 the prompt, quality/completeness, CUDA/Windows and packaged parity remain open.

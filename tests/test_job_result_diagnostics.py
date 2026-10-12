@@ -271,7 +271,8 @@ class DiagnosticConsumerTests(unittest.TestCase):
             page["ocr_diagnostics"] = {"engine": "kosmos-2.5", "status": "processed", "output_kind": kind,
                 "truncated": kind == "partial"}
             pages.append(page)
-        save_job(path, {"_version": 2, "pages": pages})
+        save_job(path, {"_version": 2, "pages": pages, "ocr_diagnostics": {
+            "input_pages": 1, "expected_pages": 7, "job_type": "printed", "input_type": "single_image"}})
         settings = SimpleNamespace(working_directory=self.directory, editor_font_size=12, show_review_help_dialog=False)
         with patch.object(self.review, "Settings", return_value=settings):
             view = self.review.JobReviewWindow(path)
@@ -287,6 +288,11 @@ class DiagnosticConsumerTests(unittest.TestCase):
                     view._save_current_page()
                     self.assertIn(expected, view.ocr_output_notice.text())
                     self.assertEqual(load_job(path)["pages"][index]["ocr_diagnostics"], pages[index]["ocr_diagnostics"])
+                    from app.utils.ocr_integrity import read_integrity
+                    summary = read_integrity(path)
+                    self.assertEqual(summary["expected_pages"], 7)
+                    self.assertEqual(summary["input_pages"], 1)
+                    self.assertFalse(summary["pages_match_expected"])
                 view._apply_page(2)
                 self.assertTrue(view.ocr_output_notice.isHidden())
                 self.assertEqual(view.ocr_output_notice.text(), "")
