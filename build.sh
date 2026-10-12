@@ -22,6 +22,9 @@ time python -m nuitka textum.py \
   --follow-imports \
   --include-package=transformers.models.kosmos2_5 \
   --include-package=transformers.models.trocr  \
+  --include-package=transformers.models.qwen2 \
+  --include-package=transformers.models.qwen2_vl \
+  --include-package=transformers.models.qwen2_5_vl \
   --include-module=PIL.Image \
   --include-package-data=ultralytics \
   --include-distribution-metadata=pillow \
@@ -336,12 +339,9 @@ time python -m nuitka textum.py \
   --nofollow-import-to=transformers.models.prophetnet \
   --nofollow-import-to=transformers.models.pvt \
   --nofollow-import-to=transformers.models.pvt_v2 \
-  --nofollow-import-to=transformers.models.qwen2 \
   --nofollow-import-to=transformers.models.qwen2_5_omni \
-  --nofollow-import-to=transformers.models.qwen2_5_vl \
   --nofollow-import-to=transformers.models.qwen2_audio \
   --nofollow-import-to=transformers.models.qwen2_moe \
-  --nofollow-import-to=transformers.models.qwen2_vl \
   --nofollow-import-to=transformers.models.qwen3 \
   --nofollow-import-to=transformers.models.qwen3_moe \
   --nofollow-import-to=transformers.models.rag \

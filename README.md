@@ -132,6 +132,14 @@ pretrained models are required, are not included in this repository, and must be
 
 from the repository root, run `python scripts/fetch_models.py -p resources` to download all required model files from Hugging Face into the expected directories.
 
+The fetch script now also prepares `resources/models/churro3b/` for the planned
+Churro engine (not yet selectable). Churro is pinned to revision
+`2e9b52d8d8456f86f7b431e54e9a4f873d1ab773`; its weights occupy roughly 7.5 GB.
+The inspected upload has no model card or license declaration. Confirm its
+license/provenance before distributing bundles containing these weights.
+Downloaded models stay untracked; Linux/Windows builds include the local
+resources directory and the required Qwen model, processor and tokenizer modules.
+
 ### PDF render budget
 
 `TEXTUM_PDF_RENDER_MAX_PIXELS` limits each PDF page raster (default 80,000,000).

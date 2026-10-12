@@ -7,18 +7,25 @@ resources/models/ with the required model files.
 Usage:
     python scripts/fetch_models.py -p /path/to/resources
 
-The script downloads three model families from the textum-org organisation on
+The script downloads four model families from the textum-org organisation on
 Hugging Face and places them in the directories the application expects:
 
     textum-org/trocr-diaries-poc  →  resources/models/trocr/
     textum-org/kosmos2.5          →  resources/models/kosmos-2.5/
     textum-org/yolo-riksarkivet   →  resources/models/yolo/
+    textum-org/churro3b          →  resources/models/churro3b/
+
+Churro is pinned to the inspected revision for reproducible offline delivery.
+Its upstream snapshot currently lacks license/provenance information; confirm
+redistribution rights before shipping a bundle containing those weights.
 """
 
 import argparse
 from pathlib import Path
 
 from huggingface_hub import snapshot_download
+
+CHURRO_REVISION = "2e9b52d8d8456f86f7b431e54e9a4f873d1ab773"
 
 
 def fetch_all(resources_dir: Path) -> None:
@@ -36,6 +43,11 @@ def fetch_all(resources_dir: Path) -> None:
             "repo_id": "textum-org/yolo-riksarkivet",
             "local_dir": resources_dir / "models" / "yolo",
         },
+        {
+            "repo_id": "textum-org/churro3b",
+            "local_dir": resources_dir / "models" / "churro3b",
+            "revision": CHURRO_REVISION,
+        },
     ]
 
     for m in models:
@@ -47,6 +59,7 @@ def fetch_all(resources_dir: Path) -> None:
             repo_id=repo_id,
             local_dir=str(local_dir),
             ignore_patterns=["*.msgpack", "flax_model*", "tf_model*", "rust_model*"],
+            **({"revision": m["revision"]} if "revision" in m else {}),
         )
         print(f"  done.")
 
