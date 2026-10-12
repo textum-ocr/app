@@ -14,13 +14,47 @@ from qfluentwidgets import (
 )
 from PySide6.QtWidgets import QWidget, QHBoxLayout, QVBoxLayout, QGraphicsView, QGraphicsScene, QFrame, QSizePolicy, QSplitter
 from PySide6.QtGui import QFont, QColor, QPainter, QPixmap, QImage, QPen, QIcon, QFontMetrics, QTransform, QSyntaxHighlighter, QTextCharFormat
-from PySide6.QtCore import Qt, QSize, QRegularExpression, QTimer
+from PySide6.QtCore import Qt, QSize, QRegularExpression, QTimer, QThread, Signal
 import os
+from copy import deepcopy
 from app.models.settings import Settings
-from app.models.job_result import load_job, save_job, line_groups_to_line_map, line_map_to_line_groups, sync_live_line_groups, normalize_ocr_diagnostics
+from app.models.job_result import load_job, save_job, build_fresh_page_result, line_groups_to_line_map, line_map_to_line_groups, sync_live_line_groups, normalize_ocr_diagnostics
 from app.views.export_dialog import choose_export_path_and_format
 from app.controller.export import export_single_page_data, export_pages_data, convert_review_pages_to_export_data
 from app.utils.resource_path import get_resource_path
+from app.utils.ocr_integrity import result_signature
+from app.utils.gpu_resource_manager import cpu_fallback_notifications, cuda_fault_reason
+from app.utils.log_context import set_job_id, reset_job_id
+
+
+class _PageReprocessWorker(QThread):
+    succeeded = Signal(dict, list)
+    failed = Signal(str)
+    cuda_fault = Signal(str)
+    waiting_for_slot = Signal(bool)
+
+    def __init__(self, image_path, page_id, language, job_id, parent=None):
+        super().__init__(parent)
+        self.image_path, self.page_id = image_path, page_id
+        self.language, self.job_id = language, job_id
+
+    def run(self):
+        token = set_job_id(self.job_id)
+        notices = []
+        try:
+            from app.modules.kosmos import run_kosmos_processed_page
+            with cpu_fallback_notifications(lambda model, reason: notices.append({"model": model, "reason": reason}),
+                                             self.cuda_fault.emit):
+                result = run_kosmos_processed_page(self.image_path, self.page_id, self.language,
+                                                   self.isInterruptionRequested,
+                                                   waiting_callback=self.waiting_for_slot.emit)
+            if result is not None and not self.isInterruptionRequested():
+                self.succeeded.emit(result, notices)
+        except Exception as error:
+            if not self.isInterruptionRequested():
+                self.failed.emit(str(error) or type(error).__name__)
+        finally:
+            reset_job_id(token)
 
 
 class EqualsHighlighter(QSyntaxHighlighter):
@@ -111,7 +145,10 @@ class LineNumberArea(QWidget):
             block_number += 1
 
 class JobReviewWindow(FluentWindow):
-    def __init__(self, json_path: str, image_path: str | None = None, job_name: str | None = None, parent=None) -> None:
+    cuda_fault_changed = Signal(str)
+
+    def __init__(self, json_path: str, image_path: str | None = None, job_name: str | None = None, parent=None,
+                 *, main_language: str = "Unset", job_type: str | None = None) -> None:
         super().__init__(parent)
         self.setWindowTitle(f"Job Review: {job_name}" if job_name else "Job Review")
         self.setWindowIcon(QIcon(get_resource_path("resources/branding/textum-T-icon.png")))
@@ -122,6 +159,12 @@ class JobReviewWindow(FluentWindow):
             pass
         self.navigationInterface.hide() # hide sidebar in review window
         self.json_path = json_path
+        self._main_language = main_language or "Unset"
+        self._job_type = job_type
+        self._reprocess_worker = None
+        self._reprocess_target = None
+        self._reprocess_page_order = None
+        self._close_after_reprocess = False
         self.image_path = image_path
         self._images_dir: str | None = None
         self.with_regions = None
@@ -252,6 +295,13 @@ class JobReviewWindow(FluentWindow):
         self.save_btn.setIcon(FluentIcon.SAVE)
         self.save_btn.setCursor(Qt.CursorShape.PointingHandCursor)
         self.save_btn.clicked.connect(self._save_current_page)
+        self.treat_as_text_btn = PushButton("Treat as text", self)
+        self.treat_as_text_btn.setToolTip("Run OCR again on this processed page, bypassing text screening")
+        self.treat_as_text_btn.clicked.connect(self._treat_current_page_as_text)
+        self.treat_as_text_btn.hide()
+        self.cancel_reprocess_btn = PushButton("Cancel page OCR", self)
+        self.cancel_reprocess_btn.clicked.connect(self._cancel_page_reprocessing)
+        self.cancel_reprocess_btn.hide()
         self.mark_done_btn = PushButton("Mark page as Done", self)
         self.mark_done_btn.setIcon(FluentIcon.ACCEPT_MEDIUM)
         self.mark_done_btn.setCursor(Qt.CursorShape.PointingHandCursor)
@@ -320,6 +370,8 @@ class JobReviewWindow(FluentWindow):
         ribbon_layout.addSpacing(8)
 
         ribbon_layout.addWidget(self.save_btn)
+        ribbon_layout.addWidget(self.treat_as_text_btn)
+        ribbon_layout.addWidget(self.cancel_reprocess_btn)
         ribbon_layout.addWidget(self.mark_done_btn)
         ribbon_layout.addWidget(self.export_btn)
         ribbon_layout.addWidget(self.font_size_btn)
@@ -348,6 +400,12 @@ class JobReviewWindow(FluentWindow):
 
         content_layout.addWidget(self.splitter)
         root_layout.addWidget(self.ribbon)
+        self.cuda_restart_notice = BodyLabel("", self)
+        self.cuda_restart_notice.setWordWrap(True)
+        self.cuda_restart_notice.hide()
+        root_layout.addWidget(self.cuda_restart_notice)
+        if cuda_fault_reason() is not None:
+            self._show_cuda_restart_notice(cuda_fault_reason())
         self.ocr_output_notice = BodyLabel("", self)
         self.ocr_output_notice.setWordWrap(True)
         self.ocr_output_notice.setAccessibleName("OCR output completeness notice")
@@ -520,7 +578,7 @@ class JobReviewWindow(FluentWindow):
             page_id = res.get("page_id", str(idx + 1))
             image_path = res.get("image_path", "")
             if not image_path and self._images_dir:
-                candidate = os.path.join(self._images_dir, f"PAGE{idx + 1}.jpg")
+                candidate = os.path.join(self._images_dir, f"PAGE{page_id}.jpg")
                 if os.path.isfile(candidate):
                     image_path = candidate
 
@@ -589,6 +647,7 @@ class JobReviewWindow(FluentWindow):
         self._current_page_index = index
         page = self._pages[index]
         diagnostics = page.get("ocr_diagnostics") or {}
+        self._update_reprocess_controls()
         kind = diagnostics.get("output_kind")
         if diagnostics.get("status") == "skipped":
             details = diagnostics.get("skip_details") or {}
@@ -649,6 +708,10 @@ class JobReviewWindow(FluentWindow):
         if self._pages:
             page = self._pages[self._current_page_index]
             original = page.get("lines", [])
+            # An untouched empty Qt document has one empty block; a skipped
+            # v2 page has zero lines. Do not turn that into an unsolicited edit.
+            if not original and current_lines == [""]:
+                return False
             return list(original) != list(current_lines)
         else:
             return list(self._single_page_text) != list(current_lines)
@@ -664,6 +727,8 @@ class JobReviewWindow(FluentWindow):
             self._save_current_page()
 
     def _toggle_done_current_page(self) -> None:
+        if self._current_page_is_reprocessing():
+            return
         # multipage
         if self._pages:
             idx = self._current_page_index
@@ -691,6 +756,8 @@ class JobReviewWindow(FluentWindow):
         return
 
     def _save_current_page(self) -> None:
+        if self._current_page_is_reprocessing():
+            return
         try:
             if self._pages:
                 self._refresh_live_line_map(force_realign=True)
@@ -712,7 +779,174 @@ class JobReviewWindow(FluentWindow):
         except Exception:
             pass
 
+    def _current_page_is_reprocessing(self):
+        return (self._reprocess_target is not None and bool(self._pages)
+                and self._pages[self._current_page_index]["page_id"] == self._reprocess_target["page_id"])
+
+    def _update_reprocess_controls(self):
+        page = self._pages[self._current_page_index] if self._pages else {}
+        diagnostics = page.get("ocr_diagnostics") or {}
+        job_type = self._job_type or ((self._job or {}).get("ocr_diagnostics") or {}).get("job_type")
+        # Older v2 printed skips are identified by their recorded engine.
+        printed = job_type == "printed" or (job_type is None and diagnostics.get("engine") == "kosmos-2.5")
+        self.treat_as_text_btn.setVisible(printed and diagnostics.get("status") == "skipped")
+        self.treat_as_text_btn.setEnabled(self._reprocess_worker is None)
+        self.cancel_reprocess_btn.setVisible(self._reprocess_worker is not None)
+        locked = self._current_page_is_reprocessing()
+        self.text_edit.setReadOnly(locked)
+        self.save_btn.setEnabled(not locked)
+        self.mark_done_btn.setEnabled(not locked)
+
+    def _treat_current_page_as_text(self):
+        if self._reprocess_worker is not None or not self._pages:
+            return
+        page = self._pages[self._current_page_index]
+        if (page.get("ocr_diagnostics") or {}).get("status") != "skipped":
+            return
+        job_type = self._job_type or ((self._job or {}).get("ocr_diagnostics") or {}).get("job_type")
+        if job_type == "handwritten" or (job_type is None and page["ocr_diagnostics"].get("engine") != "kosmos-2.5"):
+            return
+        image_path = page.get("path")
+        if not image_path or not os.path.isfile(image_path):
+            self._show_reprocess_error("The processed page image could not be found.")
+            return
+        box = MessageBox("Treat skipped page as text?",
+                         "OCR will bypass screening and replace this page's text, annotations and Done state. "
+                         "Other pages are kept. Cancellation or OCR failure leaves the page unchanged.", self)
+        box.yesButton.setText("Reprocess")
+        if not box.exec():
+            return
+        try:
+            saved = load_job(self.json_path)
+            order = [p["page_id"] for p in saved["pages"]]
+            if order != [p["page_id"] for p in self._job["pages"]]:
+                raise RuntimeError("The page order changed on disk. Reload before reprocessing.")
+            matches = [p for p in saved["pages"] if p["page_id"] == page["page_id"]]
+            if len(matches) != 1 or matches[0] != self._job["pages"][self._current_page_index]:
+                raise RuntimeError("The selected page changed on disk or has an ambiguous identity. Reload before reprocessing.")
+            # Preserve manually entered text until success, but never overwrite
+            # an external target edit just to establish the worker snapshot.
+            if self._is_current_page_modified():
+                # Keep unrelated disk edits when persisting the local target edit.
+                self._job = saved
+                self._save_current_page()
+                saved = load_job(self.json_path)
+                matches = [p for p in saved["pages"] if p["page_id"] == page["page_id"]]
+                if len(matches) != 1 or matches[0] != self._job["pages"][self._current_page_index]:
+                    raise RuntimeError("Could not save the current edits. OCR was not started.")
+            self._reprocess_target = deepcopy(matches[0])
+            self._reprocess_page_order = order
+        except Exception as error:
+            self._show_reprocess_error(str(error))
+            return
+        worker = _PageReprocessWorker(image_path, page["page_id"], self._main_language,
+                                      os.path.splitext(os.path.basename(self.json_path))[0], self)
+        self._reprocess_worker = worker
+        worker.succeeded.connect(self._accept_reprocessed_page)
+        worker.failed.connect(self._show_reprocess_error)
+        worker.cuda_fault.connect(self._show_cuda_restart_notice)
+        worker.waiting_for_slot.connect(self._show_reprocess_wait)
+        worker.finished.connect(self._finish_page_reprocessing)
+        self._update_reprocess_controls()
+        self.treat_as_text_btn.setText("Reprocessing…")
+        worker.start()
+
+    def _cancel_page_reprocessing(self):
+        if self._reprocess_worker is not None:
+            self._reprocess_worker.requestInterruption()
+            self.cancel_reprocess_btn.setText("Cancelling…")
+            self.cancel_reprocess_btn.setEnabled(False)
+
+    def _show_reprocess_wait(self, waiting):
+        self.treat_as_text_btn.setText("Waiting for GPU…" if waiting else "Reprocessing…")
+        self.cancel_reprocess_btn.setToolTip("Waiting for the shared GPU slot" if waiting else "Cancel at the next safe OCR boundary")
+
+    def _accept_reprocessed_page(self, result, notices):
+        if self._close_after_reprocess or self._reprocess_worker.isInterruptionRequested():
+            return
+        try:
+            target = self._reprocess_target
+            if result.get("error"):
+                raise RuntimeError(str(result["error"]))
+            if result.get("page_id") != target["page_id"]:
+                raise RuntimeError("OCR returned a different page identity.")
+            signature = result_signature(self.json_path)
+            latest = load_job(self.json_path)
+            if [p["page_id"] for p in latest["pages"]] != self._reprocess_page_order:
+                raise RuntimeError("The page order changed while OCR was running. Reload before retrying.")
+            matches = [i for i, p in enumerate(latest["pages"]) if p["page_id"] == target["page_id"]]
+            if len(matches) != 1 or latest["pages"][matches[0]] != target:
+                raise RuntimeError("The selected page changed while OCR was running. Nothing was replaced; reload before retrying.")
+            replacement = build_fresh_page_result(target["page_id"], target["image_path"] or self._reprocess_worker.image_path,
+                                                   result.get("lines") or [], result.get("original_annotated") or [])
+            if "line_map" in result:
+                replacement["line_map"] = deepcopy(result["line_map"])
+            old = target.get("ocr_diagnostics") or {}
+            diagnostics = normalize_ocr_diagnostics(result.get("ocr_diagnostics"))
+            if diagnostics["engine"] != "kosmos-2.5" or diagnostics["status"] != "processed":
+                raise RuntimeError("Forced OCR did not produce a processed printed page.")
+            diagnostics["manual_override"] = True
+            for key in ("skip_reason", "skip_details"):
+                if key in old:
+                    diagnostics[key] = deepcopy(old[key])
+            events = deepcopy(old.get("recovery_events") or []) + diagnostics.get("recovery_events", [])
+            if events:
+                diagnostics["recovery_events"] = events
+            replacement["ocr_diagnostics"] = diagnostics
+            latest["pages"][matches[0]] = replacement
+            if notices:
+                latest.setdefault("ocr_diagnostics", {}).setdefault("cpu_fallbacks", []).extend(notices)
+            if result_signature(self.json_path) != signature:
+                raise RuntimeError("Job results changed during the save. Reload before retrying.")
+            # Shared writer also refreshes the sidecar without recapturing counts.
+            try:
+                save_job(self.json_path, latest)
+            except Exception as error:
+                raise RuntimeError(f"Could not save page OCR: {error}. The result may have been written before "
+                                   "its sidecar failed. Reload the job before retrying.") from error
+            self._job = latest
+            # Update only the selected page; do not replace a different page's
+            # currently unsaved editor text, live maps or cursor/zoom state.
+            index = next(i for i, p in enumerate(self._pages) if p["page_id"] == target["page_id"])
+            updated = self._build_pages_from_v2(self.json_path, [replacement])[0]
+            self._pages[index] = updated
+            self._done_pages[index] = False
+            self.page_selector.setItemIcon(index, QIcon())
+            if self._current_page_index == index:
+                self._apply_page(index)
+        except Exception as error:
+            self._show_reprocess_error(str(error))
+
+    def _show_reprocess_error(self, message):
+        box = MessageBox("Page OCR failed", message, self)
+        box.exec()
+
+    def _show_cuda_restart_notice(self, reason):
+        self.cuda_restart_notice.setText(f"CUDA is disabled after a context fault. OCR continues on CPU; "
+                                        f"restart the app to restore GPU use. {reason}")
+        self.cuda_restart_notice.show()
+        self.cuda_fault_changed.emit(reason)
+
+    def _finish_page_reprocessing(self):
+        worker = self._reprocess_worker
+        self._reprocess_worker = None
+        self._reprocess_target = None
+        self._reprocess_page_order = None
+        worker.deleteLater()
+        self.treat_as_text_btn.setText("Treat as text")
+        self.cancel_reprocess_btn.setText("Cancel page OCR")
+        self.cancel_reprocess_btn.setEnabled(True)
+        self._update_reprocess_controls()
+        if self._close_after_reprocess:
+            self.close()
+
     def closeEvent(self, event) -> None:
+        if self._reprocess_worker is not None:
+            # Never destroy a running QThread or block the UI waiting on inference.
+            self._close_after_reprocess = True
+            self._cancel_page_reprocessing()
+            event.ignore()
+            return
         self._is_closing = True
         self._fit_retry_timer.stop()
         self._overlay_timer.stop()

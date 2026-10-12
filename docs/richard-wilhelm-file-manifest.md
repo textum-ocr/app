@@ -34,6 +34,8 @@ R-14 (2026-10-09) edits existing `app/modules/yolo_segmentation.py`, `app/module
 
 R-16 (2026-10-12) creates already-proposed `app/utils/ocr_integrity.py` and `tests/test_ocr_integrity.py`, and edits existing `app/controller/job.py`, `app/models/job_result.py`, `app/views/job_list_model.py`, `app/views/job_card_delegate.py`, `tests/test_job_result_diagnostics.py`, README/five docs. Shared-helper extraction is justified by worker/model/review save and UI/script consumers. R-16 additionally owns optional typed job-level count/type fields in `job_result.py` and the count role/cache in the current list/delegate; existing review save paths update sidecars through `save_job` without a new shipped review edit. Thirteen new tests bring the suite to 331; existing actual review coverage is extended for preserved original counts and summary refresh. Runtime data/sidecars/images/PDFs remain temporary. Individual atomic writes, digest/file-signature provenance and unknown/stale states are explicit; no false two-file transaction or result-derived expectation. No assets/DB/settings/dependencies/old schema/UI/resource restoration or unlisted helper. Real models/CUDA/Windows/file-lock/native UI/package parity remain open. Next R-15.
 
+R-15 (2026-10-12) edits existing `app/modules/kosmos.py`, `app/views/review.py`, `app/views/job_control_view.py`, `app/controller/job.py`, `app/utils/gpu_resource_manager.py`, `tests/test_gpu_resource_manager.py`, README/five docs and creates already-proposed `tests/test_review_reprocessing.py`. Kosmos additionally owns the processed-page force entry point; job control passes existing saved language/type and relays review CUDA faults into the persistent process notice. QThread remains in existing review source, not a new unlisted helper/controller. The existing resource helper owns cancellable FIFO GPU execution admission shared with normal workers through cleanup; CPU-only/fault-latched runs remain concurrent. Six gate tests and 25 review tests cover this adaptation. Shared v2 writer refreshes sidecars without changing models/schema/DB/settings. Thirty-one new tests bring the suite to 362; runtime images/results/sidecars stay temporary. No assets/dependencies/pickles/old-schema or old-UI restoration. Next W-02; real models/CUDA/Windows/native visual UI/package parity remain open.
+
 Sections 1–3 are the proposed source-file scope. Test/helper names are proposed, not facts already frozen by implemented code. Do not silently add files outside this manifest: document the reason and ask before expanding it. Existing files must be edited selectively, never replaced with old branch snapshots. No tracked file deletion or rename is currently planned.
 
 ## 1. Existing tracked files expected to be modified
@@ -43,11 +45,11 @@ Sections 1–3 are the proposed source-file scope. Test/helper names are propose
 | `app/controller/job.py` | R-02/03/08/09/18, I-01, R-16, W-04: scheduling, fault events, restart coordination, Churro routing, v2 diagnostics/integrity | Cancellation, orphan recovery, logging, thread lifecycle, v2 writes, input modes |
 | `app/models/job_result.py` | I-01: typed optional OCR diagnostics and validated round-trip | Wrapped v2 only; immutable annotations, page IDs, editable lines/maps |
 | `app/models/settings.py` | W-04: saved Churro selector with approved default | TXT/security-related behavior, paths, debug settings, existing keys |
-| `app/modules/kosmos.py` | R-01/03/07/11/12/13/14/21: preflight, errors, CPU retry, generation limits, crops, optional summary, screening | Cancellation, input modes, boxes, original/editable text separation |
+| `app/modules/kosmos.py` | R-01/03/07/11/12/13/14/15/21: preflight, errors, CPU retry, generation limits, crops, optional summary, screening, processed-page force OCR | Cancellation, input modes, boxes, original/editable text separation |
 | `app/modules/trocr.py` | R-01/03/05/06/20: preflight, per-page lifetime, propagated errors and CPU retry | Line processing, locks, contrast/debug options, annotations and cancellation |
 | `app/modules/yolo_segmentation.py` | R-01/03/04/14: preflight, precision/errors/retry and printed screening support | Both detector paths, classes, geometry and color handling |
 | `app/modules/preprocessing.py` | R-10/14: bounded PDF rendering and printed-page screening hook | RGB/BGR fix, rotation, split pages, lazy processing |
-| `app/views/job_control_view.py` | R-03/08/09/18/16: fallback/restart notices, safe cleanup and bulk restart, completeness display | Virtualized list, refresh/pagination/scroll, existing actions |
+| `app/views/job_control_view.py` | R-03/08/09/18/16/15: fallback/restart notices, safe cleanup and bulk restart, completeness display, review language/type/fault relay | Virtualized list, refresh/pagination/scroll, existing actions |
 | `app/views/job_list_model.py` | R-08/16: lightweight per-job notices/counts in model roles or keyed state | Summary-based loading; no full-result loading per card |
 | `app/views/job_card_delegate.py` | R-08/16: draw notices/counts and accessible status text | Current delegate rendering/actions/accessibility |
 | `app/views/review.py` | I-01, R-13/14/15/16: preserve diagnostics, show skipped/summary state, async forced OCR | Immutable originals, live line maps, edits, overlays, image loading |
@@ -62,6 +64,8 @@ Sections 1–3 are the proposed source-file scope. Test/helper names are propose
 | `README.md` | Feature documentation: selector, CPU/restart notices, summary warning, flags, diagnostics/tests | Current URLs, installation and refactored architecture instructions |
 
 ## 2. Existing files that may need narrow edits, not automatic restoration
+
+R-15 approved GPU admission additionally edits existing `app/controller/job.py`, `app/utils/gpu_resource_manager.py` and `tests/test_gpu_resource_manager.py`. Coordinated admission requires both normal and review callers to use the same resource-helper gate, through cleanup; the focused review test verifies the actual normal worker as well. No new unlisted helper/controller, schema, dependency, setting or asset is introduced.
 
 These are conditional scope, not instructions to change them without a demonstrated caller/contract need.
 

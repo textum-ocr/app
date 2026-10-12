@@ -719,6 +719,36 @@ class _KosmosJobModel:
             gc.collect()
 
 
+def run_kosmos_processed_page(image_path: str, page_id: str, language: str = "Unset",
+                              should_stop_check=None, *, waiting_callback=None) -> Optional[Dict[str, Any]]:
+    """Force OCR of one already-processed page, without splitting or screening.
+
+    Reuse normal truncation recovery, full-result policy and CUDA/CPU retry.
+    Cancellation yields no replacement, even when inference just completed.
+    """
+    from app.utils.gpu_resource_manager import ocr_execution_slot
+    with ocr_execution_slot(should_stop_check, waiting_callback) as admitted:
+        if not admitted:
+            return None
+        return _run_kosmos_processed_page(image_path, page_id, language, should_stop_check)
+
+
+def _run_kosmos_processed_page(image_path, page_id, language, should_stop_check):
+    owner = _KosmosJobModel(should_stop_check)
+    try:
+        if owner.stopped() or not owner.load() or owner.stopped():
+            return None
+        result = owner.page({"image_path": image_path, "page_id": page_id}, language, 1, 1)
+        if result is None or owner.stopped():
+            return None
+        diagnostics = result.setdefault("ocr_diagnostics", {
+            "engine": "kosmos-2.5", "status": "processed", "output_kind": "full_transcription"})
+        diagnostics["manual_override"] = True
+        return result
+    finally:
+        owner.close()
+
+
 def run_kosmos_single_image(image_path: str, output_dir: str, page_num: int = 1, language: str = "Unset", double_pages: bool = False, selected_rotation: int = 0, should_stop_check=None) -> Optional[List[Dict[str, Any]]]:
     owner = _KosmosJobModel(should_stop_check)
     if not owner.load():

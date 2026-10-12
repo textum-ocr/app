@@ -8,7 +8,7 @@ from app.modules.trocr import run_trocr_single_image, run_trocr_image_folder, ru
 from app.utils.resource_path import get_resource_path
 from app.utils.file_io import atomic_write_json
 from app.utils.log_context import set_job_id, reset_job_id
-from app.utils.gpu_resource_manager import cpu_fallback_notifications, cuda_fault_reason, report_cuda_fault
+from app.utils.gpu_resource_manager import cpu_fallback_notifications, cuda_fault_reason, report_cuda_fault, ocr_execution_slot
 from app.models.job_result import save_job, build_fresh_page_result, normalize_ocr_diagnostics
 from app.utils.ocr_integrity import count_input_pages, count_generated_pages
 import os
@@ -121,7 +121,11 @@ class JobWorker(QThread):
         try:
             with cpu_fallback_notifications(self._on_cpu_fallback, self._on_cuda_fault):
                 try:
-                    self._run()
+                    with ocr_execution_slot(lambda: self._should_stop) as admitted:
+                        if admitted:
+                            self._run()
+                        else:
+                            self.completed.emit(self.job_id)
                 except Exception as error:
                     report_cuda_fault(error)
                     logger.exception("Unhandled worker failure")

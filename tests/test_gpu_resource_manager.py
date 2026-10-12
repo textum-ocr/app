@@ -5,7 +5,7 @@ import os
 import sys
 import unittest
 from concurrent.futures import ThreadPoolExecutor
-from threading import Barrier
+from threading import Barrier, Event
 from tempfile import TemporaryDirectory
 from unittest.mock import Mock, call, patch
 
@@ -637,6 +637,121 @@ class CUDAFaultPolicyTests(unittest.TestCase):
                      cwd=PROJECT_ROOT, capture_output=True, text=True, timeout=30)
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIsNotNone(resources.cuda_fault_reason())
+
+
+class OCRExecutionSlotTests(unittest.TestCase):
+    def setUp(self):
+        self.enterContext(patch.object(resources, "_cuda_fault_reason", None))
+        self.available = self.enterContext(patch.object(resources.torch.cuda, "is_available", return_value=True))
+
+    def test_gpu_admission_is_fifo_and_covers_entire_context(self):
+        entered = [Event() for _ in range(3)]
+        release = [Event() for _ in range(3)]
+        waiting = [Event() for _ in range(3)]
+        order = []
+        def work(i):
+            with resources.ocr_execution_slot(waiting_callback=lambda value: waiting[i].set() if value else None) as admitted:
+                self.assertTrue(admitted)
+                order.append(i)
+                entered[i].set()
+                self.assertTrue(release[i].wait(5))
+        with ThreadPoolExecutor(max_workers=3) as pool:
+            futures = []
+            try:
+                futures.append(pool.submit(work, 0))
+                self.assertTrue(entered[0].wait(3))
+                futures.append(pool.submit(work, 1))
+                self.assertTrue(waiting[1].wait(3))
+                futures.append(pool.submit(work, 2))
+                self.assertTrue(waiting[2].wait(3))
+                self.assertFalse(entered[1].is_set())
+                self.assertFalse(entered[2].is_set())
+                release[0].set()
+                self.assertTrue(entered[1].wait(3))
+                self.assertFalse(entered[2].is_set())
+                release[1].set()
+                self.assertTrue(entered[2].wait(3))
+            finally:
+                for event in release:
+                    event.set()
+                for future in futures:
+                    future.result(timeout=5)
+        self.assertEqual(order, [0, 1, 2])
+        self.assertIsNone(resources._ocr_slot_active)
+        self.assertEqual(len(resources._ocr_slot_waiters), 0)
+
+    def test_cancel_waiter_retains_active_owner_and_removes_ticket(self):
+        waiting, stop = Event(), Event()
+        def wait():
+            with resources.ocr_execution_slot(stop.is_set, lambda value: waiting.set() if value else None) as admitted:
+                return admitted
+        with resources.ocr_execution_slot() as admitted, ThreadPoolExecutor(max_workers=1) as pool:
+            self.assertTrue(admitted)
+            active = resources._ocr_slot_active
+            future = pool.submit(wait)
+            self.assertTrue(waiting.wait(3))
+            stop.set()
+            self.assertFalse(future.result(timeout=3))
+            self.assertIs(resources._ocr_slot_active, active)
+            self.assertEqual(len(resources._ocr_slot_waiters), 0)
+
+    def test_cpu_only_contexts_can_overlap(self):
+        self.available.return_value = False
+        barrier = Barrier(2)
+        def work():
+            with resources.ocr_execution_slot() as admitted:
+                self.assertTrue(admitted)
+                barrier.wait(timeout=3)
+                self.assertIsNone(resources._ocr_slot_active)
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            futures = [pool.submit(work) for _ in range(2)]
+            for future in futures:
+                future.result(timeout=5)
+
+    def test_fault_while_waiting_releases_cpu_work_without_new_cuda_queries(self):
+        waiting = Event()
+        def wait():
+            with resources.ocr_execution_slot(waiting_callback=lambda value: waiting.set() if value else None) as admitted:
+                return admitted
+        with resources.ocr_execution_slot(), ThreadPoolExecutor(max_workers=1) as pool:
+            future = pool.submit(wait)
+            self.assertTrue(waiting.wait(3))
+            self.available.reset_mock()
+            resources.report_cuda_fault("CUDA error: illegal memory access")
+            self.assertTrue(future.result(timeout=3))
+            with resources.ocr_execution_slot() as admitted:
+                self.assertTrue(admitted)
+            self.available.assert_not_called()
+
+    def test_unknown_availability_serializes_but_poisoning_bypasses_gate(self):
+        self.available.side_effect = OSError("driver unavailable")
+        with resources.ocr_execution_slot() as admitted:
+            self.assertTrue(admitted)
+            self.assertIsNotNone(resources._ocr_slot_active)
+        self.available.side_effect = RuntimeError("CUDA error: device-side assert triggered")
+        with resources.ocr_execution_slot() as admitted:
+            self.assertTrue(admitted)
+            self.assertIsNone(resources._ocr_slot_active)
+            self.assertIsNotNone(resources.cuda_fault_reason())
+
+    def test_exception_cancellation_and_callback_failure_do_not_leak_slots(self):
+        with self.assertRaisesRegex(ValueError, "failed"):
+            with resources.ocr_execution_slot():
+                raise ValueError("failed")
+        with resources.ocr_execution_slot(lambda: True) as admitted:
+            self.assertFalse(admitted)
+        def broken(value):
+            raise ValueError("callback failed")
+        def wait():
+            with resources.ocr_execution_slot(waiting_callback=broken):
+                self.fail("A failed wait callback must not start OCR")
+        with resources.ocr_execution_slot(), ThreadPoolExecutor(max_workers=1) as pool:
+            with self.assertRaisesRegex(ValueError, "callback failed"):
+                pool.submit(wait).result(timeout=3)
+            self.assertEqual(len(resources._ocr_slot_waiters), 0)
+        with resources.ocr_execution_slot() as admitted:
+            self.assertTrue(admitted)
+        self.assertIsNone(resources._ocr_slot_active)
 
 
 if __name__ == "__main__":

@@ -280,8 +280,8 @@ despite a skip recommendation. The review notice explains why OCR was skipped
 and warns that screening can miss real text. Skip metadata survives save/load;
 exports retain the empty page's position. Cancellation is checked between pages
 and after screening, before OCR/save. These thresholds are heuristics: faint-text
-and false-negative accuracy need real-model validation. Per-page forced OCR is
-the separate R-15 item; job completeness/count sidecars are R-16.
+and false-negative accuracy need real-model validation. Review can force OCR
+of a selected skipped printed page using **Treat as text**, bypassing screening.
 
 New job results now include a metadata-only `<job>.integrity.json` sidecar.
 Physical input pages are counted before OCR; expected generated/split pages are
@@ -305,7 +305,36 @@ reads/hashing during UI refresh or paint. This is stale-file detection, not a
 tamper-proof signature. Complete job cards/tooltips/accessibility show skipped
 page counts and completeness/summary warnings without changing job status or
 CPU notices. Legacy results without expected-count metadata are not assigned
-invented counts. Async forced-page OCR remains the next R-15 integration item.
+invented counts.
+
+**Treat as text** asks before replacing the selected page's OCR text, annotations,
+line map and Done state. It uses that already-processed image: no rotation,
+splitting, detector screening or generated-image rewrite is repeated. Inference
+runs on a cancellable background thread with the normal Kosmos context limits,
+tiling, optional summary/full-result policy and CUDA-to-CPU retry. The job's saved
+language is passed through. Summary/partial notices remain explicit, and CUDA
+context faults keep the CPU/restart notice in review and the main job view.
+
+Normal jobs and review OCR share a FIFO GPU execution slot, held through model
+cleanup. Review shows **Waiting for GPU** before loading any models; waiting can
+be cancelled without stopping the current owner. FIFO follows worker arrival,
+not all pending DB records; a normal worker may show running while waiting for
+review. CPU-only hosts and latched CUDA faults retain CPU concurrency; unknown
+CUDA availability serializes conservatively. The slot prevents overlapping
+GPU-capable application runs but is not a reservation or guarantee against OOM.
+
+While OCR runs, the selected page is read-only; other pages can still be edited
+and saved. Only the selected page is replaced after success, retaining identity,
+screening details, earlier recovery events and original job count metadata.
+Its sidecar is refreshed through the shared v2 writer. Changed/ambiguous target
+identities or changed page order are rejected; unrelated disk edits and unsaved
+editor text on another page are retained. File checks are best-effort conflict
+detection, not a cross-process transaction. Cancellation and inference failure
+leave the prior OCR intact. A failed sidecar write may follow a valid result
+write; this is reported with a reload instruction, not claimed as a rollback.
+Closing during OCR requests cancellation and defers window destruction until
+the worker exits, without blocking the UI. An in-flight model call cannot be
+forcibly interrupted; cancellation takes effect at the next safe check.
 
 Revisit: the summary prompt deliberately shortens content. Confirm that this
 is wanted for OCR recovery before changing defaults. Real-model adherence to

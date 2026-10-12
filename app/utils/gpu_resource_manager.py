@@ -10,8 +10,9 @@ latch process-wide CPU mode; engine-specific page retries are separate items.
 import logging
 from contextlib import contextmanager
 from contextvars import ContextVar
+from collections import deque
 from math import ceil, isfinite
-from threading import Lock
+from threading import Lock, Condition
 from typing import Callable
 
 import torch
@@ -31,6 +32,67 @@ _fallback_callback: ContextVar[FallbackCallback | None] = ContextVar("ocr_cpu_fa
 _fault_callback: ContextVar[Callable[[str], None] | None] = ContextVar("ocr_cuda_fault", default=None)
 _cuda_fault_lock = Lock()
 _cuda_fault_reason: str | None = None
+_ocr_slot_condition = Condition()
+_ocr_slot_waiters = deque()
+_ocr_slot_active = None
+
+
+@contextmanager
+def ocr_execution_slot(should_stop_check=None, waiting_callback=None):
+    """Serialize GPU-capable OCR runs, including review, until cleanup finishes.
+
+    FIFO admission is process-local, not a VRAM reservation. CPU hosts and a
+    latched CUDA fault bypass serialization; loaders still choose the device.
+    Unknown CUDA availability serializes conservatively, like job scheduling.
+    Waiting is cancellable, has no model-load timeout, and never holds models.
+    """
+    global _ocr_slot_active
+    needs_slot = cuda_fault_reason() is None
+    if needs_slot:
+        try:
+            needs_slot = bool(torch.cuda.is_available())
+        except Exception as error:
+            report_cuda_fault(error)
+            needs_slot = cuda_fault_reason() is None
+            logger.warning("Cannot query CUDA availability for OCR admission", exc_info=True)
+    if not needs_slot:
+        yield not (should_stop_check and should_stop_check())
+        return
+
+    ticket = object()
+    owns_slot = admitted = waiting = False
+    with _ocr_slot_condition:
+        _ocr_slot_waiters.append(ticket)
+        try:
+            while True:
+                if should_stop_check and should_stop_check():
+                    break
+                if cuda_fault_reason() is not None:
+                    admitted = True  # Sticky CPU policy; never query CUDA here.
+                    break
+                if _ocr_slot_active is None and _ocr_slot_waiters[0] is ticket:
+                    _ocr_slot_waiters.popleft()
+                    _ocr_slot_active = ticket
+                    owns_slot = admitted = True
+                    break
+                if not waiting:
+                    waiting = True
+                    if waiting_callback:
+                        waiting_callback(True)
+                _ocr_slot_condition.wait(timeout=0.1)
+        finally:
+            if ticket in _ocr_slot_waiters:
+                _ocr_slot_waiters.remove(ticket)
+                _ocr_slot_condition.notify_all()
+    try:
+        if waiting and waiting_callback:
+            waiting_callback(False)
+        yield admitted
+    finally:
+        if owns_slot:
+            with _ocr_slot_condition:
+                _ocr_slot_active = None
+                _ocr_slot_condition.notify_all()
 
 
 class CUDAContextDisabledError(RuntimeError):

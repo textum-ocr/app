@@ -592,7 +592,11 @@ class JobControlView(QWidget):
                 except Exception:
                     self._remove_review_window(job_id)
 
-        review_window = JobReviewWindow(json_path, image_path=getattr(job, "input_path", None), job_name=getattr(job, "name", None))
+        review_window = JobReviewWindow(json_path, image_path=getattr(job, "input_path", None),
+                                       job_name=getattr(job, "name", None),
+                                       main_language=getattr(job, "main_language", None) or "Unset",
+                                       job_type=getattr(job, "job_type", None))
+        review_window.cuda_fault_changed.connect(lambda _reason: self.job_controller._publish_cuda_fault())
         self._review_windows_by_job_id[job_id] = review_window
         self._review_windows.append(review_window)
         review_window.destroyed.connect(lambda: self._remove_review_window(job_id))
