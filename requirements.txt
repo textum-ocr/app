@@ -9,8 +9,8 @@ filelock==3.19.1
 fonttools==4.60.1
 fsspec==2025.9.0
 greenlet==3.2.4
-hf-xet==1.1.9
-huggingface-hub==0.34.4
+hf-xet==1.6.0
+huggingface-hub==1.26.1
 idna==3.10
 imageio==2.37.0
 Jinja2==3.1.6
@@ -57,7 +57,7 @@ PySideSix-Frameless-Window==0.7.3
 python-dateutil==2.9.0.post0
 python-docx==1.2.0
 PyYAML==6.0.2
-regex==2025.9.1
+regex==2026.7.19
 requests==2.32.5
 safetensors==0.6.2
 scikit-image==0.25.2
@@ -69,13 +69,13 @@ six==1.17.0
 SQLAlchemy==2.0.43
 sympy==1.14.0
 tifffile==2025.9.20
-tokenizers==0.22.0
+tokenizers==0.22.2
 # on linux: torch from PyPI with separate nvidia-* CUDA packages
 # on windows: installed separately from pytorch cuda index in build script
 torch==2.8.0 ; platform_system == 'Linux' or platform_system == 'Darwin'
 torchvision==0.23.0 ; platform_system == 'Linux' or platform_system == 'Darwin' # causes Qt file dialog regression (forces Qt dialogs instead of native)
 tqdm==4.67.1
-transformers==4.56.1
+transformers==5.10.2
 triton==3.4.0 ; platform_system == 'Linux'
 typing_extensions==4.15.0
 ultralytics==8.3.209

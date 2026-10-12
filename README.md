@@ -283,6 +283,17 @@ and after screening, before OCR/save. These thresholds are heuristics: faint-tex
 and false-negative accuracy need real-model validation. Review can force OCR
 of a selected skipped printed page using **Re-run OCR on this page**, bypassing screening.
 
+Model requirements now include Wilhelm's Churro preparation upgrades:
+`transformers==5.10.2`, `huggingface-hub==1.26.1`, `hf-xet==1.6.0`,
+`regex==2026.7.19` and `tokenizers==0.22.2`. Existing platform-specific torch
+installation and license tooling remain unchanged. Installing updated requirements
+also installs the new Hub HTTPX/CLI dependencies; an existing environment is not
+automatically upgraded. These pins pass platform metadata resolution and 366
+offline candidate-stack tests, including real tiny CPU model API checks and
+existing checkpoint-processor tensor comparisons. Real pretrained OCR accuracy,
+CUDA/native Windows/Linux and packaged binaries still need validation. Churro
+model fetching/packaging and recognition/selector remain later integration items.
+
 New job results now include a metadata-only `<job>.integrity.json` sidecar.
 Physical input pages are counted before OCR; expected generated/split pages are
 counted independently from the fresh `PAGE*.jpg` output directory, not from the
