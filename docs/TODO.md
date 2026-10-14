@@ -1,6 +1,23 @@
 # Integration TODOs
 
+Updated 2026-10-14. Outstanding follow-ups, not evidence that checks passed.
+The remaining implementation sequence is tracked in the
+[semantic inventory](richard-wilhelm-semantic-inventory.md); this document
+collects revisit decisions, model-hosting work and verification/release gates.
+
+## Existing `[REVISIT]` commits
+
+- [ ] **R-13 — revisit the optional Markdown fallback's summary prompt.**
+  Commit: `10d7a90` (`Semantic-ID: R-13`). Richard's prompt explicitly asks
+  for a concise summary rather than every word of the document. Evaluate with
+  representative real documents whether summary recovery is appropriate for
+  OCR or should instead attempt full transcription. Keep fallback opt-in,
+  disabled by default and clearly labeled; do not relax full-result enforcement
+  or change defaults without a decision. See the
+  [source context and accepted behavior](richard-wilhelm-decision-context.md).
+
 - [ ] **W-03 — confirm Churro weight provenance and redistribution license.**
+  Commit: `97011c0` (`Semantic-ID: W-03`).
   Ask Wilhelm for the original model URL, upstream/base model attribution and
   license terms for `textum-org/churro3b` at revision
   `2e9b52d8d8456f86f7b431e54e9a4f873d1ab773`. The inspected upload has no
@@ -9,3 +26,75 @@
   and required notices, then update `NOTICES.md` before distributing a bundle
   containing these weights. User approved deferring this check as a TODO;
   this is not confirmation of redistribution rights.
+
+## Planned revisit decision — not yet implemented
+
+- [ ] **R-19 — benchmark the always-on `CUDA_LAUNCH_BLOCKING=1` default.**
+  No owning implementation commit yet. User approved retaining Richard's
+  synchronous default for now, with explicit environment overrides respected.
+  When implementing R-19, use the required `[REVISIT]` subject and body notice.
+  Compare representative CUDA OCR throughput, responsiveness and error
+  attribution with blocking on/off; decide whether it should become opt-in
+  diagnostics. Preserve startup ordering before CUDA initialization. See the
+  [accepted trade-off](richard-wilhelm-decision-context.md).
+
+## Hugging Face uploads and notices
+
+- [ ] **Churro — complete the `textum-org/churro3b` upload documentation.**
+  After provenance/license confirmation above, arrange a model card with
+  original/base model attribution, verified license information, intended use,
+  checkpoint revision and loading instructions. Include applicable license/
+  notice files. Do not publish a guessed license. If the upload changes,
+  deliberately review/update `CHURRO_REVISION` in `scripts/fetch_models.py`
+  and repeat offline-delivery checks; the existing pin will not automatically
+  receive newly uploaded documentation. No hosting change has been made.
+
+- [ ] **TrOCR — verify whether the earlier model-publication TODO is resolved.**
+  The existing ignored `CODE_REVIEW/TODO.md` says to make
+  `textum-org/trocr-diaries-poc` public. Check current visibility and whether
+  ordinary unauthenticated users can fetch it before arranging any change.
+  This historical note is not evidence that it is still private, or approval
+  to change repository visibility.
+
+- [ ] **Refresh `NOTICES.md` against the actual shipped resources/dependencies.**
+  Include verified Churro attribution/license once established and retain the
+  license-report workflow. Check the existing Wortschatz `.pkl` resource
+  references against the refactored plaintext dictionaries; fix stale notice
+  paths rather than restoring pickle files. Review notices for the W-02
+  dependency upgrades against the final packaged environment.
+
+## Outstanding verification and delivery gates
+
+- [ ] **Real-model OCR parity.** Run representative image/folder/PDF documents
+  through Kosmos, TrOCR, YOLO and, after implementation, Churro. Check normal,
+  split/rotated, blank, long/truncated and repeated-region pages; text, boxes,
+  language processing, edits/Done state, save/reload and exports. Tiny models,
+  synthetic processors and mocks do not establish pretrained OCR quality.
+
+- [ ] **Actual Windows/CUDA lifecycle and recovery.** Validate supported GPU,
+  insufficient VRAM/OOM, poisoned-context CPU continuation/restart notice,
+  failed CPU retry, cancellation, queue admission and review rerun admission.
+  Check Windows restart deletion/file locks, completion/shutdown and native UI
+  responsiveness. Record hardware, environment and results; do not infer these
+  results from macOS CPU/offscreen tests.
+
+- [ ] **Native builds and packaged offline delivery.** Run the Linux and
+  Windows builds in their supported environments, including PowerShell/Nuitka
+  execution. Verify model/tokenizer/processor resources load without network or
+  a warm Hugging Face cache and missing resources fail clearly. The W-03
+  build-contract tests and synthetic offline processor probe are not actual
+  packaged/pretrained-model checks. Shipping Churro weights still requires
+  resolution of the license TODO.
+
+- [ ] **Triage persistent test/runtime warnings.** Investigate recorded
+  dependency deprecations, Qt/font messages and shutdown garbage-collection
+  warnings in the intended runtime, separating baseline warnings from port
+  regressions. Do not treat a passing suite as proof these are harmless.
+
+- [ ] **Final semantic/history and security audit before integration.**
+  Complete the inventory and parity gates, confirm no removed pickle loaders,
+  obsolete schemas/UI, historical JPEG fixtures or model binaries were
+  reintroduced, and record evidence in P-02. Review provenance and searchable
+  semantic IDs; rebase the new series onto current main, compare with
+  `git range-diff`, rerun affected checks and use the reviewed fast-forward
+  workflow. Do not squash or rewrite colleagues' source branches.
