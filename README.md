@@ -16,7 +16,7 @@ sadly, we do not have hosting for the compiled binaries yet, because it's quite 
 ## what it does
 - processes single images, PDFs, or folders of images
 - recognizes printed text using Kosmos2.5 (tested on latin scripts)
-- recognizes handwritten text using TrOCR (after segmenting with YOLO)
+- recognizes handwritten text using Churro3B (default) or TrOCR, with YOLO line boxes
 - supports German, English, Dutch languages for unkown words highlighting 
 - provides interactive side-by-side review interface for corrections
 - exports results as plain text, DOCX, PDF
@@ -132,13 +132,39 @@ pretrained models are required, are not included in this repository, and must be
 
 from the repository root, run `python scripts/fetch_models.py -p resources` to download all required model files from Hugging Face into the expected directories.
 
-The fetch script now also prepares `resources/models/churro3b/` for the planned
-Churro engine (not yet selectable). Churro is pinned to revision
+The fetch script also prepares `resources/models/churro3b/` for Churro3B.
+Churro is pinned to revision
 `2e9b52d8d8456f86f7b431e54e9a4f873d1ab773`; its weights occupy roughly 7.5 GB.
 The inspected upload has no model card or license declaration. Confirm its
 license/provenance before distributing bundles containing these weights.
 Downloaded models stay untracked; Linux/Windows builds include the local
 resources directory and the required Qwen model, processor and tokenizer modules.
+
+### Handwritten model selection
+
+Settings → Advanced Settings → Handwritten Model Selection offers Churro3B
+and TrOCR. Churro3B is the default for new installs and existing settings missing
+`use_churro3b`; an explicitly saved `false` selects TrOCR. The selection applies
+when a queued/restarted handwritten job starts; changing it does not switch a
+running job. Printed jobs still use Kosmos. Fetch the selected model first:
+missing Churro resources cause a visible job error, not a silent switch to TrOCR.
+
+Churro transcribes the whole processed page with Wilhelm's original diplomatic
+transcription prompts, 800-new-token limit and four-beam generation. YOLO boxes
+are assigned by line order, not verified text matching; extra output lines have
+no fabricated box. Raw annotations remain unmarked; language highlighting
+affects only editable lines. Rotation, page splitting, review/Done state and
+export use the existing schema-v2 pipeline. Parser cleanup retains the source
+tag/entity handling, including its deletion/addition behavior.
+
+The initial W-04 engine keeps a job-owned model and source bfloat16 dtype on CPU
+and CUDA. Per-page model lifetime (W-05) and automatic CPU page retry (W-06)
+are still pending; unrecovered errors fail the job without saving a partial
+result. Cancellation is checked between preprocessing/load/segmentation/
+generation boundaries, not by interrupting native inference. Loads are local
+only with remote code disabled; no process-wide output-stream filtering is used.
+Tiny generated-model CPU checks pass, but pretrained Churro quality, generation
+completeness, CUDA/Windows and packaged offline behavior remain unverified.
 
 ### PDF render budget
 
@@ -451,6 +477,7 @@ using a regular `python -m venv venv` is recommended because the build tool nuit
 - `modules/`: text recognition pipeline components
   - `kosmos.py`: kosmos-2.5 multimodal model
   - `trocr.py`: TrOCR handwriting recognition model
+  - `churro3b.py`: Churro3B whole-page handwriting recognition model
   - `yolo_segmentation.py`: YOLO-based line and region detection
   - `preprocessing.py`: image preprocessing and stroke enhancement
   - `postprocessing.py`: text postprocessing and spell checking. bounding box fixups

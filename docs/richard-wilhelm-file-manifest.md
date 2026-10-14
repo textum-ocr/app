@@ -1,5 +1,20 @@
 # Richard–Wilhelm integration: proposed file manifest
 
+## W-04 implementation and verification, 2026-10-14
+
+W-04 creates only the already-proposed engine and two test paths:
+`app/modules/churro3b.py`, `tests/test_churro.py`, `tests/test_model_settings.py`.
+Existing edits: controller/settings/settings view, GPU estimates and their test,
+four historical worker fixture tests, README and the five planning documents.
+No review/export/postprocessing source edit is required. The prior TODO checklist
+update is separate documentation work, not a Churro implementation change.
+
+Churro recognition and the saved Churro3B/TrOCR dropdown are implemented from Wilhelm's `701dd9cc907b5fc51ded195e7a6cc38991898733` and `85151445810aacb04bcd442dab39f4493af9c11f`. New and existing settings missing `use_churro3b` default to Churro; saved false retains TrOCR. Controller reloads settings and snapshots selection at worker start, including queued/restarted jobs; running jobs keep their engine and printed jobs retain Kosmos. No DB/schema change or settings-file rewrite merely to read a missing key. Find the owning commit via `Semantic-ID: W-04` in its body.
+
+All 400 candidate-stack unittest cases pass (370 prior + 22 Churro + eight settings/routing cases). Baseline development-stack verification also passes all 400 cases with one deliberate skip for the real tiny Qwen test requiring W-02's Transformers 5 stack (399 executed); development packages remain untouched. Coverage includes exact source prompts/parser (also AST-compared), source generation options/new-token slicing, boxes/unmapped extra lines, raw annotation versus editable language marking, all image/folder/PDF worker routes, failure without partial saves, cancellation boundaries, job-scoped CPU notices, actual review edits/Done/reload/text export and integrity persistence. A real tiny generated Qwen model and processor are saved/reloaded through the actual native local app loader and run bfloat16 CPU image inference; its test bounds random generation to two tokens/one beam for speed and does not establish pretrained quality or 800-token/four-beam parity. All source/test AST and whitespace checks pass. No model/fixture download, installed settings/job mutation, pickle/old UI/schema restoration, or development-venv upgrade. Historical TrOCR worker fixtures explicitly select TrOCR.
+
+Source job-owned loading and bfloat16 on both devices remain here; W-05 owns per-page model lifetime, W-06 automatic CPU retry. Source's 8 GiB Churro estimate joins the existing resource policy (heuristic, not reservation). Existing fault fences and cancellable load lock are reused; inference errors retain page context/causes and abort the job. Images close explicitly. Native inspected Qwen architecture needs no remote code, so loads use `trust_remote_code=False` and `local_files_only=True`; global stdout/stderr filtering and the late source's broken unbound `os` initializer are not restored. Real pretrained generation/completeness/quality, GPU resource pressure/poisoned-CUDA behavior, native UI/Windows/Linux/Nuitka offline packaging remain open, with prior dependency/Qt/font/shutdown warnings. Churro upload/license follow-up remains in [TODO.md](TODO.md); no distribution permission is inferred. Next: W-05.
+
 ## W-03 delivery implementation, 2026-10-12
 
 User-requested documentation addition: new tracked `docs/TODO.md` records

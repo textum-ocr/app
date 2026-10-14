@@ -201,7 +201,7 @@ class OCRIntegrityTests(unittest.TestCase):
                         for name in ("PAGE1.1.jpg", "PAGE1.2.jpg"):
                             pixels.save(out / name)
                     return [build_fresh_page_result(str(index), str(out / "PAGE1.1.jpg"), ["text"], []) for index in (1, 2)]
-                worker = jobs.JobWorker(job_id, input_type, str(input_path), str(Path(self.directory) / "jobs"), str(out), job_type=job_type)
+                worker = jobs.JobWorker(job_id, input_type, str(input_path), str(Path(self.directory) / "jobs"), str(out), job_type=job_type, use_churro3b=False)
                 failures = []
                 worker.failed.connect(lambda *args: failures.append(args))
                 with patch.object(jobs, f"run_{prefix}_{suffix}", side_effect=recognize):

@@ -338,7 +338,7 @@ class TrOCRPageLifetimeTests(unittest.TestCase):
         for input_type, preprocessing in (("single_image", "preprocess_single_image"),
                                           ("folder", "preprocess_image_folder"), ("pdf", "preprocess_pdf_file")):
             with self.subTest(input_type=input_type):
-                worker = jobs.JobWorker("failed-job", input_type, self.path, os.path.join(self.directory, "jobs"), os.path.join(self.directory, "processed_images", "failed-job"), job_type="handwritten")
+                worker = jobs.JobWorker("failed-job", input_type, self.path, os.path.join(self.directory, "jobs"), os.path.join(self.directory, "processed_images", "failed-job"), job_type="handwritten", use_churro3b=False)
                 failed, completed = [], []
                 db.jobs["failed-job"] = SimpleNamespace(id="failed-job", status="running")
                 worker.failed.connect(controller._on_job_failed)
@@ -497,7 +497,7 @@ class TrOCRPageLifetimeTests(unittest.TestCase):
         from app.models.job_result import load_job
         for input_type, preprocessing in (("single_image", "preprocess_single_image"), ("folder", "preprocess_image_folder"), ("pdf", "preprocess_pdf_file")):
             self.segment.side_effect = [RuntimeError("CUDA out of memory"), self.lines, self.lines]
-            worker = jobs.JobWorker("retry", input_type, self.path, os.path.join(self.directory, "jobs"), os.path.join(self.directory, "processed_images", "retry"), job_type="handwritten")
+            worker = jobs.JobWorker("retry", input_type, self.path, os.path.join(self.directory, "jobs"), os.path.join(self.directory, "processed_images", "retry"), job_type="handwritten", use_churro3b=False)
             failures, completed = [], []
             worker.failed.connect(lambda *args: failures.append(args))
             worker.completed.connect(lambda *args: completed.append(args))

@@ -12,6 +12,7 @@ from qfluentwidgets import (
     SwitchButton,
     StrongBodyLabel,
     BodyLabel,
+    ComboBox,
 )
 from app.models.settings import Settings
 from pathlib import Path
@@ -40,6 +41,7 @@ class SettingsView(QWidget):
             "divider_advanced",  # divider before advanced options
             "working_directory",
             "review_help_dialog",
+            "handwritten_model",
         ]
         
         # create all cards
@@ -77,6 +79,8 @@ class SettingsView(QWidget):
 
         # debug logging card
         self.cards["debug_logging"] = self._create_debug_logging_card()
+
+        self.cards["handwritten_model"] = self._create_handwritten_model_card()
         
         # advanced options divider
         self.cards["divider_advanced"] = self._create_advanced_divider()
@@ -109,6 +113,34 @@ class SettingsView(QWidget):
         
         layout.addLayout(dir_layout)
         return card
+
+    def _create_handwritten_model_card(self) -> CardWidget:
+        card = CardWidget(self)
+        layout = QHBoxLayout(card)
+        text_layout = QVBoxLayout()
+        text_layout.addWidget(StrongBodyLabel("Handwritten Model Selection", self))
+        desc = BodyLabel("Choose the model for newly started handwritten jobs. Printed jobs still use Kosmos.", self)
+        desc.setWordWrap(True)
+        text_layout.addWidget(desc)
+        self.ocr_model_switch = ComboBox(self)
+        self.ocr_model_switch.addItems(["Churro3B", "TrOCR"])
+        self.ocr_model_switch.setCurrentText("Churro3B" if self.settings.use_churro3b else "TrOCR")
+        self.ocr_model_switch.setToolTip(
+            "Churro3B is the default and requires resources/models/churro3b/. "
+            "TrOCR uses resources/models/trocr/. Running jobs keep their model; "
+            "queued or restarted handwritten jobs use the selection when started."
+        )
+        self.ocr_model_switch.currentTextChanged.connect(self._on_ocr_model_changed)
+        layout.addLayout(text_layout)
+        layout.addStretch()
+        layout.addWidget(self.ocr_model_switch)
+        return card
+
+    def _on_ocr_model_changed(self, model_name: str) -> None:
+        self.settings.use_churro3b = model_name == "Churro3B"
+        InfoBar.success(title="Settings Updated",
+                        content=f"New handwritten jobs will use {model_name}.",
+                        position=InfoBarPosition.TOP, parent=self, duration=5000)
     
     def _create_auto_start_card(self) -> CardWidget:
         """create auto-start jobs card"""

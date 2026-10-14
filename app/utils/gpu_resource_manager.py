@@ -24,6 +24,7 @@ MODEL_MEMORY_ESTIMATES = {
     "kosmos-2.5": 5.2 * 1024**3,
     "trocr": 0.7 * 1024**3,
     "yolo": 0.3 * 1024**3,
+    "churro3b": 8 * 1024**3,  # Wilhelm's estimate; not a VRAM reservation.
 }
 ACTIVATION_BUFFER_RATIO = 0.3
 SAFETY_MARGIN_BYTES = 1024**3

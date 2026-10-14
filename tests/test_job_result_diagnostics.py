@@ -170,7 +170,7 @@ class DiagnosticConsumerTests(unittest.TestCase):
         return page
 
     def worker(self, engine="printed", input_type="single_image"):
-        return self.jobs.JobWorker("job", input_type, self.image, os.path.join(self.directory, "jobs"), os.path.join(self.directory, "processed_images", "job"), job_type=engine)
+        return self.jobs.JobWorker("job", input_type, self.image, os.path.join(self.directory, "jobs"), os.path.join(self.directory, "processed_images", "job"), job_type=engine, use_churro3b=False)
 
     def test_all_six_worker_routes_persist_engine_and_job_fallbacks(self):
         for engine, prefix in (("printed", "kosmos"), ("handwritten", "trocr")):

@@ -34,6 +34,7 @@ class Settings:
             "max_concurrent_jobs": 3,
             "show_review_help_dialog": True,
             "enable_notification_sound": True,
+            "use_churro3b": True,
         }
         
         # write default settings if not exists
@@ -130,4 +131,14 @@ class Settings:
     @debug_logging.setter
     def debug_logging(self, value: bool) -> None:
         self.settings["debug_logging"] = bool(value)
+        self.save()
+
+    @property
+    def use_churro3b(self) -> bool:
+        """Missing keys in existing installs also select Churro."""
+        return self.settings.get("use_churro3b", True)
+
+    @use_churro3b.setter
+    def use_churro3b(self, value: bool) -> None:
+        self.settings["use_churro3b"] = bool(value)
         self.save()

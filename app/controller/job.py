@@ -5,6 +5,7 @@ from app.models.job_db import JobDB
 from app.models.settings import Settings
 from app.modules.kosmos import run_kosmos_single_image, run_kosmos_image_folder, run_kosmos_pdf
 from app.modules.trocr import run_trocr_single_image, run_trocr_image_folder, run_trocr_pdf
+from app.modules.churro3b import run_churro3b_single_image, run_churro3b_image_folder, run_churro3b_pdf
 from app.utils.resource_path import get_resource_path
 from app.utils.file_io import atomic_write_json
 from app.utils.log_context import set_job_id, reset_job_id
@@ -99,7 +100,7 @@ class JobWorker(QThread):
     cpu_fallback = Signal(str, str, str)
     cuda_fault = Signal(str, str)
 
-    def __init__(self, job_id, input_type, input_path, cache_dir, images_out_dir, main_language="Unset", double_pages=False, selected_rotation=0, job_type="printed"):
+    def __init__(self, job_id, input_type, input_path, cache_dir, images_out_dir, main_language="Unset", double_pages=False, selected_rotation=0, job_type="printed", use_churro3b=True):
         super().__init__()
         self.job_id = job_id
         self.input_type = input_type
@@ -110,6 +111,7 @@ class JobWorker(QThread):
         self.double_pages = double_pages
         self.selected_rotation = selected_rotation
         self.job_type = job_type
+        self.use_churro3b = bool(use_churro3b)  # Snapshot at start, not a mid-job live setting.
         self._should_stop = False
         self._cpu_fallback_history = []
 
@@ -170,41 +172,30 @@ class JobWorker(QThread):
             # route to appropriate engine based on job type
             input_pages = count_input_pages(self.input_type, self.input_path)
             if self.job_type == "handwritten":
-                # TrOCR with YOLO segmentation for handwritten text
-                logger.info("using TrOCR for handwritten text recognition")
-                if self.input_type == "single_image":
-                    result = run_trocr_single_image(
-                        self.input_path, 
-                        self.images_out_dir, 
-                        page_num=1, 
-                        language=self.main_language, 
-                        double_pages=self.double_pages, 
-                        selected_rotation=self.selected_rotation,
-                        enhance_contrast="auto",
-                        should_stop_check=_should_stop_check
-                    )
-                elif self.input_type == "folder":
-                    result = run_trocr_image_folder(
-                        self.input_path, 
-                        self.images_out_dir, 
-                        language=self.main_language, 
-                        double_pages=self.double_pages, 
-                        selected_rotation=self.selected_rotation,
-                        enhance_contrast="auto",
-                        should_stop_check=_should_stop_check
-                    )
-                elif self.input_type == "pdf":
-                    result = run_trocr_pdf(
-                        self.input_path, 
-                        self.images_out_dir, 
-                        language=self.main_language, 
-                        double_pages=self.double_pages, 
-                        selected_rotation=self.selected_rotation,
-                        enhance_contrast="auto",
-                        should_stop_check=_should_stop_check
-                    )
-                else:
+                engine = "churro3b" if self.use_churro3b else "trocr"
+                routes = ({
+                    "single_image": run_churro3b_single_image,
+                    "folder": run_churro3b_image_folder,
+                    "pdf": run_churro3b_pdf,
+                } if self.use_churro3b else {
+                    "single_image": run_trocr_single_image,
+                    "folder": run_trocr_image_folder,
+                    "pdf": run_trocr_pdf,
+                })
+                logger.info("using %s for handwritten text recognition", engine)
+                runner = routes.get(self.input_type)
+                if runner is None:
                     raise RuntimeError(f"unknown input_type: {self.input_type}")
+                options = {
+                    "language": self.main_language, "double_pages": self.double_pages,
+                    "selected_rotation": self.selected_rotation,
+                    "should_stop_check": _should_stop_check,
+                }
+                if not self.use_churro3b:
+                    options["enhance_contrast"] = "auto"
+                if self.input_type == "single_image":
+                    options["page_num"] = 1
+                result = runner(self.input_path, self.images_out_dir, **options)
             else:
                 # Kosmos for printed text
                 logger.info("using Kosmos for printed text recognition")
@@ -260,7 +251,7 @@ class JobWorker(QThread):
                 if page.get("error"):
                     raise RuntimeError(f"OCR page {page.get('page_id', '?')} failed: {page['error']}")
                 diagnostics = normalize_ocr_diagnostics(page.get("ocr_diagnostics", {
-                    "engine": "trocr" if self.job_type == "handwritten" else "kosmos-2.5",
+                    "engine": ("churro3b" if self.use_churro3b else "trocr") if self.job_type == "handwritten" else "kosmos-2.5",
                     "status": "processed",
                     "output_kind": "full_transcription",
                 }))
@@ -471,7 +462,7 @@ class JobController(QObject):
         double_pages = getattr(job, 'double_pages', False) or False
         selected_rotation = int(getattr(job, 'selected_rotation', 0) or 0)
         job_type = getattr(job, 'job_type', 'printed') or 'printed'
-        worker = JobWorker(job_id, job.input_type, job.input_path, cache_dir, images_out_dir, main_language, double_pages, selected_rotation, job_type)
+        worker = JobWorker(job_id, job.input_type, job.input_path, cache_dir, images_out_dir, main_language, double_pages, selected_rotation, job_type, getattr(self.settings, "use_churro3b", True))
         self.workers[job_id] = worker
         worker.completed.connect(self._on_job_finished)
         worker.failed.connect(self._on_job_failed)

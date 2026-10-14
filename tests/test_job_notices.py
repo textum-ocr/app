@@ -112,7 +112,7 @@ class JobNoticeTests(unittest.TestCase):
                                        ("folder", "image_folder"), ("pdf", "pdf")):
                 with self.subTest(engine=engine, input=input_type):
                     worker = real_class("job-id", input_type, "unused", os.path.join(self.directory, "jobs"),
-                                        os.path.join(self.directory, "processed_images", "job-id"), job_type=engine)
+                                        os.path.join(self.directory, "processed_images", "job-id"), job_type=engine, use_churro3b=False)
                     events = []
                     worker.cpu_fallback.connect(lambda *args: events.append(args))
 
