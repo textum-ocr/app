@@ -132,6 +132,16 @@ pretrained models are required, are not included in this repository, and must be
 
 from the repository root, run `python scripts/fetch_models.py -p resources` to download all required model files from Hugging Face into the expected directories.
 
+The repository retains Git LFS attributes for `.onnx`, `.pb`, `.h5`,
+`.safetensors`, `.pt`, `.pth`, `.bin` and `.ckpt` formats, including nested paths.
+This is an attribute policy, **not a change to model delivery**: downloaded
+`resources/models/` remains ignored, and no weights or required LFS checkout
+are added. Ordinary setup still uses the fetch script. Intentionally tracking
+a matching file would require configuring Git LFS and separately reviewing
+storage/licensing; the attributes alone do not install filters, unignore files,
+convert old commits or prove an LFS upload works. No history migration is needed
+or performed for this integration.
+
 The fetch script also prepares `resources/models/churro3b/` for Churro3B.
 Churro is pinned to revision
 `2e9b52d8d8456f86f7b431e54e9a4f873d1ab773`; its weights occupy roughly 7.5 GB.
