@@ -546,6 +546,41 @@ discards the previous results and edits**, matching the approved restart
 behavior; make a backup first if needed. Exit codes: 0 completed (with or
 without findings), 1 operational/safety failure, 2 invalid arguments.
 
+## Offline integrity-sidecar summary
+
+```sh
+python scripts/summarize_integrity_manifest.py --data-root /path/to/textum-data
+python scripts/summarize_integrity_manifest.py --data-root /path/to/textum-data --flagged-only
+```
+
+This read-only CLI reads only direct `jobs/*.integrity.json` sidecars; it
+never opens, stats or hashes OCR results or images, prints input paths or OCR
+text, or writes files/DB rows. The normal summary needs no database or logs.
+Omitting `--data-root` reads existing platform settings without creating them.
+Recognized legacy metadata can be summarized without restoring legacy app
+storage. Invalid records are counted separately, not silently called healthy.
+
+It preserves Richard's totals for jobs, matched/mismatched pages, errors,
+Markdown fallback/truncation and tiling recovery, plus our newer duplicate-ID
+and fewer-generated-than-input flags. **`jobs_full_ok` is the source metric:**
+page counts explicitly match and no error, summary or truncation flag is set.
+Tiling alone does not fail that metric; the newer flags are reported separately.
+Unknown expected page counts are not full-ok. Non-full-ok IDs are limited to
+50, with an explicit total; untrusted IDs are escaped for terminal output.
+
+`metadata_only_unverified True` means sidecar freshness, digest/provenance and
+transcription quality are **not verified**. A stale sidecar can still describe
+an old result, and zero issue flags cannot certify current complete OCR.
+
+`--flagged-only` uses existing DB IDs and R-17b's scoped, rotated-log parser in
+the **same selected root**. Only final Markdown truncation markers qualify;
+nontruncated summaries stay excluded even if the reset tool's inclusion
+environment variable is enabled. Ambiguous/missing log evidence is excluded
+as described above. Missing/unreadable filter prerequisites fail explicitly.
+Linked sidecars/jobs directories and concurrent sidecar replacement are
+refused. Exit codes preserve the source: 0 summary generated, 2 no valid
+matching records (also invalid arguments), 1 operational/safety failure.
+
 ## building
 
 building takes a long time due to complex dependency trees and large packages (torch, transformers). nuitka compiles python to C then to native machine code.

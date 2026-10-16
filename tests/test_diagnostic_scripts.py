@@ -12,6 +12,8 @@ from unittest.mock import patch
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from scripts import audit_broken_jobs as audit
 from scripts import reset_jobs_with_final_truncation as truncation
+from scripts import summarize_integrity_manifest as summary
+from app.utils.ocr_integrity import build_integrity_summary
 
 
 class AuditTests(unittest.TestCase):
@@ -610,6 +612,260 @@ class TruncationResetTests(unittest.TestCase):
         with patch.object(truncation, "default_data_root", return_value=self.root) as default:
             with contextlib.redirect_stdout(io.StringIO()):
                 self.assertEqual(truncation.main([]), 0)
+            default.assert_called_once_with()
+
+
+class IntegritySummaryTests(unittest.TestCase):
+    setUp = AuditTests.setUp
+    add = AuditTests.add
+    v2 = AuditTests.v2
+
+    def record(self, job_id="job", *, expected=1, flags=None, legacy=False):
+        job = self.v2("PRIVATE OCR TEXT")
+        job["ocr_diagnostics"] = {"expected_pages": expected, "input_pages": 1}
+        record = build_integrity_summary(job_id, job)
+        if flags:
+            record["flags"].update(flags)
+        if legacy:
+            record.pop("_version")
+            for key in summary.EXTRA_FLAGS:
+                record["flags"].pop(key)
+            record["pages_match_expected"] = expected == 1 if expected else None
+        return record
+
+    def sidecar(self, job_id="job", *, record=None, raw=None):
+        path = self.root / "jobs" / f"{job_id}.integrity.json"
+        path.write_text(raw if raw is not None else json.dumps(record if record is not None else self.record(job_id)), encoding="utf-8")
+        return path
+
+    def cli(self, *args):
+        self.stdout, self.stderr = io.StringIO(), io.StringIO()
+        with contextlib.redirect_stdout(self.stdout), contextlib.redirect_stderr(self.stderr):
+            return summary.main(["--data-root", str(self.root), *args])
+
+    def test_current_real_builder_metadata_without_result_file(self):
+        self.sidecar()
+        self.assertEqual(self.cli(), 0)
+        self.assertIn("jobs_total 1", self.stdout.getvalue())
+        self.assertIn("jobs_full_ok 1", self.stdout.getvalue())
+        self.assertIn("metadata_only_unverified True", self.stdout.getvalue())
+        self.assertFalse((self.root / "jobs" / "job.json").exists())
+
+    def test_source_legacy_sidecar_supported_without_migration(self):
+        self.sidecar(record=self.record(legacy=True))
+        before = (self.root / "jobs" / "job.integrity.json").read_bytes()
+        self.assertEqual(self.cli(), 0)
+        self.assertIn("jobs_full_ok 1", self.stdout.getvalue())
+        self.assertEqual((self.root / "jobs" / "job.integrity.json").read_bytes(), before)
+
+    def test_source_counters_and_source_full_ok_metric(self):
+        cases = {"clean": {}, "error": {"any_error": True}, "summary": {"any_md_fallback": True},
+                 "partial": {"any_md_fallback": True, "any_md_truncated": True}, "tiled": {"any_tiling_recovery": True},
+                 "duplicate": {"duplicate_page_ids": True}, "fewer": {"fewer_generated_than_input": True}}
+        for job_id, flags in cases.items():
+            self.sidecar(job_id, record=self.record(job_id, flags=flags))
+        self.sidecar("mismatch", record=self.record("mismatch", expected=2))
+        self.sidecar("unknown", record=self.record("unknown", expected=None))
+        self.assertEqual(self.cli(), 0)
+        output = self.stdout.getvalue()
+        for value in ("jobs_total 9", "jobs_full_ok 4", "jobs_pages_mismatch 1", "jobs_any_error 1",
+                      "jobs_any_md_fallback 2", "jobs_any_md_truncated 1", "jobs_any_tiling_recovery 1",
+                      "jobs_duplicate_page_ids 1", "jobs_fewer_generated_than_input 1", "jobs_not_full_ok 5"):
+            self.assertIn(value, output)
+
+    def test_empty_and_missing_jobs_directory_preserve_exit_two(self):
+        self.assertEqual(self.cli(), 2)
+        (self.root / "jobs").rmdir()
+        self.assertEqual(self.cli(), 2)
+        self.assertFalse((self.root / "jobs").exists())
+
+    def test_no_database_or_log_required_without_filter(self):
+        self.sidecar()
+        (self.root / "jobs.db").unlink()
+        self.assertEqual(self.cli(), 0)
+        self.assertFalse((self.root / "jobs.db").exists())
+        self.assertFalse((self.root / "log.txt").exists())
+
+    def test_invalid_sidecars_are_counted_not_silently_certified(self):
+        for job_id, raw in (("broken", "{"), ("list", "[]"), ("null", "null"), ("empty", "{}")):
+            self.sidecar(job_id, raw=raw)
+        self.assertEqual(self.cli(), 2)
+        self.assertIn("sidecars_invalid 4", self.stdout.getvalue())
+        self.sidecar()
+        self.assertEqual(self.cli(), 0)
+        self.assertIn("sidecars_invalid 4", self.stdout.getvalue())
+        self.assertIn("jobs_total 1", self.stdout.getvalue())
+
+    def test_invalid_consumed_shapes_and_types(self):
+        for field, value in (("flags", []), ("flags", {"any_error": False}),
+                             ("pages_match_expected", "true"), ("pages_match_expected", 1),
+                             ("result_pages", True), ("result_pages", -1), ("expected_pages", "1"),
+                             ("expected_pages", False), ("expected_pages", -1), ("_version", 2), ("_version", True)):
+            record = self.record()
+            record[field] = value
+            self.assertFalse(summary.valid_record(record, "job"), (field, value))
+        for key in (*summary.SOURCE_FLAGS, *summary.EXTRA_FLAGS):
+            record = self.record()
+            record["flags"][key] = "false"
+            self.assertFalse(summary.valid_record(record, "job"))
+        for field in ("job_id", "expected_pages", "result_pages", "pages_match_expected"):
+            record = self.record()
+            record.pop(field)
+            self.assertFalse(summary.valid_record(record, "job"))
+
+    def test_filename_and_embedded_id_must_match(self):
+        self.sidecar("one", record=self.record("other"))
+        self.assertEqual(self.cli(), 2)
+        self.assertIn("invalid_job_id 'one'", self.stdout.getvalue())
+
+    def test_expected_zero_is_known_in_current_and_unknown_in_source(self):
+        current = self.record(expected=0)
+        self.assertIs(current["pages_match_expected"], False)
+        self.assertTrue(summary.valid_record(current, "job"))
+        legacy = self.record(expected=0, legacy=True)
+        self.assertIsNone(legacy["pages_match_expected"])
+        self.assertTrue(summary.valid_record(legacy, "job"))
+        current["pages_match_expected"] = True
+        self.assertFalse(summary.valid_record(current, "job"))
+
+    def test_unknown_page_count_not_full_ok(self):
+        self.sidecar(record=self.record(expected=None))
+        self.assertEqual(self.cli(), 0)
+        self.assertIn("jobs_full_ok 0", self.stdout.getvalue())
+        self.assertIn("jobs_pages_mismatch 0", self.stdout.getvalue())
+
+    def test_only_direct_sidecars_read_and_no_data_written(self):
+        self.sidecar()
+        (self.root / "jobs" / "unrelated.json").write_text("PRIVATE OCR TEXT")
+        nested = self.root / "jobs" / "nested"
+        nested.mkdir()
+        (nested / "secret.integrity.json").write_text("PRIVATE NESTED TEXT")
+        before = {p: p.read_bytes() for p in self.root.rglob("*") if p.is_file()}
+        original = Path.open
+        def sidecars_only(path, *args, **kwargs):
+            self.assertEqual(path, self.root / "jobs" / "job.integrity.json")
+            self.assertNotIn("w", args[0] if args else "r")
+            return original(path, *args, **kwargs)
+        with patch.object(Path, "open", sidecars_only):
+            self.assertEqual(self.cli(), 0)
+        self.assertEqual(before, {p: p.read_bytes() for p in self.root.rglob("*") if p.is_file()})
+
+    def test_stale_or_missing_result_not_opened_statted_or_hashed(self):
+        record = self.record()
+        record["result_sha256"] = "old digest"
+        record["result_signature"] = [1, 2, 3, 4]
+        self.sidecar(record=record)
+        original = Path.stat
+        def metadata_stat(path, *args, **kwargs):
+            if path.name == "job.json":
+                raise AssertionError("Result must never be statted")
+            return original(path, *args, **kwargs)
+        with patch.object(Path, "stat", metadata_stat):
+            self.assertEqual(self.cli(), 0)
+        self.assertIn("metadata_only_unverified True", self.stdout.getvalue())
+
+    def test_no_sensitive_values_echoed_even_from_extra_fields(self):
+        record = self.record(flags={"any_error": True})
+        record.update(input_path="PRIVATE INPUT PATH", lines=["PRIVATE OCR TEXT"], error="PRIVATE ERROR")
+        self.sidecar(record=record)
+        self.assertEqual(self.cli(), 0)
+        self.assertNotIn("PRIVATE", self.stdout.getvalue() + self.stderr.getvalue())
+
+    def test_terminal_control_characters_in_ids_escaped(self):
+        job_id = "job\x1b[31m"
+        self.sidecar(job_id, record=self.record(job_id, flags={"any_error": True}))
+        self.assertEqual(self.cli(), 0)
+        self.assertNotIn("\x1b", self.stdout.getvalue())
+        self.assertIn(r"\x1b", self.stdout.getvalue())
+
+    def test_not_full_ok_id_output_bounded_to_fifty(self):
+        for index in range(52):
+            job_id = f"job-{index:02d}"
+            self.sidecar(job_id, record=self.record(job_id, flags={"any_error": True}))
+        self.assertEqual(self.cli(), 0)
+        self.assertIn("jobs_not_full_ok 52", self.stdout.getvalue())
+        self.assertIn("'job-49'", self.stdout.getvalue())
+        self.assertNotIn("'job-50'", self.stdout.getvalue())
+        self.assertIn(" ...", self.stdout.getvalue())
+
+    def test_linked_jobs_directory_or_sidecar_refused(self):
+        sidecar = self.sidecar()
+        target = self.root / "elsewhere"
+        sidecar.rename(target)
+        sidecar.symlink_to(target)
+        self.assertEqual(self.cli(), 1)
+        sidecar.unlink()
+        (self.root / "jobs").rmdir()
+        (self.root / "jobs").symlink_to(self.root / "processed_images", target_is_directory=True)
+        self.assertEqual(self.cli(), 1)
+
+    def test_unreadable_sidecar_is_operational_failure(self):
+        self.sidecar()
+        with patch.object(Path, "open", side_effect=PermissionError("access denied")):
+            self.assertEqual(self.cli(), 1)
+
+    def test_sidecar_changed_during_read_is_operational_failure(self):
+        path = self.sidecar()
+        original = json.load
+        def changing(stream):
+            record = original(stream)
+            path.write_text("{}")
+            return record
+        with patch.object(summary.json, "load", side_effect=changing):
+            self.assertEqual(self.cli(), 1)
+        self.assertIn("changed during read", self.stderr.getvalue())
+
+    def test_flagged_filter_uses_selected_root_and_rotated_logs(self):
+        job_id = TruncationResetTests.job
+        self.add(job_id)
+        self.sidecar(job_id)
+        self.sidecar("other")
+        helper = TruncationResetTests()
+        text = helper.start() + helper.page()
+        lines = text.splitlines(keepends=True)
+        (self.root / "log.txt.1").write_text("".join(lines[:-1]))
+        (self.root / "log.txt").write_text(lines[-1])
+        # A default root must never override the explicitly selected root.
+        with patch.object(summary, "default_data_root", side_effect=AssertionError("wrong root")):
+            self.assertEqual(self.cli("--flagged-only"), 0)
+        self.assertIn("jobs_total 1", self.stdout.getvalue())
+
+    def test_flagged_filter_excludes_summary_even_if_reset_env_enables_it(self):
+        job_id = TruncationResetTests.job
+        self.add(job_id)
+        self.sidecar(job_id)
+        helper = TruncationResetTests()
+        (self.root / "log.txt").write_text(helper.start() + helper.page(truncated=False))
+        with patch.dict("os.environ", {"TEXTUM_RESET_INCLUDE_MD_FALLBACK": "1"}):
+            self.assertEqual(self.cli("--flagged-only"), 2)
+
+    def test_flagged_filter_missing_log_or_db_fails_not_empty_success(self):
+        self.sidecar()
+        self.assertEqual(self.cli("--flagged-only"), 1)
+        (self.root / "jobs.db").unlink()
+        self.assertEqual(self.cli("--flagged-only"), 1)
+        self.assertFalse((self.root / "jobs.db").exists())
+
+    def test_flagged_filter_no_matches_preserves_exit_two(self):
+        self.sidecar()
+        (self.root / "log.txt").write_text("")
+        self.assertEqual(self.cli("--flagged-only"), 2)
+
+    def test_flagged_filter_respects_prefix_collisions_with_sidecarless_jobs(self):
+        job_id = TruncationResetTests.job
+        self.add(job_id)
+        self.add("12345678-9999-1234-1234-123456789abc")
+        self.sidecar(job_id)
+        helper = TruncationResetTests()
+        (self.root / "log.txt").write_text(helper.start() + helper.page())
+        self.assertEqual(self.cli("--flagged-only"), 2)
+        self.assertIn("ignored_unattributed_events", self.stdout.getvalue())
+
+    def test_existing_platform_root_helper_used_without_settings_creation(self):
+        self.sidecar()
+        with patch.object(summary, "default_data_root", return_value=self.root) as default:
+            with contextlib.redirect_stdout(io.StringIO()):
+                self.assertEqual(summary.main([]), 0)
             default.assert_called_once_with()
 
 
