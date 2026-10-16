@@ -628,6 +628,50 @@ arguments; exit 1 means failure. The simple probe uses 0 for pass, 1 for failure
 model/environment. Mocked CLI tests do not establish real pretrained quality,
 CUDA behavior or successful recovery; record actual manual results separately.
 
+## Resource and external-input diagnostics
+
+```sh
+python scripts/check_ocr_resources.py
+python scripts/check_ocr_resources.py --model trocr --require-cuda
+python scripts/check_ocr_resources.py --run-model --engine churro3b
+python scripts/check_ocr_resources.py --run-model --engine trocr --image /path/to/document.png
+python scripts/check_ocr_resources.py --enhancement-comparison --image /path/to/faint-page.png
+```
+
+Default mode checks the current resource policy for Kosmos, TrOCR, YOLO and
+Churro, reporting device/reason and heuristic model memory requirements. It
+also reports the source RGB-fp32 arithmetic for 512, 2048, 3500 and 4096-square
+inputs **without allocating those tensors**. It loads no models, reads no
+documents/settings/jobs and creates no artifact directory. Normal CPU fallback
+is successful; CUDA query failures, a latched context fault, invalid policy
+results, or unmet `--require-cuda` fail. That option checks selected preflight
+decisions, not whether later inference really used CUDA. `--model` is repeatable.
+Estimates/snapshots are not reservations, peak-VRAM guarantees or proof that
+arbitrarily large inputs fit. The existing PDF render safety budget remains.
+
+Inference requires both `--run-model` and `--engine` (one of the four names).
+Close Textum first; it may be slow and use substantial RAM/VRAM. Without an
+explicit `--image`, it generates a non-sensitive printed page. External images
+are read-only; **their OCR/comparison artifacts may contain sensitive content**.
+Outputs stay in a new retained OS temporary directory or `--output-dir NEW-dir`
+with an existing parent; existing directories are never reused/overwritten.
+Ultralytics configuration is isolated under that artifact directory. Current
+local model loaders and Hugging Face offline flags are used; installed Textum
+settings/jobs and external source files are not modified.
+
+OCR checks require one nonempty valid v2 page with no active error, skip,
+summary or truncation; successful results include `result.json`, integrity
+sidecar and a count report. YOLO requires nonempty detections with valid crops
+and boxes, not OCR text. Empty/malformed results and inference/write failures
+return nonzero. `--enhancement-comparison` saves original/enhanced/side-by-side
+PNGs using current preprocessing without loading models or asserting better
+detection. It can run alone or alongside inference. Counts/images demonstrate
+execution and output structure, not transcription or faint-text accuracy.
+
+Exit 0 means requested checks completed, 1 means failure, 2 invalid arguments.
+Real-model/CUDA/quality gates remain in TODO; automated tests mock inference
+and generate their inputs rather than restoring historical JPEG fixtures.
+
 ## building
 
 building takes a long time due to complex dependency trees and large packages (torch, transformers). nuitka compiles python to C then to native machine code.

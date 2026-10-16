@@ -77,6 +77,16 @@ collects revisit decisions, model-hosting work and verification/release gates.
 
 ## Outstanding verification and delivery gates
 
+- [ ] **R-24 — run resource/external-input diagnostics with real models/hardware.**
+  `scripts/check_ocr_resources.py` is implemented; actual macOS CPU preflight
+  was checked without loading models. CUDA fit/query decisions in automated
+  tests use mocked hardware and inference contract tests mock local models.
+  Run supported NVIDIA/Windows/Linux cases and explicitly supplied documents
+  for Kosmos/TrOCR/Churro/YOLO; review boxes/text and faint-stroke comparisons.
+  Preserve source inputs, protect sensitive output artifacts and record actual
+  versions/devices/results. Nonempty output or a comparison image is not proof
+  of transcription/detection quality or an unlimited-image-size guarantee.
+
 - [ ] **R-23 — run both generated-input Kosmos smoke CLIs with real local weights.**
   The scripts are implemented; automated contract tests mock OCR and are not
   inference evidence. Follow the README manual commands in supported CPU/CUDA
@@ -87,7 +97,7 @@ collects revisit decisions, model-hosting work and verification/release gates.
   as full-transcription parity. No real-model run was performed during R-23.
 
 - [ ] **Real-model OCR parity.** Run representative image/folder/PDF documents
-  through Kosmos, TrOCR, YOLO and, after implementation, Churro. Check normal,
+  through Kosmos, TrOCR, YOLO and Churro. Check normal,
   split/rotated, blank, long/truncated and repeated-region pages; text, boxes,
   language processing, edits/Done state, save/reload and exports. Tiny models,
   synthetic processors and mocks do not establish pretrained OCR quality.

@@ -78,7 +78,7 @@ def load_engine():
     return kosmos
 
 
-def canonical_result(results, expected, *, allow_summary=False):
+def canonical_result(results, expected, *, allow_summary=False, engine_name="kosmos-2.5"):
     if not isinstance(results, list) or len(results) != expected:
         raise ValueError("OCR cancelled or returned the wrong page count")
     pages = []
@@ -91,11 +91,11 @@ def canonical_result(results, expected, *, allow_summary=False):
             page["line_map"] = result["line_map"]
         # Match JobWorker's adapter: ordinary successful Kosmos pages may omit
         # diagnostics; skipped/recovered/summary pages supply explicit metadata.
-        diagnostics = result.get("ocr_diagnostics", {"engine": "kosmos-2.5", "status": "processed",
+        diagnostics = result.get("ocr_diagnostics", {"engine": engine_name, "status": "processed",
                                                       "output_kind": "full_transcription"})
         if not isinstance(diagnostics, dict):
             raise ValueError("Malformed OCR diagnostics")
-        if (diagnostics.get("status") != "processed" or diagnostics.get("engine") != "kosmos-2.5"
+        if (diagnostics.get("status") != "processed" or diagnostics.get("engine") != engine_name
             or diagnostics.get("error") or not any(line.strip() for line in page["lines"])):
             raise ValueError("OCR returned skipped/empty/error or unidentified output")
         if not allow_summary and (diagnostics.get("output_kind") in {"summary", "partial"} or diagnostics.get("truncated")):

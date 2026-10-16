@@ -13,6 +13,7 @@ from unittest.mock import Mock, patch
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from scripts import smoke_kosmos_synth as synth
 from scripts import smoke_kosmos_truncation_recovery as recovery
+from scripts import check_ocr_resources as diagnostic
 
 
 class SmokeToolTests(unittest.TestCase):
@@ -271,6 +272,169 @@ class SmokeToolTests(unittest.TestCase):
         with self.assertRaises(SystemExit) as raised:
             self.call(recovery, "--run-model", "--pages", "0")
         self.assertEqual(raised.exception.code, 2)
+
+
+class ResourceDiagnosticTests(unittest.TestCase):
+    def setUp(self):
+        SmokeToolTests.setUp(self)
+        config = self.root / "ultralytics-config"
+        config.mkdir()
+        self.enterContext(patch.dict(os.environ, {"YOLO_CONFIG_DIR": str(config)}))
+    page = SmokeToolTests.page
+    call = SmokeToolTests.call
+
+    def test_help_does_not_query_hardware_or_load_models(self):
+        with patch.object(diagnostic, "policy_report", side_effect=AssertionError("queried")):
+            with self.assertRaises(SystemExit) as raised:
+                self.call(diagnostic, "--help")
+        self.assertEqual(raised.exception.code, 0)
+
+    def test_actual_cpu_policy_all_models_no_memory_queries_or_allocations(self):
+        from app.utils import gpu_resource_manager as resources
+        with patch.object(resources, "cuda_fault_reason", return_value=None), patch.object(resources.torch.cuda, "is_available", return_value=False), patch.object(resources.torch.cuda, "mem_get_info") as memory:
+            report = diagnostic.policy_report(diagnostic.MODELS)
+            self.assertTrue(report["ok"])
+            self.assertEqual([row["device"] for row in report["decisions"]], ["cpu"] * 4)
+            memory.assert_not_called()
+            self.assertFalse(diagnostic.policy_report(["yolo"], require_cuda=True)["ok"])
+
+    def test_source_input_dimensions_and_fp32_formula_without_allocating(self):
+        from app.utils import gpu_resource_manager as resources
+        with patch.object(resources, "select_model_device", return_value=("cpu", "No CUDA available")), patch.object(resources, "cuda_fault_reason", return_value=None):
+            report = diagnostic.policy_report(diagnostic.MODELS)
+        self.assertEqual([row["width"] for row in report["input_tensor_arithmetic"]], [512, 2048, 3500, 4096])
+        for row in report["input_tensor_arithmetic"]:
+            self.assertEqual(row["rgb_fp32_bytes"], row["width"] * row["height"] * 3 * 4)
+        for row in report["decisions"]:
+            self.assertEqual(row["required_bytes_heuristic"], resources.required_memory_bytes(row["model"]))
+
+    def test_query_failure_is_not_successful_cpu_diagnostic(self):
+        from app.utils import gpu_resource_manager as resources
+        with patch.object(resources, "cuda_fault_reason", return_value=None), patch.object(resources.torch.cuda, "is_available", side_effect=RuntimeError("driver failed")):
+            report = diagnostic.policy_report(["yolo"])
+        self.assertFalse(report["ok"])
+        self.assertIn("Cannot query", report["decisions"][0]["reason"])
+
+    def test_poisoned_context_is_failed_diagnostic_without_more_cuda_queries(self):
+        from app.utils import gpu_resource_manager as resources
+        with patch.object(resources, "cuda_fault_reason", return_value="context fault"), patch.object(resources.torch.cuda, "is_available") as available:
+            self.assertFalse(diagnostic.policy_report(["yolo"])["ok"])
+            available.assert_not_called()
+
+    def test_actual_supported_cuda_memory_boundary_and_insufficiency(self):
+        from app.utils import gpu_resource_manager as resources
+        needed = resources.required_memory_bytes("yolo")
+        with patch.object(resources, "cuda_fault_reason", return_value=None), patch.object(resources.torch.cuda, "is_available", return_value=True), patch.object(resources.torch.cuda, "get_device_capability", return_value=(8, 6)), patch.object(resources.torch.cuda, "get_arch_list", return_value=["sm_86"]), patch.object(resources.torch.cuda, "mem_get_info", side_effect=[(needed, needed * 2), (needed - 1, needed * 2)]):
+            self.assertTrue(diagnostic.policy_report(["yolo"], require_cuda=True)["ok"])
+            report = diagnostic.policy_report(["yolo"])
+            self.assertTrue(report["ok"])  # Normal resource-driven CPU fallback.
+            self.assertEqual(report["decisions"][0]["device"], "cpu")
+
+    def test_invalid_policy_result_fails_not_just_printed(self):
+        from app.utils import gpu_resource_manager as resources
+        for decision in (("bad", None), ("cpu", None), ("cuda", "reason")):
+            with patch.object(resources, "select_model_device", return_value=decision):
+                with self.assertRaises(ValueError):
+                    diagnostic.policy_report(["yolo"])
+
+    def test_default_cli_no_model_input_or_artifact_work(self):
+        report = {"ok": True, "decisions": [], "input_tensor_arithmetic": []}
+        with patch.object(diagnostic, "policy_report", return_value=report), patch.object(diagnostic, "infer", side_effect=AssertionError("model loaded")), patch.object(diagnostic, "output_directory", side_effect=AssertionError("write")):
+            self.assertEqual(self.call(diagnostic), 0)
+
+    def test_failed_preflight_blocks_inference_and_artifact_creation(self):
+        with patch.object(diagnostic, "policy_report", return_value={"ok": False, "decisions": [], "input_tensor_arithmetic": []}), patch.object(diagnostic, "infer", side_effect=AssertionError("model loaded")):
+            self.assertEqual(self.call(diagnostic, "--run-model", "--engine", "trocr", "--output-dir", str(self.root / "unused")), 1)
+        self.assertFalse((self.root / "unused").exists())
+
+    def test_argument_pairs_and_unknown_models_rejected_before_policy(self):
+        for flags in (("--run-model",), ("--engine", "yolo"), ("--image", "file.png"), ("--output-dir", "unused"), ("--model", "unknown")):
+            with patch.object(diagnostic, "policy_report", side_effect=AssertionError("queried")):
+                with self.assertRaises(SystemExit) as raised:
+                    self.call(diagnostic, *flags)
+                self.assertEqual(raised.exception.code, 2)
+
+    def test_real_enhancement_generated_input_and_side_by_side_dimensions(self):
+        from PIL import Image
+        input_path = self.root / "input.png"
+        synth.make_image(input_path)
+        before = input_path.read_bytes()
+        result = diagnostic.enhancement_comparison(input_path, self.root)
+        self.assertFalse(result["improved_detection_verified"])
+        self.assertEqual(input_path.read_bytes(), before)
+        with Image.open(self.root / "comparison.png") as image:
+            self.assertEqual(image.size, (2800, 900))
+
+    def test_enhancement_invalid_output_and_write_failure_propagate(self):
+        from app.modules import preprocessing
+        from PIL import Image
+        source = self.root / "input.png"
+        synth.make_image(source)
+        with patch.object(preprocessing, "enhance_weak_strokes_for_yolo", return_value=None):
+            with self.assertRaises(ValueError):
+                diagnostic.enhancement_comparison(source, self.root)
+        with patch.object(Image.Image, "save", side_effect=OSError("disk full")):
+            with self.assertRaises(OSError):
+                diagnostic.enhancement_comparison(source, self.root)
+
+    def test_external_input_is_explicit_read_only_and_outputs_are_separate(self):
+        source = self.root / "private.png"
+        synth.make_image(source)
+        before = source.read_bytes()
+        output = self.root / "results"
+        report = {"ok": True, "decisions": [], "input_tensor_arithmetic": []}
+        with patch.object(diagnostic, "policy_report", return_value=report), patch.object(diagnostic, "infer", return_value={"pages": 1}) as infer:
+            self.assertEqual(self.call(diagnostic, "--run-model", "--engine", "trocr", "--image", str(source), "--output-dir", str(output)), 0)
+            self.assertEqual(infer.call_args.args[1], source.resolve())
+        self.assertEqual(source.read_bytes(), before)
+        self.assertTrue((output / "resource_summary.json").exists())
+        self.assertNotIn("private.png", self.stdout.getvalue())
+
+    def test_missing_external_input_fails_without_output_creation(self):
+        report = {"ok": True, "decisions": [], "input_tensor_arithmetic": []}
+        output = self.root / "unused"
+        with patch.object(diagnostic, "policy_report", return_value=report):
+            self.assertEqual(self.call(diagnostic, "--enhancement-comparison", "--image", str(self.root / "missing.png"), "--output-dir", str(output)), 1)
+        self.assertFalse(output.exists())
+
+    def test_generated_input_and_offline_flags_restored_when_model_fails(self):
+        before = dict(os.environ)
+        output = self.root / "failure"
+        def fail(engine, image, directory):
+            self.assertTrue(image.exists())
+            self.assertEqual(os.environ["HF_HUB_OFFLINE"], "1")
+            raise RuntimeError("inference failed")
+        with patch.object(diagnostic, "policy_report", return_value={"ok": True, "decisions": [], "input_tensor_arithmetic": []}), patch.object(diagnostic, "infer", side_effect=fail):
+            self.assertEqual(self.call(diagnostic, "--run-model", "--engine", "churro3b", "--output-dir", str(output)), 1)
+        self.assertEqual(dict(os.environ), before)
+        self.assertFalse((output / "resource_summary.json").exists())
+
+    def test_all_three_ocr_engine_routes_persist_current_v2_not_legacy(self):
+        from app.modules import kosmos, trocr, churro3b
+        for name, module, method in (("kosmos-2.5", kosmos, "run_kosmos_single_image"),
+                                     ("trocr", trocr, "run_trocr_single_image"),
+                                     ("churro3b", churro3b, "run_churro3b_single_image")):
+            page = self.page()
+            page["ocr_diagnostics"]["engine"] = name
+            directory = self.root / name
+            with patch.object(module, method, return_value=[page]) as run:
+                result = diagnostic.infer(name, self.root / "input.png", directory)
+            self.assertEqual(result["schema_version"], 2)
+            self.assertEqual(json.loads((directory / "result.json").read_text())["pages"][0]["ocr_diagnostics"]["engine"], name)
+            self.assertTrue((directory / "result.integrity.json").exists())
+            self.assertEqual(run.call_args.kwargs["language"], "Unset")
+
+    def test_yolo_requires_nonempty_valid_crops_and_boxes(self):
+        import numpy as np
+        from app.modules import yolo_segmentation as yolo
+        good = {"line_image": np.zeros((2, 4, 3), dtype=np.uint8), "bbox": [0, 0, 4, 2]}
+        with patch.object(yolo, "segment_lines_from_path_yolo", return_value=[good]):
+            self.assertEqual(diagnostic.infer("yolo", self.root / "input.png", self.root)["detected_lines"], 1)
+        for bad in ([], [{"line_image": np.zeros((0, 1)), "bbox": [0, 0, 1, 1]}],
+                    [{"line_image": np.zeros((2, 4, 3)), "bbox": [4, 0, 1, 2]}]):
+            with patch.object(yolo, "segment_lines_from_path_yolo", return_value=bad):
+                with self.assertRaises(ValueError):
+                    diagnostic.infer("yolo", self.root / "input.png", self.root)
 
 
 if __name__ == "__main__":
