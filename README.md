@@ -128,6 +128,23 @@ cleanup is guarded against context poisoning. TrOCR now owns a whole-page CPU
 retry and persists its recovery event. Kosmos also retries GPU-failed pages on
 CPU, without involving these detectors.
 
+### CUDA startup diagnostics — revisit pending
+
+The application entry point sets `CUDA_LAUNCH_BLOCKING=1` and
+`CUDA_DEVICE_ORDER=PCI_BUS_ID` before importing Ultralytics/PyTorch. These are
+defaults only: explicit environment values are preserved. Launch blocking
+makes CUDA operations synchronous for clearer error attribution, but reduces
+CPU/GPU overlap and may slow OCR. This is separate from debug logging and is
+not a fix for OOM or a poisoned context. Its default is intentionally marked
+`[REVISIT]`; benchmark before deciding whether it should become opt-in.
+
+To disable blocking for a launch, set `CUDA_LAUNCH_BLOCKING=0` before starting
+`textum.py`. Changes require a fresh application process. CPU-only hosts get
+the same environment defaults without CUDA initialization here. Standalone
+diagnostic scripts do not run this application entry-point setup. Allocator
+tuning remains off by default; explicit allocator environment values are not
+changed. See [TODO](docs/TODO.md) for the performance/error-reporting follow-up.
+
 pretrained models are required, are not included in this repository, and must be placed in `resources/models/`.
 
 from the repository root, run `python scripts/fetch_models.py -p resources` to download all required model files from Hugging Face into the expected directories.

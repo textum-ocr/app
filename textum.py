@@ -6,6 +6,10 @@ os.environ.setdefault('HF_HUB_OFFLINE', '1')
 os.environ.setdefault('HF_HUB_DISABLE_TELEMETRY', '1')
 # ultralytics module crashes if connectivity is bad
 os.environ.setdefault("YOLO_OFFLINE", "true")
+# R-19 [REVISIT]: synchronous errors aid diagnosis but may reduce throughput.
+# Set before Ultralytics/PyTorch imports; preserve explicit launcher overrides.
+os.environ.setdefault('CUDA_LAUNCH_BLOCKING', '1')
+os.environ.setdefault('CUDA_DEVICE_ORDER', 'PCI_BUS_ID')
 from ultralytics import settings as yolo_settings
 yolo_settings.update({"sync": False})
 

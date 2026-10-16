@@ -7,6 +7,18 @@ collects revisit decisions, model-hosting work and verification/release gates.
 
 ## Existing `[REVISIT]` commits
 
+- [ ] **R-19 — benchmark the always-on `CUDA_LAUNCH_BLOCKING=1` default.**
+  Implemented; locate the owning `[REVISIT]` commit via `Semantic-ID: R-19`.
+  User approved retaining Richard's synchronous default for now, preserving
+  explicit overrides. It improves error attribution but reduces CPU/GPU
+  overlap and may slow OCR. Benchmark representative CUDA workloads in fresh
+  blocking-on/off processes: throughput, responsiveness and error attribution;
+  consider making it opt-in diagnostics. `CUDA_DEVICE_ORDER=PCI_BUS_ID` is
+  also a default only. Startup-order/override tests are not real CUDA
+  performance/error-reporting evidence; those checks remain unrun. Allocator
+  tuning stays default-off under the separate W-06 decision. See the
+  [accepted trade-off](richard-wilhelm-decision-context.md).
+
 - [ ] **W-06 — revisit optional expandable-segments tuning after benchmarking.**
   Locate the owning `[REVISIT]` commit via `Semantic-ID: W-06` in its body.
   User decision: leave `PYTORCH_CUDA_ALLOC_CONF=expandable_segments:True` off
@@ -38,17 +50,6 @@ collects revisit decisions, model-hosting work and verification/release gates.
   and required notices, then update `NOTICES.md` before distributing a bundle
   containing these weights. User approved deferring this check as a TODO;
   this is not confirmation of redistribution rights.
-
-## Planned revisit decision — not yet implemented
-
-- [ ] **R-19 — benchmark the always-on `CUDA_LAUNCH_BLOCKING=1` default.**
-  No owning implementation commit yet. User approved retaining Richard's
-  synchronous default for now, with explicit environment overrides respected.
-  When implementing R-19, use the required `[REVISIT]` subject and body notice.
-  Compare representative CUDA OCR throughput, responsiveness and error
-  attribution with blocking on/off; decide whether it should become opt-in
-  diagnostics. Preserve startup ordering before CUDA initialization. See the
-  [accepted trade-off](richard-wilhelm-decision-context.md).
 
 ## Hugging Face uploads and notices
 
