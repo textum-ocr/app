@@ -11,6 +11,7 @@ from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from scripts import audit_broken_jobs as audit
+from scripts import reset_jobs_with_final_truncation as truncation
 
 
 class AuditTests(unittest.TestCase):
@@ -329,6 +330,287 @@ class AuditTests(unittest.TestCase):
         self.assertEqual(self.cli(), 0)
         self.assertNotIn("\x1b", self.stdout.getvalue())
         self.assertIn(r"\x1b", self.stdout.getvalue())
+
+
+class TruncationResetTests(unittest.TestCase):
+    setUp = AuditTests.setUp
+    add = AuditTests.add
+    row = AuditTests.row
+    v2 = AuditTests.v2
+    job = "12345678-1234-1234-1234-123456789abc"
+    other = "87654321-1234-1234-1234-123456789abc"
+
+    def line(self, message, *, scope=None, logger="Kosmos", level="INFO"):
+        prefix = f"[{scope}] " if scope is not None else ""
+        return f"[2026-10-16 12:00:00,000] {prefix}{logger} {level}: {message}\n"
+
+    def start(self, job=None):
+        job = job or self.job
+        return self.line("starting job (type: printed) on input path source", scope=job[:8], logger="JobController")
+
+    def page(self, job=None, *, page="1", truncated=True, summary=True, finish=True):
+        job = job or self.job
+        scope = f"{job[:8]}_page_{page}"
+        text = self.line(f"page OCR started: C:\\data\\processed_images\\{job}\\PAGE{page}.jpg", scope=scope)
+        if summary:
+            label = "TRUNCATED SUMMARY: decoder context limit hit" if truncated else "SUMMARY: not a full transcription"
+            text += self.line(f"Kosmos Markdown fallback: [{label}]", scope=scope, level="WARNING")
+        if finish:
+            text += self.line("page OCR finished (3 line(s))", scope=scope)
+        return text
+
+    def log(self, text, name="log.txt"):
+        (self.root / name).write_text(text, encoding="utf-8")
+
+    def collect(self):
+        with sqlite3.connect(self.root / "jobs.db") as db:
+            db.row_factory = sqlite3.Row
+            rows = [dict(row) for row in db.execute(f"SELECT {audit.COLUMNS} FROM jobs")]
+        return truncation.collect(self.root, rows), rows
+
+    def cli(self, *args):
+        self.stdout, self.stderr = io.StringIO(), io.StringIO()
+        with contextlib.redirect_stdout(self.stdout), contextlib.redirect_stderr(self.stderr):
+            return truncation.main(["--data-root", str(self.root), *args])
+
+    def prepare(self, **kwargs):
+        self.add(self.job)
+        self.log(self.start() + self.page(**kwargs))
+
+    def test_current_scoped_completed_truncation_is_flagged(self):
+        self.prepare()
+        (counts, ignored, _), _ = self.collect()
+        self.assertEqual(counts, {self.job: {"md_trunc_warn_pages": 1, "md_fallback_pages": 1}})
+        self.assertEqual(ignored, 0)
+
+    def test_default_is_read_only_even_with_findings(self):
+        self.prepare()
+        before = self.row(self.job)
+        snapshot = {p.name: p.read_bytes() for p in self.root.iterdir() if p.is_file()}
+        self.assertEqual(self.cli(), 0)
+        self.assertIn("jobs_flagged 1", self.stdout.getvalue())
+        self.assertEqual(self.row(self.job), before)
+        self.assertEqual(snapshot, {p.name: p.read_bytes() for p in self.root.iterdir() if p.is_file()})
+
+    def test_explicit_reset_changes_only_selected_db_metadata(self):
+        self.prepare()
+        self.add(self.other)
+        other = self.row(self.other)
+        files = {p: p.read_bytes() for p in self.root.rglob("*") if p.is_file() and p.name != "jobs.db"}
+        self.assertEqual(self.cli("--apply", "--app-closed", "--job-id", self.job), 0)
+        row = self.row(self.job)
+        self.assertEqual(row["status"], "pending")
+        for name in ("start_time", "end_time", "error_message", "json_path"):
+            self.assertIsNone(row[name])
+        self.assertEqual(row["input_path"], str(self.source))
+        self.assertEqual(self.row(self.other), other)
+        self.assertEqual(files, {p: p.read_bytes() for p in self.root.rglob("*") if p.is_file() and p.name != "jobs.db"})
+        self.assertIn("next worker run discards", self.stdout.getvalue())
+
+    def test_no_result_sidecar_or_image_reads(self):
+        self.prepare()
+        original = Path.open
+        def metadata_only(path, *args, **kwargs):
+            if path.name not in {"log.txt"}:
+                raise AssertionError(f"Unexpected file access: {path.name}")
+            return original(path, *args, **kwargs)
+        with patch.object(Path, "open", metadata_only):
+            self.assertEqual(self.cli("--apply", "--app-closed", "--job-id", self.job), 0)
+
+    def test_summary_opt_in_env_and_explicit_override(self):
+        self.prepare(truncated=False)
+        with patch.dict("os.environ", {"TEXTUM_RESET_INCLUDE_MD_FALLBACK": "0"}):
+            self.assertEqual(self.cli(), 0)
+            self.assertIn("jobs_flagged 0", self.stdout.getvalue())
+            self.assertEqual(self.cli("--include-md-fallback"), 0)
+            self.assertIn("jobs_flagged 1", self.stdout.getvalue())
+        with patch.dict("os.environ", {"TEXTUM_RESET_INCLUDE_MD_FALLBACK": "YES"}):
+            self.assertEqual(self.cli(), 0)
+            self.assertIn("jobs_flagged 1", self.stdout.getvalue())
+            self.assertEqual(self.cli("--no-include-md-fallback"), 0)
+            self.assertIn("jobs_flagged 0", self.stdout.getvalue())
+
+    def test_incomplete_or_rejected_page_not_counted(self):
+        self.prepare(finish=False)
+        self.assertEqual(self.collect()[0][0], {})
+
+    def test_review_only_or_missing_attempt_start_not_counted(self):
+        self.add(self.job)
+        self.log(self.page())
+        self.assertEqual(self.collect()[0][0], {})
+        self.assertGreater(self.collect()[0][1], 0)
+
+    def test_review_after_job_finish_not_counted(self):
+        self.add(self.job)
+        self.log(self.start() + self.page(summary=False)
+                 + self.line("job completed successfully. Result written to result", scope=self.job[:8], logger="JobController")
+                 + self.page())
+        self.assertEqual(self.collect()[0][0], {})
+
+    def test_review_after_job_cancel_not_counted(self):
+        self.add(self.job)
+        self.log(self.start() + self.line("job cancelled; skipping result write.", scope=self.job[:8], logger="JobController")
+                 + self.page())
+        self.assertEqual(self.collect()[0][0], {})
+
+    def test_later_clean_job_attempt_supersedes_old_warning(self):
+        self.prepare()
+        self.log(self.start() + self.page() + self.start() + self.page(summary=False))
+        self.assertEqual(self.collect()[0][0], {})
+
+    def test_clean_page_retry_supersedes_rejected_summary(self):
+        self.prepare()
+        self.log(self.start() + self.page(finish=False) + self.page(summary=False))
+        self.assertEqual(self.collect()[0][0], {})
+
+    def test_interleaved_scoped_jobs_and_pages_do_not_cross_attribute(self):
+        self.add(self.job)
+        self.add(self.other)
+        self.log(self.start() + self.start(self.other) + self.page(finish=False)
+                 + self.page(self.other, summary=False)
+                 + self.line("page OCR finished (3 line(s))", scope=self.job[:8] + "_page_1")
+                 + self.page(page="2", truncated=False))
+        counts = self.collect()[0][0]
+        self.assertEqual(counts, {self.job: {"md_trunc_warn_pages": 1, "md_fallback_pages": 2}})
+
+    def test_ambiguous_short_prefix_is_not_resolved_even_with_path(self):
+        self.prepare()
+        self.add("12345678-9999-1234-1234-123456789abc")
+        self.assertEqual(self.collect()[0][0], {})
+
+    def test_mismatching_full_path_id_invalidates_scoped_page(self):
+        self.prepare()
+        self.log(self.start() + self.page().replace(f"processed_images\\{self.job}", f"processed_images\\{self.other}"))
+        self.assertEqual(self.collect()[0][0], {})
+
+    def test_rotation_boundary_and_numeric_order(self):
+        self.add(self.job)
+        lines = (self.start() + self.page()).splitlines(keepends=True)
+        self.log(lines[0], "log.txt.10")
+        self.log(lines[1], "log.txt.2")
+        self.log(lines[2], "log.txt.1")
+        self.log(lines[3])
+        self.assertEqual(self.collect()[0][0][self.job]["md_trunc_warn_pages"], 1)
+
+    def legacy(self, *, done="1", extra=""):
+        return (self.line(f"[JobWorker] Starting job {self.job} (type: printed)", logger="JobController")
+                + self.line(f"run_kosmos_pdf: running ocr on image 1/1: /data/processed_images/{self.job}/PAGE1.jpg (RAM: 123MB)")
+                + self.line("Kosmos truncation persisted after tiling attempts; attempting <md> fallback (no regions)", level="WARNING")
+                + self.line("Kosmos <md> output truncated; returning partial markdown output", level="WARNING")
+                + extra + self.line(f"run_kosmos_pdf: completed image {done}, RAM: 123MB"))
+
+    def test_source_legacy_serial_log_is_supported(self):
+        self.add(self.job)
+        self.log(self.legacy())
+        self.assertEqual(self.collect()[0][0][self.job]["md_trunc_warn_pages"], 1)
+
+    def test_source_legacy_mismatched_done_is_not_counted(self):
+        self.add(self.job)
+        self.log(self.legacy(done="2"))
+        self.assertEqual(self.collect()[0][0], {})
+
+    def test_source_legacy_overlap_is_not_attributed(self):
+        self.add(self.job)
+        self.add(self.other)
+        extra = self.line(f"[JobWorker] Starting job {self.other} (type: printed)", logger="JobController")
+        self.log(self.legacy(extra=extra))
+        self.assertEqual(self.collect()[0][0], {})
+
+    def test_source_legacy_unknown_job_also_invalidates_unscoped_cursor(self):
+        self.add(self.job)
+        extra = self.line(f"[JobWorker] Starting job {self.other} (type: printed)", logger="JobController")
+        self.log(self.legacy(extra=extra))
+        self.assertEqual(self.collect()[0][0], {})
+
+    def test_tracebacks_and_generic_truncation_recovery_are_not_markers(self):
+        self.prepare(summary=False)
+        self.log(self.start() + self.page(summary=False, finish=False)
+                 + "Kosmos <md> output truncated\n"
+                 + self.line("Retrying Kosmos page on CPU: Kosmos <md> output truncated", scope=self.job[:8] + "_page_1", level="WARNING")
+                 + self.line("Kosmos <md> output truncated", scope=self.job[:8] + "_page_1", logger="Other", level="WARNING")
+                 + self.line("page OCR finished (2 line(s))", scope=self.job[:8] + "_page_1"))
+        self.assertEqual(self.collect()[0][0], {})
+
+    def test_unknown_or_unflagged_selection_refused_without_partial_update(self):
+        self.prepare()
+        self.add(self.other)
+        for selection in (self.other, "unknown", self.job[:8]):
+            self.assertEqual(self.cli("--apply", "--app-closed", "--job-id", self.job, "--job-id", selection), 1)
+            self.assertEqual(self.row(self.job)["status"], "complete")
+
+    def test_running_job_anywhere_blocks_apply(self):
+        self.prepare()
+        self.add(self.other, status="running")
+        self.assertEqual(self.cli("--apply", "--app-closed", "--job-id", self.job), 1)
+        self.assertEqual(self.row(self.job)["status"], "complete")
+
+    def test_apply_requires_acknowledgement_ids_and_no_dry_run(self):
+        for flags in (("--apply",), ("--apply", "--app-closed"), ("--apply", "--job-id", self.job), ("--apply", "--dry-run")):
+            with self.assertRaises(SystemExit) as raised, contextlib.redirect_stderr(io.StringIO()):
+                self.cli(*flags)
+            self.assertEqual(raised.exception.code, 2)
+
+    def test_missing_database_or_logs_does_not_create_them(self):
+        self.assertEqual(self.cli(), 1)
+        self.assertFalse((self.root / "log.txt").exists())
+        (self.root / "jobs.db").unlink()
+        self.assertEqual(self.cli(), 1)
+        self.assertFalse((self.root / "jobs.db").exists())
+
+    def test_invalid_database_id_fails_without_guessing_scope(self):
+        self.prepare()
+        with sqlite3.connect(self.root / "jobs.db") as db:
+            db.execute("INSERT INTO jobs (id) VALUES (NULL)")
+        self.assertEqual(self.cli(), 1)
+        self.assertIn("Invalid DB job ID", self.stderr.getvalue())
+
+    def test_linked_log_refused(self):
+        self.prepare()
+        (self.root / "log.txt").rename(self.root / "external-log")
+        (self.root / "log.txt").symlink_to(self.root / "external-log")
+        self.assertEqual(self.cli(), 1)
+
+    def test_changed_log_after_scan_blocks_apply(self):
+        self.prepare()
+        (_, _, snapshot), rows = self.collect()
+        with (self.root / "log.txt").open("a") as stream:
+            stream.write("changed\n")
+        with self.assertRaisesRegex(ValueError, "Logs changed"):
+            truncation.reset(self.root, {self.job}, rows, snapshot)
+        self.assertEqual(self.row(self.job)["status"], "complete")
+
+    def test_changed_log_during_scan_blocks_audit(self):
+        self.prepare()
+        actual = truncation.log_snapshot(self.root)
+        with patch.object(truncation, "log_snapshot", side_effect=[actual, ()]):
+            self.assertEqual(self.cli(), 1)
+
+    def test_changed_row_rolls_back_all_selected_updates(self):
+        self.prepare()
+        self.add(self.other)
+        self.log(self.start() + self.page() + self.start(self.other) + self.page(self.other))
+        (_, _, snapshot), rows = self.collect()
+        with sqlite3.connect(self.root / "jobs.db") as db:
+            db.execute("UPDATE jobs SET name='changed' WHERE id=?", (self.other,))
+        with self.assertRaisesRegex(ValueError, "row changed"):
+            truncation.reset(self.root, {self.job, self.other}, rows, snapshot)
+        self.assertEqual(self.row(self.job)["status"], "complete")
+        self.assertEqual(self.row(self.other)["status"], "complete")
+
+    def test_added_id_after_prefix_resolution_blocks_apply(self):
+        self.prepare()
+        (_, _, snapshot), rows = self.collect()
+        self.add("12345678-9999-1234-1234-123456789abc")
+        with self.assertRaisesRegex(ValueError, "DB IDs changed"):
+            truncation.reset(self.root, {self.job}, rows, snapshot)
+        self.assertEqual(self.row(self.job)["status"], "complete")
+
+    def test_settings_root_helper_used_without_constructing_settings(self):
+        self.prepare()
+        with patch.object(truncation, "default_data_root", return_value=self.root) as default:
+            with contextlib.redirect_stdout(io.StringIO()):
+                self.assertEqual(truncation.main([]), 0)
+            default.assert_called_once_with()
 
 
 if __name__ == "__main__":

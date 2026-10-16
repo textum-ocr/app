@@ -505,6 +505,47 @@ Exit codes: 0 for a completed audit (even with findings) or successful apply,
 1 for an operational/safety failure, 2 for invalid arguments. No real user
 jobs were changed during the implementation tests.
 
+## Offline truncation-log reset
+
+`scripts/reset_jobs_with_final_truncation.py` reads only existing database
+metadata and `log.txt`/`log.txt.N` in the selected data directory. It never
+opens OCR result JSON, integrity sidecars or images. Without `--data-root`,
+it reads the existing platform settings, without creating them.
+
+```sh
+python scripts/reset_jobs_with_final_truncation.py --data-root /path/to/textum-data --dry-run
+```
+
+By default it flags completed pages with final Markdown truncation warnings.
+`--include-md-fallback` also includes nontruncated Markdown summaries;
+`TEXTUM_RESET_INCLUDE_MD_FALLBACK=1` enables that option by default, and
+`--no-include-md-fallback` explicitly disables it. Output contains IDs/counts,
+not OCR text. Logs are heuristic historical evidence, not proof of current
+result contents: rotated-away information and review edits cannot be inferred.
+
+Scoped logs require a unique eight-character job prefix, a matching full ID
+in the page-start path, and an identifiable job-start/page-finish pair.
+Serial legacy unscoped logs are supported; overlapping legacy workers,
+ambiguous prefixes, missing attempt starts and unfinished pages are excluded.
+Review-only reprocessing is excluded outside active job runs, and a later
+identifiable job attempt supersedes earlier warnings. Unattributed event
+counts are reported; zero findings does not certify complete OCR.
+
+Close Textum, review the evidence and select exact full IDs (repeatable):
+
+```sh
+python scripts/reset_jobs_with_final_truncation.py --data-root /path/to/textum-data --apply --app-closed --job-id JOB_ID
+```
+
+Apply transactionally sets only selected flagged rows to pending and clears
+start/end timestamps, error message and result path. Any running job, changed
+logs/selected rows/ID set, unexpected DB trigger or linked DB/log file blocks
+the operation. `--app-closed` is an acknowledgement, not process detection.
+No files are deleted and OCR is not launched. **The next normal worker run
+discards the previous results and edits**, matching the approved restart
+behavior; make a backup first if needed. Exit codes: 0 completed (with or
+without findings), 1 operational/safety failure, 2 invalid arguments.
+
 ## building
 
 building takes a long time due to complex dependency trees and large packages (torch, transformers). nuitka compiles python to C then to native machine code.
