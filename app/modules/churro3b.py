@@ -1,7 +1,7 @@
 """Churro full-page handwritten OCR adapted to refactored schema v2.
 
-W-04 retains the original job-owned model; W-05 owns per-page lifetime and
-W-06 owns automatic CPU retry. No runtime downloads or remote model code.
+Each page owns its recognition model after segmentation; W-06 owns automatic
+CPU retry. No runtime downloads, remote model code or global stream redirection.
 """
 import gc
 from contextlib import ExitStack
@@ -18,6 +18,7 @@ from transformers import AutoModelForImageTextToText, AutoProcessor
 
 from app.utils.gpu_resource_manager import (
     select_model_device, ensure_device_usable, report_cuda_fault, safe_cuda_cleanup,
+    cuda_fault_reason,
 )
 from app.utils.log_context import set_page_id, reset_page_id
 from app.utils.model_lock import acquire_model_lock_with_cancellation
@@ -219,51 +220,86 @@ def _run_churro3b_on_image(image_path, model, processor, prompt, device, dtype,
     except Exception as error:
         report_cuda_fault(error)
         raise
+    finally:
+        # Do not keep page tensors or model arguments in this traceback frame.
+        inputs = generated = new_tokens = None
+        model = processor = None
 
 
-def _process_page_info(page_info, model, processor, prompt, device, dtype,
-                       language, should_stop_check=None):
+def _run_churro_page(info, language, should_stop_check=None):
+    """Own segmentation and a fresh recognition model for exactly one page."""
+    model = processor = segmented = None
+    device = None
+    try:
+        if should_stop_check and should_stop_check():
+            return None
+        # Segmentation owns/releases its detectors before Churro is loaded.
+        segmented = segment_lines_from_path_yolo(
+            image_path=info["image_path"], region_confidence=0.5,
+            line_confidence=0.15, force_cpu=cuda_fault_reason() is not None,
+        )
+        if should_stop_check and should_stop_check():
+            return None
+        if not segmented:
+            with Image.open(info["image_path"]) as image:
+                segmented = [{"bbox": [0, 0, image.width, image.height]}]
+        # Only boxes are needed for whole-page recognition, not detector crops.
+        boxes = [line.get("bbox") for line in segmented]
+        segmented = None
+        loaded = _load_churro3b_model_and_processor(should_stop_check)
+        if loaded is None:
+            return None
+        model, processor, device, dtype = loaded
+        del loaded
+        if should_stop_check and should_stop_check():
+            return None
+        prompt = build_prompt(processor)
+        raw_lines = _run_churro3b_on_image(
+            info["image_path"], model, processor, prompt, device, dtype,
+            should_stop_check,
+        )
+        if raw_lines is None or (should_stop_check and should_stop_check()):
+            return None
+        originals = []
+        line_map = []
+        for idx, text in enumerate(raw_lines):
+            bbox = boxes[idx] if idx < len(boxes) else None
+            valid_box = bbox is not None and len(bbox) == 4
+            originals.append({"line_id": idx, "text": text,
+                              "bbox": list(bbox) if valid_box else []})
+            line_map.append(idx if valid_box else None)
+        result = {
+            "page_id": info["page_id"], "image_path": info["image_path"],
+            "lines": list(raw_lines), "original_annotated": originals,
+            "line_map": line_map, "error": None,
+            "ocr_diagnostics": {"engine": "churro3b", "status": "processed",
+                                "output_kind": "full_transcription"},
+        }
+        result = apply_language_processing(result, language)
+        if should_stop_check and should_stop_check():
+            return None
+        return result
+    except Exception as error:
+        report_cuda_fault(error)
+        raise
+    finally:
+        model = processor = segmented = None
+        gc.collect()
+        if device == "cuda":
+            safe_cuda_cleanup(cuda_empty_cache, cuda_is_available)
+
+
+def _process_page_info(page_info, language, should_stop_check=None):
     results = []
     for index, info in enumerate(page_info, start=1):
         if should_stop_check and should_stop_check():
             return None
         token = set_page_id(str(info["page_id"]))
         try:
-            # Source maps full-page output to detector boxes by line order,
-            # not by recognized content. Never invent boxes for extra lines.
-            segmented = segment_lines_from_path_yolo(
-                image_path=info["image_path"], region_confidence=0.5,
-                line_confidence=0.15, force_cpu=(device == "cpu"),
-            )
-            if should_stop_check and should_stop_check():
+            result = _run_churro_page(info, language, should_stop_check)
+            if result is None:
                 return None
-            if not segmented:
-                with Image.open(info["image_path"]) as image:
-                    segmented = [{"bbox": [0, 0, image.width, image.height]}]
-            raw_lines = _run_churro3b_on_image(
-                info["image_path"], model, processor, prompt, device, dtype,
-                should_stop_check,
-            )
-            if raw_lines is None:
-                return None
-            originals = []
-            line_map = []
-            for idx, text in enumerate(raw_lines):
-                bbox = segmented[idx].get("bbox") if idx < len(segmented) else None
-                originals.append({"line_id": idx, "text": text,
-                                  "bbox": list(bbox) if bbox is not None and len(bbox) == 4 else []})
-                if bbox is not None and len(bbox) == 4:
-                    line_map.append(idx)
-                else:
-                    line_map.append(None)
-            result = {
-                "page_id": info["page_id"], "image_path": info["image_path"],
-                "lines": list(raw_lines), "original_annotated": originals,
-                "line_map": line_map, "error": None,
-                "ocr_diagnostics": {"engine": "churro3b", "status": "processed",
-                                    "output_kind": "full_transcription"},
-            }
-            results.append(apply_language_processing(result, language))
+            results.append(result)
         except Exception as error:
             report_cuda_fault(error)
             raise RuntimeError(
@@ -279,24 +315,7 @@ def _run_preprocessed(processed_paths, double_pages, language, should_stop_check
     if should_stop_check and should_stop_check():
         return None
     page_info = add_page_identifiers(processed_paths, double_pages)
-    if not page_info:
-        return []
-    loaded = _load_churro3b_model_and_processor(should_stop_check)
-    if loaded is None:
-        return None
-    model, processor, device, dtype = loaded
-    del loaded
-    try:
-        if should_stop_check and should_stop_check():
-            return None
-        prompt = build_prompt(processor)
-        return _process_page_info(page_info, model, processor, prompt, device,
-                                  dtype, language, should_stop_check)
-    finally:
-        model = processor = None
-        gc.collect()
-        if device == "cuda":
-            safe_cuda_cleanup(cuda_empty_cache, cuda_is_available)
+    return _process_page_info(page_info, language, should_stop_check)
 
 
 def run_churro3b_single_image(image_path, output_dir, page_num=1, language="Unset",

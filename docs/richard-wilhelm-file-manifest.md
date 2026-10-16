@@ -1,5 +1,13 @@
 # Richard–Wilhelm integration: proposed file manifest
 
+## W-05 implementation and verification, 2026-10-16
+
+Implemented Wilhelm's `ed67362c073f1ebdb48de4672d8fe1f410407344` per-page lifetime separately from its CPU-retry changes (W-06). Every processed page now segments first, keeps only detector boxes, then owns a fresh Churro model/processor/prompt. Recognition tensors and model arguments are cleared in the inference helper; the page owner releases references and collects before GPU-only, poison-guarded cache cleanup and the next segmentation. No process-wide stream redirection, GPU-to-CPU model transfer or retry loop is introduced. Cancellation after segmentation/load/prompt/inputs/generation/decode or during lock wait discards the run rather than returning a successful prefix; native inference itself is not interrupted. Prompts/parser/generation options, bfloat16 dtype, page identity/order, raw boxes/maps and editable language marking are unchanged.
+
+All 412 candidate-stack unittest cases pass (400 previous + 12 lifecycle methods). Weak-reference/cyclic-object tests use plain factories, not Mock call histories that retain models: all three input routes release models/processors, generated tensors/views and detector crops before the next page; normal CUDA cleanup observes released references. Tests also cover cancellation at boundaries including final-page decode, partial processor-load and prompt failures, original-error preservation when cache cleanup fails, no post-poison cleanup/query, and stream identity. The baseline development stack passes all 34 focused Churro cases with its one existing Transformers-5 tiny-model probe skipped. Existing actual tiny native Qwen CPU loading/inference, worker persistence/failure, review/Done/export and source-option checks stay green on the candidate stack. AST/whitespace checks pass. Logs: `/tmp/textum-w05-suite.log`, `/tmp/textum-w05-baseline.log`.
+
+Changed only the existing Churro engine/test, README and five integration docs; no new path, model/fixture download, settings/DB/schema/dependency/postprocessing/UI edits, pickle or historical assets. Development packages remain unchanged. Weak references establish Python ownership, not actual hardware VRAM release. Error tracebacks from third-party inference may retain objects until unwinding; no early-release guarantee is claimed for those frames. Real pretrained quality/completeness, CUDA/Windows/native UI/Nuitka offline packaging and Churro licensing TODO remain open. W-04 is `3564627`; find this commit via `Semantic-ID: W-05` in its body. Next: W-06 full-page CUDA/OOM CPU retry.
+
 ## W-04 implementation and verification, 2026-10-14
 
 W-04 creates only the already-proposed engine and two test paths:

@@ -1,5 +1,6 @@
 """W-04 Churro contracts with generated images and offline inference doubles."""
 import copy
+import gc
 import importlib
 import os
 from pathlib import Path
@@ -7,6 +8,7 @@ import sys
 import tempfile
 from types import SimpleNamespace
 import unittest
+import weakref
 from unittest.mock import Mock, patch
 
 from PIL import Image
@@ -143,14 +145,13 @@ class ChurroTests(unittest.TestCase):
             {"line_id": 2, "text": "extra", "bbox": []}])
         self.assertEqual(result[0]["line_map"], [0, 1, None])
         self.assertEqual(result[0]["ocr_diagnostics"]["engine"], "churro3b")
-        # W-04 job lifetime; W-05 will deliberately change this assertion.
-        self.assertEqual(self.construct.call_count, 1)
+        # W-05: a fresh recognition load for each processed page.
+        self.assertEqual(self.construct.call_count, 2)
         self.assertEqual(self.model.generate.call_count, 2)
 
     def test_no_detected_lines_uses_one_real_full_page_box_not_fabricated_extra_boxes(self):
         self.segment.return_value = []
-        result = self.churro._process_page_info(self.pages[:1], self.model, self.processor,
-            "formatted prompt", "cpu", torch.bfloat16, "Unset")
+        result = self.churro._process_page_info(self.pages[:1], "Unset")
         self.assertEqual(result[0]["original_annotated"][0]["bbox"], [0, 0, 24, 16])
         self.assertEqual(result[0]["line_map"], [0, None, None])
 
@@ -214,16 +215,14 @@ class ChurroTests(unittest.TestCase):
         for stop in (lambda: self.segment.called, lambda: self.model.generate.called):
             self.segment.reset_mock()
             self.model.generate.reset_mock()
-            self.assertIsNone(self.churro._process_page_info(self.pages, self.model, self.processor,
-                "formatted prompt", "cpu", torch.bfloat16, "Unset", stop))
+            self.assertIsNone(self.churro._process_page_info(self.pages, "Unset", stop))
 
     def test_non_cuda_page_failure_aborts_and_restores_log_context(self):
         self.model.generate.side_effect = [torch.tensor([[9, 8, 1, 2]]), ValueError("decode failed")]
         token = log_context.set_page_id("outer")
         try:
             with self.assertRaisesRegex(RuntimeError, "page 2/2 page_id=1.2.*decode failed") as error:
-                self.churro._process_page_info(self.pages, self.model, self.processor,
-                    "formatted prompt", "cpu", torch.bfloat16, "Unset")
+                self.churro._process_page_info(self.pages, "Unset")
             self.assertIsInstance(error.exception.__cause__, ValueError)
             self.assertEqual(log_context._page_id_var.get(), "outer")
         finally:
@@ -303,8 +302,7 @@ class ChurroTests(unittest.TestCase):
             from qframelesswindow.mac import MacFramelessWindowBase
             self.enterContext(patch.object(MacFramelessWindowBase, "updateFrameless"))
             self.enterContext(patch.object(MacFramelessWindowBase, "setSystemTitleBarButtonVisible"))
-        page = self.churro._process_page_info(self.pages[:1], self.model, self.processor,
-            "formatted prompt", "cpu", torch.bfloat16, "Unset")[0]
+        page = self.churro._process_page_info(self.pages[:1], "Unset")[0]
         page.pop("error")
         page["done"] = False
         path = str(Path(self.directory) / "review.json")
@@ -400,6 +398,208 @@ class ChurroTests(unittest.TestCase):
                 self.churro.build_prompt(restored_processor), "cpu", torch.bfloat16)
         self.assertIsInstance(lines, list)
         self.assertEqual(next(restored_model.parameters()).dtype, torch.bfloat16)
+
+
+class ChurroPageLifetimeTests(unittest.TestCase):
+    """Plain factories avoid Mock histories retaining inference objects."""
+    setUpClass = ChurroTests.__dict__["setUpClass"]
+    process_image = ChurroTests.process_image
+
+    def setUp(self):
+        ChurroTests.setUp(self)
+        self.refs = []
+        self.events = []
+        self.device = "cpu"
+        self.stop_after = None
+        self.failure = None
+        owner = self
+
+        class Model:
+            def __init__(self):
+                self.cycle = self
+
+            def eval(self):
+                return self
+
+            def generate(self, **kwargs):
+                owner.events.append("generate")
+                if owner.failure:
+                    raise owner.failure
+                value = torch.tensor([[9, 8, 1, 2]])
+                owner.refs.append(weakref.ref(value))
+                return value
+
+        class Processor:
+            def __init__(self):
+                self.cycle = self
+                self.tokenizer = SimpleNamespace(eos_token_id=2, pad_token_id=0)
+
+            def apply_chat_template(self, *args, **kwargs):
+                owner.events.append("prompt")
+                return "formatted prompt"
+
+            def __call__(self, **kwargs):
+                owner.events.append("inputs")
+                value = Inputs(input_ids=torch.tensor([[9, 8]]))
+                owner.refs.append(weakref.ref(value))
+                return value
+
+            def batch_decode(self, value, **kwargs):
+                owner.events.append("decode")
+                owner.refs.append(weakref.ref(value))
+                return ["<output>raw alpha\nextra</output>"]
+
+        def make_model(*args, **kwargs):
+            self.assert_released()
+            self.events.append("load")
+            item = Model()
+            self.refs.append(weakref.ref(item))
+            return item
+
+        def make_processor(*args, **kwargs):
+            self.events.append("processor")
+            item = Processor()
+            self.refs.append(weakref.ref(item))
+            return item
+
+        def segment(**kwargs):
+            self.assert_released()
+            self.events.append("segment")
+            crop = torch.ones((2, 3))
+            self.refs.append(weakref.ref(crop))
+            return [{"bbox": [1, 2, 20, 7], "line_image": crop}]
+
+        def cleanup():
+            self.assert_released()
+            self.events.append("cache")
+
+        self.enterContext(patch.object(self.churro.AutoModelForImageTextToText, "from_pretrained", new=make_model))
+        self.enterContext(patch.object(self.churro.AutoProcessor, "from_pretrained", new=make_processor))
+        self.enterContext(patch.object(self.churro, "segment_lines_from_path_yolo", new=segment))
+        self.enterContext(patch.object(self.churro, "cuda_empty_cache", new=cleanup))
+        self.enterContext(patch.object(self.churro, "select_model_device", new=lambda *a, **kw: (self.device, None)))
+
+    def assert_released(self):
+        self.assertTrue(all(ref() is None for ref in self.refs), "Previous page/crop/tensor still retained")
+
+    def process(self, stop=None):
+        return self.churro._process_page_info(self.pages, "Unset", stop)
+
+    def test_all_modes_segment_then_load_release_each_page(self):
+        for entry, prep in (("run_churro3b_single_image", "preprocess_single_image"),
+                            ("run_churro3b_image_folder", "preprocess_image_folder"),
+                            ("run_churro3b_pdf", "preprocess_pdf_file")):
+            self.events.clear()
+            with patch.object(self.churro, prep, return_value=[self.path] * 2), \
+                 patch.object(self.churro, "add_page_identifiers", return_value=self.pages):
+                result = getattr(self.churro, entry)(self.path, self.directory, double_pages=True)
+            self.assertEqual([p["page_id"] for p in result], ["1.1", "1.2"])
+            self.assertEqual(self.events, ["segment", "load", "processor", "prompt", "inputs", "generate", "decode"] * 2)
+            self.assert_released()
+        self.cuda_query.assert_not_called()
+
+    def test_cuda_releases_models_and_tensors_before_cache_and_next_segmentation(self):
+        self.device = "cuda"
+        result = self.process()
+        self.assertEqual(len(result), 2)
+        self.assertEqual(self.events, ["segment", "load", "processor", "prompt", "inputs", "generate", "decode", "cache"] * 2)
+        self.assert_released()
+
+    def test_cancel_after_load_prompt_inputs_generation_decode_releases_and_stops(self):
+        for boundary in ("load", "prompt", "inputs", "generate", "decode"):
+            self.events.clear()
+            result = self.process(lambda: boundary in self.events)
+            self.assertIsNone(result)
+            self.assertEqual(self.events.count("segment"), 1)
+            self.assert_released()
+
+    def test_non_cuda_error_releases_after_unwind_without_partial_success(self):
+        self.failure = ValueError("generation failed")
+        try:
+            self.process()
+        except RuntimeError as error:
+            self.assertIn("page_id=1.1", str(error))
+        else:
+            self.fail("Expected page failure")
+        self.failure = None  # Do not retain the deliberately reused exception.
+        gc.collect()
+        self.assert_released()
+        self.assertEqual(self.events.count("load"), 1)
+
+    def test_poison_skips_cuda_cleanup_and_queries(self):
+        self.device = "cuda"
+        self.failure = RuntimeError("CUDA error: illegal memory access")
+        with self.assertRaisesRegex(RuntimeError, "page_id=1.1"):
+            self.process()
+        self.assertIsNotNone(resources.cuda_fault_reason())
+        self.assertNotIn("cache", self.events)
+        self.cuda_query.assert_not_called()
+        self.failure = None
+        gc.collect()
+        self.assert_released()
+
+    def test_no_global_stream_mutation(self):
+        stdout, stderr = sys.stdout, sys.stderr
+        self.process()
+        self.assertIs(sys.stdout, stdout)
+        self.assertIs(sys.stderr, stderr)
+
+    def test_cancel_after_segmentation_prevents_loading(self):
+        self.assertIsNone(self.process(lambda: "segment" in self.events))
+        self.assertEqual(self.events, ["segment"])
+        self.assert_released()
+
+    def test_cancelled_lock_wait_does_not_construct_or_return_partial_pages(self):
+        self.churro._model_load_lock.acquire()
+        calls = []
+        def stop():
+            calls.append(1)
+            return len(calls) >= 5
+        try:
+            self.assertIsNone(self.process(stop))
+        finally:
+            self.churro._model_load_lock.release()
+        self.assertNotIn("load", self.events)
+        self.assert_released()
+
+    def test_partial_processor_load_failure_releases_model_after_unwind(self):
+        def fail(*args, **kwargs):
+            raise ValueError("partial processor load failed")
+        with patch.object(self.churro.AutoProcessor, "from_pretrained", new=fail):
+            with self.assertRaisesRegex(RuntimeError, "partial processor load failed"):
+                self.process()
+        gc.collect()
+        self.assert_released()
+        self.assertEqual(self.events.count("load"), 1)
+        self.assertTrue(self.churro._model_load_lock.acquire(blocking=False))
+        self.churro._model_load_lock.release()
+
+    def test_prompt_failure_still_releases_page_model(self):
+        def fail(*args):
+            raise ValueError("template failed")
+        with patch.object(self.churro, "build_prompt", new=fail):
+            with self.assertRaisesRegex(RuntimeError, "template failed"):
+                self.process()
+        gc.collect()
+        self.assert_released()
+
+    def test_cache_failure_does_not_replace_success_or_original_ocr_failure(self):
+        self.device = "cuda"
+        def fail():
+            raise RuntimeError("cache failed")
+        with patch.object(self.churro, "cuda_empty_cache", new=fail):
+            self.assertEqual(len(self.process()), 2)
+            self.failure = ValueError("original OCR failure")
+            with self.assertRaisesRegex(RuntimeError, "original OCR failure"):
+                self.process()
+        self.failure = None
+        gc.collect()
+        self.assert_released()
+
+    def test_cancel_after_last_page_decode_does_not_return_success(self):
+        self.pages = self.pages[:1]
+        self.assertIsNone(self.process(lambda: "decode" in self.events))
+        self.assert_released()
 
 
 if __name__ == "__main__":

@@ -157,10 +157,14 @@ affects only editable lines. Rotation, page splitting, review/Done state and
 export use the existing schema-v2 pipeline. Parser cleanup retains the source
 tag/entity handling, including its deletion/addition behavior.
 
-The initial W-04 engine keeps a job-owned model and source bfloat16 dtype on CPU
-and CUDA. Per-page model lifetime (W-05) and automatic CPU page retry (W-06)
-are still pending; unrecovered errors fail the job without saving a partial
-result. Cancellation is checked between preprocessing/load/segmentation/
+Churro loads a fresh model/processor after YOLO segmentation for each page,
+then releases recognition references and tensors before the next page. Detector
+crops are discarded once their boxes are extracted. Source bfloat16 dtype is
+retained on CPU and CUDA. CUDA cache cleanup is GPU-only and poison-guarded;
+CPU paths do not query CUDA for cleanup. Tracebacks may retain failed inference
+objects until exception unwinding; actual hardware VRAM release is unverified.
+Automatic CPU page retry (W-06) is still pending; unrecovered errors fail the
+job without saving a partial result. Cancellation is checked between preprocessing/load/segmentation/
 generation boundaries, not by interrupting native inference. Loads are local
 only with remote code disabled; no process-wide output-stream filtering is used.
 Tiny generated-model CPU checks pass, but pretrained Churro quality, generation
