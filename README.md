@@ -462,6 +462,49 @@ recognized phrase such as "recognition error" is ordinary text, not an error sig
 - files: `yolov9-lines.pt`, `yolov9-regions.pt`
 - size: ~120MB each
 
+## Offline broken-result audit
+
+`scripts/audit_broken_jobs.py` reads an existing `jobs.db` and its recorded,
+canonical result files. It audits schema-v2 structure/active errors and the
+source tool's error-text signatures; recognized legacy `text` inputs can also
+be inspected without migrating or restoring legacy app support. Error-like
+text is a **heuristic**, not proof of corruption. Missing/unrecorded result
+files are skipped, as in Richard's source, not claimed as detected failures.
+
+```sh
+python scripts/audit_broken_jobs.py --data-root /path/to/textum-data
+```
+
+Without `--data-root`, the script reads existing platform settings without
+creating them. Audit opens SQLite read-only, creates no schema, and does not
+automatically write a report. `--report /path/to/new-report.json` explicitly
+writes a new report (including up to 220 characters of OCR per finding); treat
+that report as sensitive. Existing files and database/settings/artifact paths
+cannot be overwritten by the report.
+
+Close Textum and review the findings before applying changes. Select explicit
+IDs with repeatable `--job-id`; the following quarantines that job's canonical
+JSON, integrity sidecar and processed-image directory, then marks it error:
+
+```sh
+python scripts/audit_broken_jobs.py --data-root /path/to/textum-data --apply --app-closed --job-id JOB_ID
+```
+
+`--app-closed` is your acknowledgement, not proof that no worker remains alive;
+any DB row still marked running blocks the operation. `--requeue` additionally
+sets selected jobs pending; it never launches OCR. `--purge` instead permanently
+removes staged artifacts, including prior results/edits, after the DB commit.
+Both options require `--apply`. Quarantine uses unique directories under
+`quarantine_corrupt_jobs/` and does not replace earlier backups. Linked paths,
+source overlap, changed rows/artifacts and invalid IDs are refused. Moves must
+stay on the same filesystem. File moves and DB commits are not one atomic
+transaction: pre-commit failures attempt restoration, while a failed purge can
+leave committed DB changes and remaining quarantine artifacts for recovery.
+
+Exit codes: 0 for a completed audit (even with findings) or successful apply,
+1 for an operational/safety failure, 2 for invalid arguments. No real user
+jobs were changed during the implementation tests.
+
 ## building
 
 building takes a long time due to complex dependency trees and large packages (torch, transformers). nuitka compiles python to C then to native machine code.
