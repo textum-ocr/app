@@ -77,6 +77,15 @@ collects revisit decisions, model-hosting work and verification/release gates.
 
 ## Outstanding verification and delivery gates
 
+- [ ] **R-23 — run both generated-input Kosmos smoke CLIs with real local weights.**
+  The scripts are implemented; automated contract tests mock OCR and are not
+  inference evidence. Follow the README manual commands in supported CPU/CUDA
+  environments, retain summaries and record versions/devices/timings. A dense
+  run that does not reproduce truncation exits 2 (inconclusive), not a pass.
+  Default recovery comparison requires full transcription; explicitly selected
+  Markdown summary/partial output must remain labeled and must not be counted
+  as full-transcription parity. No real-model run was performed during R-23.
+
 - [ ] **Real-model OCR parity.** Run representative image/folder/PDF documents
   through Kosmos, TrOCR, YOLO and, after implementation, Churro. Check normal,
   split/rotated, blank, long/truncated and repeated-region pages; text, boxes,

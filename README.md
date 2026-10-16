@@ -581,6 +581,53 @@ Linked sidecars/jobs directories and concurrent sidecar replacement are
 refused. Exit codes preserve the source: 0 summary generated, 2 no valid
 matching records (also invalid arguments), 1 operational/safety failure.
 
+## Manual generated-input Kosmos smoke probes
+
+Close Textum and run these explicitly in the intended model environment.
+They can be slow and consume substantial RAM/VRAM. No inference runs on import,
+`--help`, or automatic test discovery. `--run-model` acknowledges the manual
+run; weights must already exist in the normal local resources directory.
+
+```sh
+python scripts/smoke_kosmos_synth.py --run-model
+python scripts/smoke_kosmos_truncation_recovery.py --run-model --pages 2
+```
+
+Both generate non-sensitive inputs and retain artifacts in a newly allocated
+OS temporary directory, printed at startup. `--output-dir /path/to/NEW-dir`
+instead selects a new directory with an existing parent; existing paths are
+never reused/overwritten. `--font /path/to/font.ttf` selects a local font.
+No installed settings/jobs are read or changed, and no downloads are attempted.
+Run each CLI as its own process: controlled flags are process-wide, temporarily
+overridden and restored, not an API for concurrent application workers.
+
+The image probe requires one nonempty valid schema-v2 page, no active error or
+summary/partial output, and recognition of the generated “Hello World 123”
+reference phrase. Its `result_summary.json` contains counts, not OCR text.
+Successful runs also retain schema-v2 `result.json` and its integrity sidecar
+in the new artifact directory (inside each off/on directory for PDF attempts).
+These results contain only OCR of the generated non-sensitive input.
+This narrow sanity check is not a quality/completeness benchmark.
+
+The dense-PDF probe runs identical generated pages in separate off/on output
+directories. Recovery is explicitly `0` then `1` (unsetting it would now leave
+it enabled). Screening/preflight skips are disabled to exercise OCR. Default
+comparison requires full output, keeps Markdown fallback off and full-result
+enforcement on. `--allow-md-summary` explicitly enables the source optional
+summary/partial path only in recovery-on; summary/partial page counts are
+reported as such, **not full transcriptions**. Inference uses current local-only
+loaders with Hugging Face/Transformers offline flags set. No generation budget
+or production OCR behavior is patched to manufacture a successful comparison.
+
+`summary.json` records both attempts and their conclusion. Exit 0 requires a
+recognized truncation failure with recovery off, valid complete page coverage
+with recovery on, and successful tiling/summary recovery evidence. Exit 2 means
+the input did not reproduce truncation (inconclusive, **not a pass**), or invalid
+arguments; exit 1 means failure. The simple probe uses 0 for pass, 1 for failure,
+2 for invalid arguments. Synthetic input may not trigger truncation on every
+model/environment. Mocked CLI tests do not establish real pretrained quality,
+CUDA behavior or successful recovery; record actual manual results separately.
+
 ## building
 
 building takes a long time due to complex dependency trees and large packages (torch, transformers). nuitka compiles python to C then to native machine code.
