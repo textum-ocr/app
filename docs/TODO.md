@@ -1,11 +1,23 @@
 # Integration TODOs
 
-Updated 2026-10-14. Outstanding follow-ups, not evidence that checks passed.
+Updated 2026-10-16. Outstanding follow-ups, not evidence that checks passed.
 The remaining implementation sequence is tracked in the
 [semantic inventory](richard-wilhelm-semantic-inventory.md); this document
 collects revisit decisions, model-hosting work and verification/release gates.
 
 ## Existing `[REVISIT]` commits
+
+- [ ] **W-06 — revisit optional expandable-segments tuning after benchmarking.**
+  Locate the owning `[REVISIT]` commit via `Semantic-ID: W-06` in its body.
+  User decision: leave `PYTORCH_CUDA_ALLOC_CONF=expandable_segments:True` off
+  by default; do not replace explicit user allocator settings. Wilhelm's
+  attempted global default is deliberately not restored. Benchmark supported
+  Linux CUDA builds with representative varying-page workloads: OOM rate,
+  allocated/reserved memory and elapsed time, in fresh on/off processes.
+  Verify build/platform support before considering a default change; standard
+  PyTorch 2.8 Windows builds do not implement this feature. This is independent
+  of working CPU recovery and cannot fix insufficient VRAM or CUDA poisoning.
+  See the [source-backed assessment](richard-wilhelm-decision-context.md).
 
 - [ ] **R-13 — revisit the optional Markdown fallback's summary prompt.**
   Commit: `10d7a90` (`Semantic-ID: R-13`). Richard's prompt explicitly asks

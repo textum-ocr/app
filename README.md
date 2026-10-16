@@ -163,12 +163,38 @@ crops are discarded once their boxes are extracted. Source bfloat16 dtype is
 retained on CPU and CUDA. CUDA cache cleanup is GPU-only and poison-guarded;
 CPU paths do not query CUDA for cleanup. Tracebacks may retain failed inference
 objects until exception unwinding; actual hardware VRAM release is unverified.
-Automatic CPU page retry (W-06) is still pending; unrecovered errors fail the
-job without saving a partial result. Cancellation is checked between preprocessing/load/segmentation/
+After a CUDA error or OOM, Churro retries the complete page once with fresh CPU
+segmentation and recognition, retaining page identity and CPU-generated boxes.
+The rest of that job stays on CPU; successful retry is recorded separately from
+an active error. A failed CPU retry reports both reasons and fails the job,
+without saving a partial result. Ordinary non-CUDA and already-CPU recognition/
+load failures do not trigger another attempt. OOM alone does not force later
+jobs onto CPU; poisoned CUDA retains the process CPU latch and restart notice.
+Cancellation is checked between preprocessing/load/segmentation/
 generation boundaries, not by interrupting native inference. Loads are local
 only with remote code disabled; no process-wide output-stream filtering is used.
 Tiny generated-model CPU checks pass, but pretrained Churro quality, generation
 completeness, CUDA/Windows and packaged offline behavior remain unverified.
+
+### Optional CUDA allocator tuning
+
+Textum does **not** enable `PYTORCH_CUDA_ALLOC_CONF=expandable_segments:True`
+automatically. This is separate from CPU recovery. The experimental allocation
+strategy may help fragmentation on supported Linux CUDA builds; its benefit for
+Textum is unmeasured, and standard PyTorch 2.8 Windows builds do not support it.
+See the [allocator decision](docs/richard-wilhelm-decision-context.md) and
+[benchmark TODO](docs/TODO.md). Existing user allocator settings are untouched.
+For an explicit supported-Linux experiment, set it before launching, for example:
+
+```sh
+env PYTORCH_CUDA_ALLOC_CONF=expandable_segments:True python textum.py
+```
+
+This example replaces the variable for that process; if you already use other
+allocator options, review/combine them deliberately. It cannot create extra VRAM
+or recover a poisoned CUDA context. Compare against an unset variable or
+`expandable_segments:False` in a fresh process; do not change defaults without
+measurements and platform validation.
 
 ### PDF render budget
 

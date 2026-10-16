@@ -161,7 +161,7 @@ def is_cuda_error(error: Exception | str) -> bool:
                 isinstance(error, getattr(torch, "AcceleratorError", ()))):
             return True
         message = str(error).lower()
-        if any(signature in message for signature in (
+        if ("out of memory" in message and "cuda" in message) or any(signature in message for signature in (
             "cuda error", "cuda runtime error", "cuda out of memory", "torch.acceleratorerror",
             "cublas_status", "cudnn_status",
         )):

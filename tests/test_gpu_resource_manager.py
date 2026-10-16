@@ -553,6 +553,14 @@ class CUDAFaultPolicyTests(unittest.TestCase):
                 self.assertFalse(resources.report_cuda_fault(RuntimeError(message)))
                 self.assertIsNone(resources.cuda_fault_reason())
 
+    def test_cuda_oom_word_order_and_typed_oom_are_retryable_not_poison(self):
+        for error in (RuntimeError("out of memory on CUDA device"),
+                      RuntimeError("CUDA allocation failed: out of memory"),
+                      resources.torch.OutOfMemoryError("allocation failed")):
+            self.assertTrue(resources.is_cuda_error(error))
+            self.assertFalse(resources.report_cuda_fault(error))
+        self.assertFalse(resources.is_cuda_error(RuntimeError("CPU allocator out of memory")))
+
     def test_classifier_preserves_wrapped_cause_and_handles_cycles(self):
         outer = RuntimeError("page failed")
         outer.__cause__ = RuntimeError("CUDA error: device-side assert triggered")

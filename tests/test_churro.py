@@ -228,14 +228,14 @@ class ChurroTests(unittest.TestCase):
         finally:
             log_context.reset_page_id(token)
 
-    def test_poison_fault_latches_before_cleanup_and_no_retry_is_pretended(self):
-        self.policy.return_value = ("cuda", None)
+    def test_poison_fault_latches_before_cleanup_and_failed_cpu_retry_stays_error(self):
+        self.policy.side_effect = lambda *a, **kw: ("cpu" if kw.get("force_cpu") else "cuda", None)
         self.model.generate.side_effect = RuntimeError("CUDA error: device-side assert triggered")
         with patch.object(self.churro, "add_page_identifiers", return_value=self.pages):
             with self.assertRaisesRegex(RuntimeError, "page_id=1.1"):
                 self.run_pages()
         self.assertIsNotNone(resources.cuda_fault_reason())
-        self.assertEqual(self.construct.call_count, 1)
+        self.assertEqual(self.construct.call_count, 2)
         self.cache.assert_not_called()
         self.cuda_query.assert_not_called()
 
@@ -412,6 +412,7 @@ class ChurroPageLifetimeTests(unittest.TestCase):
         self.device = "cpu"
         self.stop_after = None
         self.failure = None
+        self.fail_once = False
         owner = self
 
         class Model:
@@ -424,7 +425,10 @@ class ChurroPageLifetimeTests(unittest.TestCase):
             def generate(self, **kwargs):
                 owner.events.append("generate")
                 if owner.failure:
-                    raise owner.failure
+                    error = owner.failure
+                    if owner.fail_once:
+                        owner.failure = None
+                    raise error
                 value = torch.tensor([[9, 8, 1, 2]])
                 owner.refs.append(weakref.ref(value))
                 return value
@@ -477,7 +481,8 @@ class ChurroPageLifetimeTests(unittest.TestCase):
         self.enterContext(patch.object(self.churro.AutoProcessor, "from_pretrained", new=make_processor))
         self.enterContext(patch.object(self.churro, "segment_lines_from_path_yolo", new=segment))
         self.enterContext(patch.object(self.churro, "cuda_empty_cache", new=cleanup))
-        self.enterContext(patch.object(self.churro, "select_model_device", new=lambda *a, **kw: (self.device, None)))
+        self.enterContext(patch.object(self.churro, "select_model_device", new=lambda *a, **kw:
+            ("cpu" if kw.get("force_cpu") or resources.cuda_fault_reason() else self.device, None)))
 
     def assert_released(self):
         self.assertTrue(all(ref() is None for ref in self.refs), "Previous page/crop/tensor still retained")
@@ -529,8 +534,10 @@ class ChurroPageLifetimeTests(unittest.TestCase):
     def test_poison_skips_cuda_cleanup_and_queries(self):
         self.device = "cuda"
         self.failure = RuntimeError("CUDA error: illegal memory access")
-        with self.assertRaisesRegex(RuntimeError, "page_id=1.1"):
-            self.process()
+        self.fail_once = True
+        result = self.process()
+        self.assertEqual(len(result), 2)
+        self.assertEqual(result[0]["ocr_diagnostics"]["recovery_events"][0]["device"], "cpu")
         self.assertIsNotNone(resources.cuda_fault_reason())
         self.assertNotIn("cache", self.events)
         self.cuda_query.assert_not_called()
@@ -600,6 +607,225 @@ class ChurroPageLifetimeTests(unittest.TestCase):
         self.pages = self.pages[:1]
         self.assertIsNone(self.process(lambda: "decode" in self.events))
         self.assert_released()
+
+
+class ChurroRetryTests(unittest.TestCase):
+    setUpClass = ChurroTests.__dict__["setUpClass"]
+    process_image = ChurroTests.process_image
+
+    def setUp(self):
+        ChurroTests.setUp(self)
+        self.policy.side_effect = lambda *a, **kw: ("cpu" if kw.get("force_cpu") else "cuda", None)
+
+    def process(self, stop=None):
+        return self.churro._process_page_info(self.pages, "Unset", stop)
+
+    def oom_then_success(self):
+        self.model.generate.side_effect = [RuntimeError("CUDA out of memory"),
+            torch.tensor([[9, 8, 1, 2]]), torch.tensor([[9, 8, 1, 2]])]
+
+    def test_oom_retries_full_pipeline_once_and_keeps_rest_of_job_cpu(self):
+        self.oom_then_success()
+        self.segment.side_effect = [[{"bbox": [1, 1, 2, 2]}],
+                                    [{"bbox": [2, 3, 20, 15]}], [{"bbox": [3, 4, 21, 16]}]]
+        result = self.process()
+        self.assertEqual([p["page_id"] for p in result], ["1.1", "1.2"])
+        self.assertEqual(result[0]["original_annotated"][0]["bbox"], [2, 3, 20, 15])
+        self.assertEqual(result[0]["line_map"], [0, None, None])
+        self.assertEqual([c.kwargs["force_cpu"] for c in self.segment.call_args_list], [False, True, True])
+        self.assertEqual([c.kwargs["device_map"] for c in self.construct.call_args_list], ["cuda", "cpu", "cpu"])
+        self.assertIsNone(resources.cuda_fault_reason())
+        self.assertIsNone(result[0]["error"])
+        self.assertEqual(result[0]["ocr_diagnostics"]["recovery_events"], [
+            {"kind": "cpu_retry", "reason": "CUDA out of memory", "device": "cpu", "succeeded": True}])
+        self.assertNotIn("recovery_events", result[1]["ocr_diagnostics"])
+
+    def test_later_job_can_use_gpu_after_oom(self):
+        self.oom_then_success()
+        self.process()
+        self.model.generate.side_effect = None
+        self.process()
+        self.assertEqual(self.construct.call_args.kwargs["device_map"], "cuda")
+
+    def test_segmentation_cuda_error_retries_with_fresh_cpu_boxes(self):
+        self.segment.side_effect = [RuntimeError("CUDA out of memory"), [{"bbox": [1, 2, 20, 15]}], []]
+        result = self.process()
+        self.assertEqual(result[0]["original_annotated"][0]["bbox"], [1, 2, 20, 15])
+        self.assertEqual(self.construct.call_count, 2)
+        self.assertEqual([c.kwargs["force_cpu"] for c in self.segment.call_args_list], [False, True, True])
+
+    def test_model_load_cuda_failure_retries_cpu(self):
+        self.construct.side_effect = [RuntimeError("CUDA out of memory"), self.model, self.model]
+        result = self.process()
+        self.assertEqual(result[0]["ocr_diagnostics"]["recovery_events"][0]["kind"], "cpu_retry")
+        self.assertEqual(self.construct.call_args_list[1].kwargs["device_map"], "cpu")
+
+    def test_processor_load_cuda_failure_retries_cpu(self):
+        self.processor_load.side_effect = [RuntimeError("CUDA error: launch failure"), self.processor, self.processor]
+        self.assertEqual(len(self.process()), 2)
+        self.assertEqual(self.construct.call_count, 3)
+
+    def test_decode_cuda_failure_retries_cpu(self):
+        self.processor.batch_decode.side_effect = [RuntimeError("CUDA out of memory"), [self.prediction], [self.prediction]]
+        self.assertEqual(len(self.process()), 2)
+        self.assertEqual(self.model.generate.call_count, 3)
+
+    def test_failed_cpu_retry_reports_both_reasons_without_third_attempt(self):
+        self.model.generate.side_effect = [RuntimeError("CUDA out of memory"), ValueError("CPU failed")]
+        with self.assertRaisesRegex(RuntimeError, "page_id=1.1.*CPU retry failed.*CUDA out of memory.*CPU failed"):
+            self.process()
+        self.assertEqual(self.construct.call_count, 2)
+
+    def test_preflight_cpu_inference_failure_does_not_retry(self):
+        self.policy.side_effect = None
+        self.policy.return_value = ("cpu", "No CUDA available")
+        self.model.generate.side_effect = RuntimeError("CUDA out of memory")
+        with self.assertRaisesRegex(RuntimeError, "page_id=1.1"):
+            self.process()
+        self.assertEqual(self.construct.call_count, 1)
+        self.cuda_query.assert_not_called()
+
+    def test_preflight_cpu_load_failure_does_not_retry(self):
+        self.policy.side_effect = None
+        self.policy.return_value = ("cpu", "No CUDA available")
+        self.construct.side_effect = RuntimeError("CUDA out of memory")
+        with self.assertRaisesRegex(RuntimeError, "page_id=1.1"):
+            self.process()
+        self.assertEqual(self.construct.call_count, 1)
+
+    def test_non_cuda_failure_is_not_retried(self):
+        self.model.generate.side_effect = ValueError("bad document")
+        with self.assertRaisesRegex(RuntimeError, "bad document"):
+            self.process()
+        self.assertEqual(self.construct.call_count, 1)
+
+    def test_cancel_before_cpu_retry_does_not_construct_cpu_model(self):
+        self.oom_then_success()
+        result = self.process(lambda: self.model.generate.called)
+        self.assertIsNone(result)
+        self.assertEqual(self.construct.call_count, 1)
+
+    def test_cancel_during_cpu_generation_does_not_return_partial_success(self):
+        self.oom_then_success()
+        self.assertIsNone(self.process(lambda: self.model.generate.call_count >= 2))
+        self.assertEqual(self.construct.call_count, 2)
+
+    def test_force_cpu_loader_bypasses_gpu_queries_and_emits_scoped_notice(self):
+        events = []
+        with resources.cpu_fallback_notifications(lambda *a: events.append(a)), \
+             patch.object(self.churro, "select_model_device", new=resources.select_model_device), \
+             patch.object(resources.torch.cuda, "is_available", side_effect=AssertionError("GPU query")):
+            loaded = self.churro._load_churro3b_model_and_processor(force_cpu=True)
+        self.assertEqual(loaded[2:], ("cpu", torch.bfloat16))
+        self.assertEqual(events, [("churro3b", "Forced CPU mode for retry")])
+        self.cuda_query.assert_not_called()
+
+    def test_actual_workers_all_modes_save_recovery_events_and_boxes(self):
+        for input_type, prep in (("single_image", "preprocess_single_image"),
+                                  ("folder", "preprocess_image_folder"), ("pdf", "preprocess_pdf_file")):
+            self.oom_then_success()
+            worker = self.jobs.JobWorker("retry", input_type, self.path,
+                str(Path(self.directory) / "jobs"), str(Path(self.directory) / "processed_images/retry"),
+                job_type="handwritten")
+            failed = []
+            worker.failed.connect(lambda *args: failed.append(args))
+            with patch.object(self.churro, prep, return_value=[self.path]):
+                worker.run()
+            self.assertEqual(failed, [])
+            path = str(Path(self.directory) / "jobs/retry.json")
+            result = load_job(path)
+            self.assertEqual(result["pages"][0]["line_map"], [0, 1, None])
+            self.assertEqual(result["pages"][0]["ocr_diagnostics"]["recovery_events"][0]["device"], "cpu")
+            self.assertEqual(read_integrity(path)["counts"]["cpu_retry_events"], 1)
+
+    def test_poison_retries_then_later_jobs_stay_cpu_without_cleanup_queries(self):
+        self.model.generate.side_effect = [RuntimeError("CUDA error: illegal memory access")] + [
+            torch.tensor([[9, 8, 1, 2]]) for _ in range(4)]
+        self.assertEqual(len(self.process()), 2)
+        self.assertEqual(len(self.process()), 2)
+        self.assertIsNotNone(resources.cuda_fault_reason())
+        self.assertEqual([c.kwargs["device_map"] for c in self.construct.call_args_list],
+                         ["cuda", "cpu", "cpu", "cpu", "cpu"])
+        self.cuda_query.assert_not_called()
+        self.cache.assert_not_called()
+
+    def test_tensor_transfer_cuda_error_retries_cpu(self):
+        original = self.inputs.to
+        def move(device):
+            if device == "cuda":
+                raise RuntimeError("CUDA out of memory")
+            return original(device)
+        with patch.object(self.inputs, "to", new=move):
+            self.assertEqual(len(self.process()), 2)
+        self.assertEqual(self.model.generate.call_count, 2)
+
+    def test_cancel_while_waiting_for_cpu_reload_lock(self):
+        self.oom_then_success()
+        original = self.churro.acquire_model_lock_with_cancellation
+        waiting = []
+        calls = []
+        def acquire(lock, stop):
+            calls.append(1)
+            if len(calls) == 1:
+                return original(lock, stop)
+            lock.acquire()
+            waiting.append(True)
+            try:
+                return original(lock, stop)
+            finally:
+                lock.release()
+        with patch.object(self.churro, "acquire_model_lock_with_cancellation", new=acquire):
+            self.assertIsNone(self.process(lambda: bool(waiting)))
+        self.assertEqual(len(calls), 2)
+        self.assertEqual(self.construct.call_count, 1)
+
+    def test_later_page_fault_keeps_earlier_result_and_order_without_duplicates(self):
+        self.pages.append({"page_id": "1.3", "image_path": self.path})
+        self.model.generate.side_effect = [torch.tensor([[9, 8, 1, 2]]),
+            RuntimeError("CUDA out of memory"), torch.tensor([[9, 8, 1, 2]]), torch.tensor([[9, 8, 1, 2]])]
+        result = self.process()
+        self.assertEqual([p["page_id"] for p in result], ["1.1", "1.2", "1.3"])
+        self.assertEqual([bool(p["ocr_diagnostics"].get("recovery_events")) for p in result], [False, True, False])
+        self.assertEqual([c.kwargs["device_map"] for c in self.construct.call_args_list], ["cuda", "cuda", "cpu", "cpu"])
+
+    def test_source_oom_variants_and_wrapped_causes_recover(self):
+        wrapped = RuntimeError("page decoder failed")
+        wrapped.__cause__ = RuntimeError("out of memory on CUDA device")
+        for error in (RuntimeError("out of memory on CUDA device"),
+                      torch.OutOfMemoryError("allocation failed"), wrapped):
+            self.model.generate.side_effect = [error, torch.tensor([[9, 8, 1, 2]]), torch.tensor([[9, 8, 1, 2]])]
+            result = self.process()
+            self.assertEqual(result[0]["ocr_diagnostics"]["recovery_events"][0]["kind"], "cpu_retry")
+            self.assertIsNone(resources.cuda_fault_reason())
+
+    def test_loader_leaves_allocator_default_and_explicit_user_setting_untouched(self):
+        name = "PYTORCH_CUDA_ALLOC_CONF"
+        for value in (None, "max_split_size_mb:64", "expandable_segments:False"):
+            with patch.dict(os.environ):
+                if value is None:
+                    os.environ.pop(name, None)
+                else:
+                    os.environ[name] = value
+                self.churro._load_churro3b_model_and_processor(force_cpu=True)
+                self.assertEqual(os.environ.get(name), value)
+
+    def test_actual_workers_failed_cpu_retry_do_not_save_all_modes(self):
+        for input_type, prep in (("single_image", "preprocess_single_image"),
+                                  ("folder", "preprocess_image_folder"), ("pdf", "preprocess_pdf_file")):
+            self.model.generate.side_effect = [RuntimeError("CUDA out of memory"), ValueError("CPU failed")]
+            worker = self.jobs.JobWorker("failed-retry", input_type, self.path,
+                str(Path(self.directory) / "jobs"), str(Path(self.directory) / "processed_images/failed-retry"),
+                job_type="handwritten")
+            failed, completed = [], []
+            worker.failed.connect(lambda *args: failed.append(args))
+            worker.completed.connect(completed.append)
+            with patch.object(self.churro, prep, return_value=[self.path]), \
+                 patch.object(self.jobs, "save_job") as save:
+                worker.run()
+            self.assertEqual(completed, [])
+            self.assertEqual(len(failed), 1)
+            self.assertIn("CPU retry failed", failed[0][1])
+            save.assert_not_called()
 
 
 if __name__ == "__main__":

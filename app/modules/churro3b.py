@@ -1,7 +1,7 @@
 """Churro full-page handwritten OCR adapted to refactored schema v2.
 
-Each page owns its recognition model after segmentation; W-06 owns automatic
-CPU retry. No runtime downloads, remote model code or global stream redirection.
+Each page owns its recognition model after segmentation, with one full-page CPU
+retry after CUDA failure. No runtime downloads, remote code or stream redirection.
 """
 import gc
 from contextlib import ExitStack
@@ -18,7 +18,7 @@ from transformers import AutoModelForImageTextToText, AutoProcessor
 
 from app.utils.gpu_resource_manager import (
     select_model_device, ensure_device_usable, report_cuda_fault, safe_cuda_cleanup,
-    cuda_fault_reason,
+    cuda_fault_reason, is_cuda_error,
 )
 from app.utils.log_context import set_page_id, reset_page_id
 from app.utils.model_lock import acquire_model_lock_with_cancellation
@@ -32,6 +32,10 @@ from .yolo_segmentation import segment_lines_from_path_yolo
 
 logger = logging.getLogger("Churro3B")
 _model_load_lock = Lock()
+
+
+class _CPUAttemptError(RuntimeError):
+    """A CUDA-classified error on an already-CPU attempt must not be retried."""
 
 SYSTEM_PROMPT = (
     "You are an expert in diplomatic transcription of historical documents from various "
@@ -100,6 +104,8 @@ def _load_churro3b_model_and_processor(should_stop_check=None, *, force_cpu=Fals
         return model, processor, device, bfloat16
     except Exception as error:
         report_cuda_fault(error)
+        if device == "cpu" and is_cuda_error(error):
+            raise _CPUAttemptError(str(error)) from error
         raise
     finally:
         # Returned objects remain owned by the caller; release partial loads.
@@ -226,7 +232,7 @@ def _run_churro3b_on_image(image_path, model, processor, prompt, device, dtype,
         model = processor = None
 
 
-def _run_churro_page(info, language, should_stop_check=None):
+def _run_churro_page(info, language, should_stop_check=None, *, force_cpu=False):
     """Own segmentation and a fresh recognition model for exactly one page."""
     model = processor = segmented = None
     device = None
@@ -236,7 +242,7 @@ def _run_churro_page(info, language, should_stop_check=None):
         # Segmentation owns/releases its detectors before Churro is loaded.
         segmented = segment_lines_from_path_yolo(
             image_path=info["image_path"], region_confidence=0.5,
-            line_confidence=0.15, force_cpu=cuda_fault_reason() is not None,
+            line_confidence=0.15, force_cpu=force_cpu or cuda_fault_reason() is not None,
         )
         if should_stop_check and should_stop_check():
             return None
@@ -246,7 +252,7 @@ def _run_churro_page(info, language, should_stop_check=None):
         # Only boxes are needed for whole-page recognition, not detector crops.
         boxes = [line.get("bbox") for line in segmented]
         segmented = None
-        loaded = _load_churro3b_model_and_processor(should_stop_check)
+        loaded = _load_churro3b_model_and_processor(should_stop_check, force_cpu=force_cpu)
         if loaded is None:
             return None
         model, processor, device, dtype = loaded
@@ -281,6 +287,8 @@ def _run_churro_page(info, language, should_stop_check=None):
         return result
     except Exception as error:
         report_cuda_fault(error)
+        if device == "cpu" and is_cuda_error(error):
+            raise _CPUAttemptError(str(error)) from error
         raise
     finally:
         model = processor = segmented = None
@@ -291,14 +299,41 @@ def _run_churro_page(info, language, should_stop_check=None):
 
 def _process_page_info(page_info, language, should_stop_check=None):
     results = []
+    force_cpu = cuda_fault_reason() is not None
     for index, info in enumerate(page_info, start=1):
         if should_stop_check and should_stop_check():
             return None
         token = set_page_id(str(info["page_id"]))
         try:
-            result = _run_churro_page(info, language, should_stop_check)
+            retry_reason = None
+            try:
+                result = _run_churro_page(info, language, should_stop_check, force_cpu=force_cpu)
+            except Exception as error:
+                report_cuda_fault(error)
+                if force_cpu or isinstance(error, _CPUAttemptError) or not is_cuda_error(error):
+                    raise
+                retry_reason = str(error) or type(error).__name__
+                force_cpu = True
+                logger.warning("Churro page failed on CUDA; retrying full page on CPU: %s", retry_reason)
+            # Retry outside the handler, releasing failed traceback ownership first.
+            if retry_reason is not None:
+                gc.collect()
+                if should_stop_check and should_stop_check():
+                    return None
+                try:
+                    result = _run_churro_page(info, language, should_stop_check, force_cpu=True)
+                except Exception as error:
+                    raise RuntimeError(
+                        f"CPU retry failed after CUDA failure ({retry_reason}): {error}"
+                    ) from error
+                if should_stop_check and should_stop_check():
+                    return None
             if result is None:
                 return None
+            if retry_reason is not None:
+                result["ocr_diagnostics"]["recovery_events"] = [{
+                    "kind": "cpu_retry", "reason": retry_reason, "device": "cpu", "succeeded": True,
+                }]
             results.append(result)
         except Exception as error:
             report_cuda_fault(error)
