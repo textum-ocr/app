@@ -1,5 +1,48 @@
 # Richard–Wilhelm port: assessed semantic inventory
 
+## P-02 verified commit map, 2026-10-17
+
+The history/scope audit covers local main `2a3ae6f` through implementation tip `e830acd`. All 32 contributor feature IDs (26 Richard, six Wilhelm), P-01 and I-01 have searchable commit-body IDs. R-25 is intentionally excluded, not missing work. P-02 is this documentation/audit commit; find it by `Semantic-ID: P-02`. Hardware/quality/license gates are not passed by this map. See the [final audit](richard-wilhelm-integration-plan.md#p-02-final-history-and-preservation-audit-2026-10-17).
+
+| Semantic ID | Actual commit(s) |
+| --- | --- |
+| P-01 | `56f49c2` |
+| R-01 | `1dc72b1` |
+| W-01 | `1198a79` |
+| R-02 | `9b3550a` |
+| R-08 | `58095d2` |
+| R-03 | `36d7974` |
+| R-04 | `64fb13a` |
+| R-05 | `58fbe7e` |
+| R-20 | `59c191c` |
+| R-21 | `d8e6dfa` |
+| I-01 | `cf8ae29` |
+| R-06 | `57e169d` |
+| R-07 | `cbd8eda` |
+| R-09 | `95f9350` |
+| R-18 | `1f2be06` |
+| R-10 | `f70f159` |
+| R-11 | `91a3a09` |
+| R-12 | `cd3b4fc` |
+| R-13 | `10d7a90` |
+| R-14 | `76d0368` |
+| R-16 | `c96d316` |
+| R-15 | `77125da`, `2dd6a74` |
+| W-02 | `a7c022d` |
+| W-03 | `97011c0` |
+| W-04 | `3564627` |
+| W-05 | `b756074` |
+| W-06 | `0be20e2` |
+| R-17a | `b21b968` |
+| R-17b | `804837d` |
+| R-17c | `08e1b0c` |
+| R-23 | `6fbf0b1` |
+| R-24 | `8edbfd3` |
+| R-22 | `6009fe2` |
+| R-19 | `e830acd` |
+
+R-15 has two commits because `2dd6a74` is the explicitly requested wording/tooltip follow-up to `77125da`, not another implementation of the feature. The temporary always-visible button was removed. Keep this exception visible; no squash/rewrite was performed. Supplemental commits without feature IDs are the preserved macOS prerequisite `59c8178` and user-requested TODO collection `7027cfb`. W-02's source author uses the `wjostes` Codeberg identity; other W-* primary commits use Wilhelm, R-* primary commits Richard. R-20's old mistyped `59c192c` references are corrected to actual `59c191c`. The four required revisit subjects/bodies are present: R-13, W-03, W-06 and R-19.
+
 ## R-19 implementation and verification, 2026-10-16
 
 Ported only the approved startup environment defaults from Richard's `b4ab04335f1491965d6d1e659270d3667c22e7eb`: `CUDA_LAUNCH_BLOCKING=1` and `CUDA_DEVICE_ORDER=PCI_BUS_ID`, both via `setdefault` in `textum.py` before the first third-party import (Ultralytics, which can import PyTorch). Explicit values, including empty strings, are preserved; missing keys default independently. No platform-based branch, direct CUDA call, logging/debug/rotation/shutdown change, old cleanup import, helper/config/schema/dependency or resource restoration. Allocator tuning remains default-off under the separate W-06 decision and explicit allocator values are untouched.
@@ -104,7 +147,7 @@ The already-manifested `tests/test_model_delivery.py` adds four passing contract
 
 **R-15 GPU route approved and implemented:** one process-local FIFO execution gate coordinates review and normal workers through cleanup, with cancellable waiting before model loading and preserved CPU-only/fault-latched concurrency. No separate review scheduler or DB/settings change. Updated verification below includes admission tests; the semantic commit body carries `Semantic-ID: R-15`.
 
-Updated 2026-10-16. This is the implementation sequence produced by the source assessment. Each implementation row is one semantic commit, including its tests and necessary consumers. P-01 is committed as `56f49c2`, R-01 as `1dc72b1`, W-01 as `1198a79`, R-02 as `9b3550a`, R-08 as `58095d2`, R-03 as `36d7974`, R-04 as `64fb13a`, R-05 as `58fbe7e`, R-20 as `59c192c`, R-21 as `d8e6dfa`, I-01 as `cf8ae29`, and R-06 as `57e169d`. R-07 is `cbd8eda`. R-09 is `95f9350`. R-18 is `1f2be06`. R-10 is `f70f159`. R-11 is `91a3a09`. R-12 is `cd3b4fc`. R-13 is `10d7a90`. R-14 is `76d0368`. R-16 is `c96d316`. R-15 asynchronous forced-page review OCR is implemented and tested in the commit carrying searchable `Semantic-ID: R-15` in its body. W-02 is implemented with exact source pins and isolated compatibility verification; locate via `Semantic-ID: W-02`. W-03 is 97011c0; W-04 recognition/selector is implemented and verified above. W-05 is b756074; W-06 CPU retry is implemented and verified above, including the approved default-off allocator revisit decision. R-17a audit/quarantine is b21b968; R-17b scoped truncation-log reset is 804837d; R-17c integrity-sidecar summary is 08e1b0c; R-23 smoke probes are 6fbf0b1; R-24 resource/generated-input diagnostics are 8edbfd3; R-22 LFS attributes are 6009fe2; R-19 approved startup defaults are implemented above with the required revisit notice. R-25 is excluded. All planned application feature rows are now implemented; P-02 final audit/documentation and real-model/platform/license gates remain open. Original source commits that refine the same capability are represented by its final behavior, with all provenance retained.
+Updated 2026-10-17. This is the implementation sequence produced by the source assessment. Each implementation row is one semantic commit, including its tests and necessary consumers. P-01 is committed as `56f49c2`, R-01 as `1dc72b1`, W-01 as `1198a79`, R-02 as `9b3550a`, R-08 as `58095d2`, R-03 as `36d7974`, R-04 as `64fb13a`, R-05 as `58fbe7e`, R-20 as `59c191c`, R-21 as `d8e6dfa`, I-01 as `cf8ae29`, and R-06 as `57e169d`. R-07 is `cbd8eda`. R-09 is `95f9350`. R-18 is `1f2be06`. R-10 is `f70f159`. R-11 is `91a3a09`. R-12 is `cd3b4fc`. R-13 is `10d7a90`. R-14 is `76d0368`. R-16 is `c96d316`. R-15 asynchronous forced-page review OCR is implemented and tested in the commit carrying searchable `Semantic-ID: R-15` in its body. W-02 is implemented with exact source pins and isolated compatibility verification; locate via `Semantic-ID: W-02`. W-03 is 97011c0; W-04 recognition/selector is implemented and verified above. W-05 is b756074; W-06 CPU retry is implemented and verified above, including the approved default-off allocator revisit decision. R-17a audit/quarantine is b21b968; R-17b scoped truncation-log reset is 804837d; R-17c integrity-sidecar summary is 08e1b0c; R-23 smoke probes are 6fbf0b1; R-24 resource/generated-input diagnostics are 8edbfd3; R-22 LFS attributes are 6009fe2; R-19 is e830acd with the required revisit notice. R-25 is excluded. All planned application feature rows are now implemented; P-02 scoped audit/documentation is recorded above; real-model/platform/license gates and separately authorized integration remain open. Original source commits that refine the same capability are represented by its final behavior, with all provenance retained.
 
 W-02 verification on 2026-10-12: exact five source dependency pins from `9f83f27` are ported, retaining platform markers, separate Windows torch CUDA install and license tooling. All 366 candidate-stack tests pass, including four new real tiny CPU model generation/local-load/processor/API tests (also passing on baseline). Mac arm64 Python 3.12, Linux x86_64 Python 3.13 and Windows x86_64 Python 3.12 resolution passes; Windows includes the build script's torch 2.8.0/torchvision 0.23.0 constraints. Offline actual checkpoint configs/processors load, and generated-image tensor signatures match baseline exactly. No development-environment upgrade or pretrained-weight download. New test path is recorded in the manifest before creation; requirements/README/five docs only otherwise. AST/whitespace pass. Real weights/quality/full-scale generation/CUDA/native Windows/Linux/Nuitka packaging remain unverified; W-03 owns Churro/Qwen resource inclusion and offline delivery/license checks. Next W-03; search body for `Semantic-ID: W-02`.
 

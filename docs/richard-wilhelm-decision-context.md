@@ -1,5 +1,11 @@
 # Richard–Wilhelm port: behavior decisions and source context
 
+## P-02 audit handoff and remaining decisions, 2026-10-17
+
+All previously approved product decisions are implemented, not newly inferred: Churro missing-key default, sticky CPU after poisoned CUDA with restart notice, discard-on-restart, opt-in labeled Markdown summary, GPU-admitted review reprocessing, default-off allocator optimization and temporary synchronous CUDA startup default. Their real-platform/quality evidence and four revisit evaluations remain open in [TODO](TODO.md); implementation is not approval to ship unverified model weights.
+
+The [final local audit](richard-wilhelm-integration-plan.md#p-02-final-history-and-preservation-audit-2026-10-17) records exact commits, unchanged resources/TXT/DB/export invariants, a fresh 573-test constrained-stack pass and the repaired temporary-environment failure. R-15 has a documented user-requested wording follow-up; deciding whether to keep or combine it belongs to a separately authorized history review, not an automatic squash. No rebase/merge/push or colleague-branch changes occurred. Remote freshness, licensing, model/Windows/CUDA/native-build checks remain unverified. Any future clarifying question must wait for the user's response rather than treating a timeout as agreement.
+
 ## R-19 implementation and verification, 2026-10-16
 
 Ported only the approved startup environment defaults from Richard's `b4ab04335f1491965d6d1e659270d3667c22e7eb`: `CUDA_LAUNCH_BLOCKING=1` and `CUDA_DEVICE_ORDER=PCI_BUS_ID`, both via `setdefault` in `textum.py` before the first third-party import (Ultralytics, which can import PyTorch). Explicit values, including empty strings, are preserved; missing keys default independently. No platform-based branch, direct CUDA call, logging/debug/rotation/shutdown change, old cleanup import, helper/config/schema/dependency or resource restoration. Allocator tuning remains default-off under the separate W-06 decision and explicit allocator values are untouched.

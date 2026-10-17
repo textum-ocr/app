@@ -699,6 +699,26 @@ Exit 0 means requested checks completed, 1 means failure, 2 invalid arguments.
 Real-model/CUDA/quality gates remain in TODO; automated tests mock inference
 and generate their inputs rather than restoring historical JPEG fixtures.
 
+## Integration verification handoff (2026-10-17)
+
+The Richard/Wilhelm semantic implementation and scoped local history/preservation
+audit are recorded in the [integration plan](docs/richard-wilhelm-integration-plan.md#p-02-final-history-and-preservation-audit-2026-10-17),
+with an [actual commit map](docs/richard-wilhelm-semantic-inventory.md#p-02-verified-commit-map-2026-10-17)
+and [exact changed paths](docs/richard-wilhelm-file-manifest.md#p-02-actual-changed-paths-2026-10-17).
+This is not certification of full OCR parity or release readiness; real-model,
+Windows/CUDA, native/offline builds, licensing and revisit checks remain in
+[TODO](docs/TODO.md). No rebase/merge/push was performed during the audit.
+
+The fresh final suite passes 573 tests using the declared dependency stack in
+a separate requirements-constrained overlay. The development venv remains on
+its earlier baseline; do not mistake that for the upgraded requirements.
+Temporary overlays are disposable: an old directory existed but had lost its
+package bodies/metadata, causing the first audit rerun to fail before rebuilding
+it. Verify versions/import paths and install the intended requirements into a
+deliberately chosen environment before reproducing checks. Do not reuse an
+old temporary path solely because it still exists. Audit evidence, exact test
+commands and remaining gates are in the linked plan.
+
 ## building
 
 building takes a long time due to complex dependency trees and large packages (torch, transformers). nuitka compiles python to C then to native machine code.

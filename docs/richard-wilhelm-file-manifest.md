@@ -1,5 +1,67 @@
 # Richard–Wilhelm integration: proposed file manifest
 
+## P-02 actual changed paths, 2026-10-17
+
+Verified against local main `2a3ae6f` at implementation tip `e830acd`: 55 changed paths, all accounted for by this manifest; 54 relative to the preserved macOS prerequisite `59c8178` (only its `.gitignore` path drops out). No new audit/helper/source files are added by P-02, only existing docs/README/TODO updates. Resources, TXT corpora, old deleted JPEGs/pickles and model weights remain unchanged/absent; see the [preservation evidence](richard-wilhelm-integration-plan.md#p-02-final-history-and-preservation-audit-2026-10-17). No paths authorize a wholesale legacy-file restore.
+
+```text
+.gitattributes
+.gitignore
+README.md
+app/controller/job.py
+app/models/job_result.py
+app/models/settings.py
+app/modules/churro3b.py
+app/modules/kosmos.py
+app/modules/preprocessing.py
+app/modules/trocr.py
+app/modules/yolo_segmentation.py
+app/utils/gpu_resource_manager.py
+app/utils/ocr_integrity.py
+app/views/job_card_delegate.py
+app/views/job_control_view.py
+app/views/job_list_model.py
+app/views/review.py
+app/views/settings_view.py
+build.sh
+build_and_run.ps1
+docs/TODO.md
+docs/richard-wilhelm-assessment-notes.md
+docs/richard-wilhelm-decision-context.md
+docs/richard-wilhelm-file-manifest.md
+docs/richard-wilhelm-integration-plan.md
+docs/richard-wilhelm-semantic-inventory.md
+requirements.txt
+scripts/audit_broken_jobs.py
+scripts/blocklist.conf
+scripts/check_ocr_resources.py
+scripts/fetch_models.py
+scripts/reset_jobs_with_final_truncation.py
+scripts/smoke_kosmos_synth.py
+scripts/smoke_kosmos_truncation_recovery.py
+scripts/summarize_integrity_manifest.py
+tests/test_churro.py
+tests/test_cuda_startup.py
+tests/test_diagnostic_scripts.py
+tests/test_gpu_resource_manager.py
+tests/test_job_notices.py
+tests/test_job_restart.py
+tests/test_job_result_diagnostics.py
+tests/test_job_scheduling.py
+tests/test_kosmos_recovery.py
+tests/test_model_delivery.py
+tests/test_model_dependency_compatibility.py
+tests/test_model_settings.py
+tests/test_ocr_integrity.py
+tests/test_ocr_smoke_tools.py
+tests/test_pdf_render_budget.py
+tests/test_printed_page_screening.py
+tests/test_review_reprocessing.py
+tests/test_trocr_cpu_retry.py
+tests/test_yolo_cpu_retry.py
+textum.py
+```
+
 ## R-19 implementation and verification, 2026-10-16
 
 Ported only the approved startup environment defaults from Richard's `b4ab04335f1491965d6d1e659270d3667c22e7eb`: `CUDA_LAUNCH_BLOCKING=1` and `CUDA_DEVICE_ORDER=PCI_BUS_ID`, both via `setdefault` in `textum.py` before the first third-party import (Ultralytics, which can import PyTorch). Explicit values, including empty strings, are preserved; missing keys default independently. No platform-based branch, direct CUDA call, logging/debug/rotation/shutdown change, old cleanup import, helper/config/schema/dependency or resource restoration. Allocator tuning remains default-off under the separate W-06 decision and explicit allocator values are untouched.

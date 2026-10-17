@@ -1,6 +1,6 @@
 # Integration TODOs
 
-Updated 2026-10-16. Outstanding follow-ups, not evidence that checks passed.
+Updated 2026-10-17. Outstanding follow-ups, not evidence that checks passed.
 The remaining implementation sequence is tracked in the
 [semantic inventory](richard-wilhelm-semantic-inventory.md); this document
 collects revisit decisions, model-hosting work and verification/release gates.
@@ -78,6 +78,26 @@ collects revisit decisions, model-hosting work and verification/release gates.
 
 ## Outstanding verification and delivery gates
 
+- [x] **P-02 — scoped local history/file/security-preservation audit recorded.**
+  Reviewed local main `2a3ae6f` through implementation tip `e830acd`; actual
+  ID/commit mapping, source objects, four revisit commits, manifest scope and
+  unchanged resources/TXT/DB/export/atomic writer are recorded in the plan.
+  Fresh repaired-overlay suite: 573 passing cases. This is NOT a completed
+  real-document, comprehensive security, CUDA/Windows/build or license audit.
+
+- [ ] **Reproduce validation in a deliberately selected current environment.**
+  The old temporary candidate overlay lost files/metadata and its first fresh
+  audit run failed with 16 import/setup errors. A new separate constrained
+  overlay passed; `.venv-macos` itself remains the baseline. Check actual
+  imports/versions against requirements before manual runs, preserve setup
+  commands and don't assume temporary directories/caches will survive.
+
+- [ ] **Optional baseline debug-script cleanup — do not restore old fixtures.**
+  Unchanged `scripts/debug_htr.py` still hardcodes historical user/document
+  paths and `resources/TEST_HTR`. Modernize explicit input handling if that
+  old standalone script is needed; the new manual tools already accept
+  selected/generated inputs. No old JPEGs were restored by the integration.
+
 - [ ] **R-24 — run resource/external-input diagnostics with real models/hardware.**
   `scripts/check_ocr_resources.py` is implemented; actual macOS CPU preflight
   was checked without loading models. CUDA fit/query decisions in automated
@@ -123,10 +143,11 @@ collects revisit decisions, model-hosting work and verification/release gates.
   warnings in the intended runtime, separating baseline warnings from port
   regressions. Do not treat a passing suite as proof these are harmless.
 
-- [ ] **Final semantic/history and security audit before integration.**
-  Complete the inventory and parity gates, confirm no removed pickle loaders,
-  obsolete schemas/UI, historical JPEG fixtures or model binaries were
-  reintroduced, and record evidence in P-02. Review provenance and searchable
-  semantic IDs; rebase the new series onto current main, compare with
-  `git range-diff`, rerun affected checks and use the reviewed fast-forward
-  workflow. Do not squash or rewrite colleagues' source branches.
+- [ ] **Remaining sign-off and explicitly authorized integration workflow.**
+  P-02's scoped local audit is recorded, but the real-model/platform/license
+  gates above remain open. Human-review the changes and the documented R-15
+  wording-follow-up exception (`77125da` + `2dd6a74`); do not silently rewrite
+  it. Before eventual integration, refresh main, obtain scoped permission for
+  any needed rebase/history cleanup, compare `git range-diff`, rerun affected
+  checks and use the reviewed fast-forward workflow. No rebase, merge, push
+  or source-branch rewrite was performed as part of P-02.
