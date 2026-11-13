@@ -206,8 +206,8 @@ def _run_churro3b_on_image(image_path, model, processor, prompt, device, dtype,
                 inputs = inputs.to(device)
                 ensure_device_usable(device)
                 generated = model.generate(
-                    **inputs, max_new_tokens=800, do_sample=False, num_beams=4,
-                    repetition_penalty=1.05, no_repeat_ngram_size=3,
+                    **inputs, max_new_tokens=1024, do_sample=False, num_beams=2,
+                    repetition_penalty=1.05, no_repeat_ngram_size=16,
                     eos_token_id=processor.tokenizer.eos_token_id,
                     pad_token_id=processor.tokenizer.pad_token_id,
                 )
