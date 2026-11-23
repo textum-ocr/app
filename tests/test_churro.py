@@ -96,6 +96,7 @@ class ChurroTests(unittest.TestCase):
             ("&lt;output&gt;A &amp; B&lt;/output&gt;", "A & B"),
             ("[output]\nA\n[/output]", "A"),
             ("<output><Line>A</Line>\n<div>B</div><figure>C</figure></output>", "A\nBC"),
+            ("<output><Line>A</Line> <Line>B</Line></output>", "A\nB"),
             ('<Initial type="simple">P</Initial><Emphasis type="underline">n</Emphasis>', "Pn"),
             ('A<Deletion>x</Deletion><Addition place="above">s</Addition><Illegible n="1"/><Gap n="2"/>', "As"),
             ("A<description>ignore\nthis</description><explanation>ignore</explanation>B", "AB"),
@@ -132,6 +133,26 @@ class ChurroTests(unittest.TestCase):
         self.assertEqual(self.inputs.device, "cpu")
         with self.assertRaises(ValueError):
             self.images[0].getpixel((0, 0))
+
+    def test_generation_rejects_capped_output_without_eos(self):
+        self.model.generate.return_value = torch.tensor([[9, 8] + [1] * 1024])
+        with self.assertRaisesRegex(ValueError, "1024-token output limit"):
+            self.churro._run_churro3b_on_image(
+                self.path, self.model, self.processor, "formatted prompt", "cpu", torch.bfloat16)
+        self.processor.batch_decode.assert_not_called()
+
+        self.model.generate.return_value[0, -1] = 2
+        self.assertTrue(self.churro._run_churro3b_on_image(
+            self.path, self.model, self.processor, "formatted prompt", "cpu", torch.bfloat16))
+
+    def test_empty_generation_requires_explicit_blank_output(self):
+        self.prediction = ""
+        with self.assertRaisesRegex(ValueError, "no readable transcription"):
+            self.churro._run_churro3b_on_image(
+                self.path, self.model, self.processor, "formatted prompt", "cpu", torch.bfloat16)
+        self.prediction = "<output>\n</output>"
+        self.assertEqual(self.churro._run_churro3b_on_image(
+            self.path, self.model, self.processor, "formatted prompt", "cpu", torch.bfloat16), [])
 
     def test_page_boxes_extra_lines_and_language_marking_keep_raw_annotations(self):
         with patch.object(self.churro, "add_page_identifiers", return_value=self.pages), \
@@ -391,12 +412,16 @@ class ChurroTests(unittest.TestCase):
         self.assertEqual((device, dtype), ("cpu", torch.bfloat16))
         self.assertEqual(restored_processor.image_processor.size["longest_edge"], 2048 * 28 * 28)
         generate = restored_model.generate
-        # Exercise real encoder/decoder cheaply, not a random 800-token transcription.
-        with patch.object(restored_model, "generate", side_effect=lambda **kw:
-                          generate(**{**kw, "max_new_tokens": 2, "num_beams": 1})):
+        # Run native inference with a deterministic nonempty vocabulary token.
+        def generate_probe(**kw):
+            input_length = kw["input_ids"].shape[1]
+            return generate(**{**kw, "max_new_tokens": 2, "num_beams": 1},
+                            prefix_allowed_tokens_fn=lambda _, ids: [3 if len(ids) == input_length else 2])
+
+        with patch.object(restored_model, "generate", side_effect=generate_probe):
             lines = self.churro._run_churro3b_on_image(self.path, restored_model, restored_processor,
                 self.churro.build_prompt(restored_processor), "cpu", torch.bfloat16)
-        self.assertIsInstance(lines, list)
+        self.assertEqual(lines, ["a"])
         self.assertEqual(next(restored_model.parameters()).dtype, torch.bfloat16)
 
 

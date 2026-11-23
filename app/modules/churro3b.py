@@ -32,6 +32,7 @@ from .yolo_segmentation import segment_lines_from_path_yolo
 
 logger = logging.getLogger("Churro3B")
 _model_load_lock = Lock()
+_MAX_NEW_TOKENS = 1024
 
 
 class _CPUAttemptError(RuntimeError):
@@ -158,7 +159,8 @@ def extract_lines_from_churro_output(prediction: str) -> str:
     text = re.sub(r"</?output\b[^>]*>", "", text, flags=re.IGNORECASE)
 
     # Linetags entfernen
-    text = re.sub(r'<Line>(.*?)</Line>', r'\1', text)
+    text = re.sub(r'</Line>[ \t]*(?=<Line\b)', '</Line>\n', text, flags=re.IGNORECASE)
+    text = re.sub(r'</?Line\b[^>]*>', '', text, flags=re.IGNORECASE)
     text = re.sub(r'<div>(.*?)</div>', r'\1', text)
     text = re.sub(r'<figure>(.*?)</figure>', r'\1', text)
 
@@ -212,17 +214,30 @@ def _run_churro3b_on_image(image_path, model, processor, prompt, device, dtype,
                 ensure_device_usable(device)
                 inputs = inputs.to(device)
                 ensure_device_usable(device)
+                eos_token_id = processor.tokenizer.eos_token_id
                 generated = model.generate(
-                    **inputs, max_new_tokens=1024, do_sample=False, num_beams=2,
+                    **inputs, max_new_tokens=_MAX_NEW_TOKENS, do_sample=False, num_beams=2,
                     repetition_penalty=1.05, no_repeat_ngram_size=16,
-                    eos_token_id=processor.tokenizer.eos_token_id,
+                    eos_token_id=eos_token_id,
                     pad_token_id=processor.tokenizer.pad_token_id,
                 )
                 if should_stop_check and should_stop_check():
                     return None
                 new_tokens = generated[:, inputs["input_ids"].shape[1]:]
+                if (new_tokens.shape[1] >= _MAX_NEW_TOKENS
+                        and new_tokens[0, -1].item() != eos_token_id):
+                    raise ValueError(
+                        f"Churro reached its {_MAX_NEW_TOKENS}-token output limit before ending. "
+                        "Split the page into smaller sections and retry."
+                    )
                 prediction = processor.batch_decode(new_tokens, skip_special_tokens=True)[0]
-        return extract_lines_from_churro_output(prediction).splitlines()
+        lines = extract_lines_from_churro_output(prediction).splitlines()
+        if not any(lines):
+            # The requested format allows an explicitly blank page.
+            if re.fullmatch(r"\s*<output>\s*</output>\s*", prediction, flags=re.IGNORECASE):
+                return []
+            raise ValueError("Churro returned no readable transcription or explicit blank-page output.")
+        return lines
     except Exception as error:
         report_cuda_fault(error)
         raise
