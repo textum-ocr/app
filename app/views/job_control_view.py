@@ -25,6 +25,7 @@ from qfluentwidgets import (
 )
 
 from app.controller.export import export_pages_data, load_and_parse_json_export_data
+from app.controller.job import _job_output_paths
 from app.models.job_db import Job, JobDB, JobSummary
 from app.models.settings import Settings
 from app.utils.resource_path import get_resource_path
@@ -787,7 +788,7 @@ class JobControlView(QWidget):
 
     def _confirm_delete(self, job) -> bool:
         """Ask the user to confirm job deletion."""
-        box = MessageBox("Confirm Deletion", f"Delete job with name '{job.name}' ?\nThis will move its result file and processed images to the system trash.", self)
+        box = MessageBox("Confirm Deletion", f"Delete job with name '{job.name}' ?\nThis will move its result file, integrity metadata and processed images to the system trash.", self)
         try:
             box.yesButton.setText("Delete")
             box.cancelButton.setText("Cancel")
@@ -801,10 +802,16 @@ class JobControlView(QWidget):
         if not job:
             InfoBar.error(title="Job Not Found", content=f"Job id={job_id} not found.", position=InfoBarPosition.TOP, parent=self, duration=5000)
             return
-        if job.status == "running":
-            InfoBar.error(title="Cannot Delete Running Job", content="Stop the job before deleting.", position=InfoBarPosition.TOP, parent=self, duration=5000)
+        if job.status == "running" or job_id in self.job_controller.workers:
+            InfoBar.error(title="Cannot Delete Active Job", content="Stop the job and wait for its worker to exit before deleting.", position=InfoBarPosition.TOP, parent=self, duration=5000)
             return
         if not self._confirm_delete(job):
+            return
+        # The confirmation dialog runs an event loop, so the scheduler may
+        # have started this job while the dialog was open.
+        job = self.job_db.get_job(job_id)
+        if job is None or job.status == "running" or job_id in self.job_controller.workers:
+            InfoBar.error(title="Job Unavailable", content="The job is active or was removed while the dialog was open.", position=InfoBarPosition.TOP, parent=self, duration=5000)
             return
         if getattr(job, "json_path", None):
             try:
@@ -812,6 +819,12 @@ class JobControlView(QWidget):
                     move_to_trash(job.json_path)
             except Exception as e:
                 InfoBar.warning(title="File Trash Error", content=f"Could not move result file to trash: {e}", position=InfoBarPosition.TOP, parent=self, duration=5000)
+        try:
+            _, sidecar, _ = _job_output_paths(self.settings.working_directory, job_id, job.input_path)
+            if sidecar.exists():
+                move_to_trash(str(sidecar))
+        except Exception as e:
+            InfoBar.warning(title="Integrity File Trash Error", content=f"Could not move integrity metadata to trash: {e}", position=InfoBarPosition.TOP, parent=self, duration=5000)
         try:
             images_dir = os.path.join(self.settings.working_directory, "processed_images", job_id)
             if os.path.exists(images_dir):
