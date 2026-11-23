@@ -25,7 +25,7 @@ from app.views.export_dialog import choose_export_path_and_format
 from app.controller.export import export_single_page_data, export_pages_data, convert_review_pages_to_export_data
 from app.utils.resource_path import get_resource_path
 from app.utils.ocr_integrity import result_signature
-from app.utils.gpu_resource_manager import cpu_fallback_notifications, cuda_fault_reason
+from app.utils.gpu_resource_manager import cpu_fallback_notifications, cuda_fault_reason, ocr_execution_slot
 from app.utils.log_context import set_job_id, reset_job_id
 
 
@@ -35,22 +35,36 @@ class _PageReprocessWorker(QThread):
     cuda_fault = Signal(str)
     waiting_for_slot = Signal(bool)
 
-    def __init__(self, image_path, page_id, language, job_id, parent=None):
+    def __init__(self, image_path, page_id, language, job_id, engine, parent=None):
         super().__init__(parent)
         self.image_path, self.page_id = image_path, page_id
         self.language, self.job_id = language, job_id
+        self.engine = engine
+
+    def _recognize_page(self):
+        args = (self.image_path, self.page_id, self.language, self.isInterruptionRequested)
+        if self.engine == "kosmos-2.5":
+            from app.modules.kosmos import run_kosmos_processed_page
+            return run_kosmos_processed_page(*args, waiting_callback=self.waiting_for_slot.emit)
+        if self.engine == "churro3b":
+            from app.modules.churro3b import run_churro3b_processed_page as recognize
+        else:
+            from app.modules.trocr import run_trocr_processed_page as recognize
+        with ocr_execution_slot(self.isInterruptionRequested, self.waiting_for_slot.emit) as admitted:
+            if admitted:
+                return recognize(*args)
+            return None
 
     def run(self):
         token = set_job_id(self.job_id)
         notices = []
         try:
-            from app.modules.kosmos import run_kosmos_processed_page
             with cpu_fallback_notifications(lambda model, reason: notices.append({"model": model, "reason": reason}),
                                              self.cuda_fault.emit):
-                result = run_kosmos_processed_page(self.image_path, self.page_id, self.language,
-                                                   self.isInterruptionRequested,
-                                                   waiting_callback=self.waiting_for_slot.emit)
-            if result is not None and not self.isInterruptionRequested():
+                result = self._recognize_page()
+            if not self.isInterruptionRequested():
+                if result is None:
+                    raise RuntimeError("OCR did not return a result for this page.")
                 self.succeeded.emit(result, notices)
         except Exception as error:
             if not self.isInterruptionRequested():
@@ -297,17 +311,19 @@ class JobReviewWindow(FluentWindow):
         self.save_btn.setIcon(FluentIcon.SAVE)
         self.save_btn.setCursor(Qt.CursorShape.PointingHandCursor)
         self.save_btn.clicked.connect(self._save_current_page)
-        self.treat_as_text_btn = PushButton("Re-run OCR on this page", self)
+        self.treat_as_text_btn = PushButton(FluentIcon.SYNC, "Re-run OCR", self)
         self.treat_as_text_btn.setToolTip(
-            "Automatic screening skipped this page because it found no usable text regions.\n"
-            "Screening can miss real text. Run OCR on this page without that screening.\n\n"
-            "You will be asked to confirm. A successful run replaces only this page's\n"
-            "OCR text and bounding boxes and resets its Done state; other pages stay unchanged.\n"
+            "Run OCR again on the selected page. Printed pages bypass automatic text screening.\n\n"
+            "You will be asked to confirm. A successful run replaces this page's text,\n"
+            "including manual edits, and its bounding boxes. It also clears its Done state.\n"
             "Processing may wait for the GPU. You can cancel while waiting or processing."
         )
+        self.treat_as_text_btn.setCursor(Qt.CursorShape.PointingHandCursor)
         self.treat_as_text_btn.clicked.connect(self._treat_current_page_as_text)
-        self.treat_as_text_btn.hide()
-        self.cancel_reprocess_btn = PushButton("Cancel page OCR", self)
+        self.treat_as_text_btn.setEnabled(False)
+        self.cancel_reprocess_btn = PushButton(FluentIcon.CLOSE, "Cancel OCR", self)
+        self.cancel_reprocess_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.cancel_reprocess_btn.setToolTip("Stop this page's OCR at the next safe point.")
         self.cancel_reprocess_btn.clicked.connect(self._cancel_page_reprocessing)
         self.cancel_reprocess_btn.hide()
         self.mark_done_btn = PushButton("Mark page as Done", self)
@@ -343,6 +359,8 @@ class JobReviewWindow(FluentWindow):
             self.page_selector,
             self.next_btn,
             self.save_btn,
+            self.treat_as_text_btn,
+            self.cancel_reprocess_btn,
             self.mark_done_btn,
             self.export_btn,
             getattr(self, 'font_size_btn', None),
@@ -410,16 +428,27 @@ class JobReviewWindow(FluentWindow):
         root_layout.addWidget(self.ribbon)
         self.cuda_restart_notice = BodyLabel("", self)
         self.cuda_restart_notice.setWordWrap(True)
+        self.cuda_restart_notice.setSizePolicy(QSizePolicy.Preferred, QSizePolicy.Maximum)
+        self.cuda_restart_notice.setContentsMargins(12, 4, 12, 4)
         self.cuda_restart_notice.hide()
         root_layout.addWidget(self.cuda_restart_notice)
         if cuda_fault_reason() is not None:
             self._show_cuda_restart_notice(cuda_fault_reason())
         self.ocr_output_notice = BodyLabel("", self)
         self.ocr_output_notice.setWordWrap(True)
+        self.ocr_output_notice.setTextFormat(Qt.PlainText)
+        self.ocr_output_notice.setSizePolicy(QSizePolicy.Preferred, QSizePolicy.Maximum)
+        self.ocr_output_notice.setContentsMargins(12, 4, 12, 4)
         self.ocr_output_notice.setAccessibleName("OCR output completeness notice")
         self.ocr_output_notice.hide()
         root_layout.addWidget(self.ocr_output_notice)
-        root_layout.addLayout(content_layout)
+        self.reprocess_notice = BodyLabel("", self)
+        self.reprocess_notice.setWordWrap(True)
+        self.reprocess_notice.setSizePolicy(QSizePolicy.Preferred, QSizePolicy.Maximum)
+        self.reprocess_notice.setContentsMargins(12, 4, 12, 4)
+        self.reprocess_notice.hide()
+        root_layout.addWidget(self.reprocess_notice)
+        root_layout.addLayout(content_layout, 1)
         review_page.setLayout(root_layout)
         # add as a single subinterface
         self.addSubInterface(review_page, FluentIcon.DOCUMENT, "JSON Review")
@@ -647,20 +676,15 @@ class JobReviewWindow(FluentWindow):
                 self._prompt_save_for_current_page()
             self._apply_page(index)
 
-    def _apply_page(self, index: int) -> None:
-        if not self._pages:
-            return
-        index = max(0, min(len(self._pages) - 1, index))
-        self._overlay_timer.stop()
-        self._current_page_index = index
-        page = self._pages[index]
-        diagnostics = page.get("ocr_diagnostics") or {}
-        self._update_reprocess_controls()
+    def _update_ocr_output_notice(self, page, diagnostics):
         kind = diagnostics.get("output_kind")
         if diagnostics.get("status") == "skipped":
             details = diagnostics.get("skip_details") or {}
-            message = details.get("message") or diagnostics.get("skip_reason") or "No valid text regions"
-            self.ocr_output_notice.setText(f"OCR skipped — {message} Screening can miss real text.")
+            message = details.get("message") or "Automatic screening found no text regions to process."
+            message = f"OCR skipped. {message}"
+            if not self.treat_as_text_btn.isHidden():
+                message += " If you can see text, select Re-run OCR."
+            self.ocr_output_notice.setText(message)
             self.ocr_output_notice.show()
         elif kind in {"summary", "partial"} or diagnostics.get("truncated"):
             message = ("Truncated partial output" if kind == "partial" or diagnostics.get("truncated")
@@ -673,6 +697,15 @@ class JobReviewWindow(FluentWindow):
         else:
             self.ocr_output_notice.clear()
             self.ocr_output_notice.hide()
+
+    def _apply_page(self, index: int) -> None:
+        if not self._pages:
+            return
+        index = max(0, min(len(self._pages) - 1, index))
+        self._overlay_timer.stop()
+        self._current_page_index = index
+        page = self._pages[index]
+        self._update_reprocess_controls()
         oa = page.get("original_annotated") or []
         self.with_regions = oa
         # build line_id → index-in-original_annotated lookup for bbox display
@@ -808,34 +841,41 @@ class JobReviewWindow(FluentWindow):
     def _update_reprocess_controls(self):
         page = self._pages[self._current_page_index] if self._pages else {}
         diagnostics = page.get("ocr_diagnostics") or {}
-        job_type = self._job_type or ((self._job or {}).get("ocr_diagnostics") or {}).get("job_type")
-        # Older v2 printed skips are identified by their recorded engine.
-        printed = job_type == "printed" or (job_type is None and diagnostics.get("engine") == "kosmos-2.5")
-        self.treat_as_text_btn.setVisible(printed and diagnostics.get("status") == "skipped")
-        self.treat_as_text_btn.setEnabled(self._reprocess_worker is None)
-        self.cancel_reprocess_btn.setVisible(self._reprocess_worker is not None)
+        reprocessing = self._reprocess_worker is not None
+        self.treat_as_text_btn.setVisible(not reprocessing)
+        self.treat_as_text_btn.setEnabled(bool(page))
+        self.cancel_reprocess_btn.setVisible(reprocessing)
+        self._update_ocr_output_notice(page, diagnostics)
         locked = self._current_page_is_reprocessing()
         self.text_edit.setReadOnly(locked)
         self.save_btn.setEnabled(not locked)
         self.mark_done_btn.setEnabled(not locked)
 
+    def _page_ocr_engine(self, page):
+        engine = (page.get("ocr_diagnostics") or {}).get("engine")
+        if engine:
+            return engine
+        job_type = self._job_type or ((self._job or {}).get("ocr_diagnostics") or {}).get("job_type")
+        if job_type == "handwritten":
+            return "churro3b" if Settings().use_churro3b else "trocr"
+        return "kosmos-2.5"
+
     def _treat_current_page_as_text(self):
         if self._reprocess_worker is not None or not self._pages:
             return
         page = self._pages[self._current_page_index]
-        if (page.get("ocr_diagnostics") or {}).get("status") != "skipped":
-            return
-        job_type = self._job_type or ((self._job or {}).get("ocr_diagnostics") or {}).get("job_type")
-        if job_type == "handwritten" or (job_type is None and page["ocr_diagnostics"].get("engine") != "kosmos-2.5"):
-            return
         image_path = page.get("path")
         if not image_path or not os.path.isfile(image_path):
             self._show_reprocess_error("The processed page image could not be found.")
             return
-        box = MessageBox("Run OCR on this skipped page?",
-                         "OCR will bypass screening and replace this page's text, annotations and Done state. "
-                         "Other pages are kept. Cancellation or OCR failure leaves the page unchanged.", self)
-        box.yesButton.setText("Run OCR")
+        engine = self._page_ocr_engine(page)
+        message = ("If OCR succeeds, it will replace this page's text, including any manual edits, "
+                   "and its bounding boxes. It will also clear the page's Done state. "
+                   "Other pages are kept. Cancellation or OCR failure leaves this page's text intact.")
+        if engine == "kosmos-2.5":
+            message += "\n\nOCR will bypass automatic text screening for this page."
+        box = MessageBox("Re-run OCR on this page?", message, self)
+        box.yesButton.setText("Re-run OCR")
         if not box.exec():
             return
         try:
@@ -862,7 +902,7 @@ class JobReviewWindow(FluentWindow):
             self._show_reprocess_error(str(error))
             return
         worker = _PageReprocessWorker(image_path, page["page_id"], self._main_language,
-                                      os.path.splitext(os.path.basename(self.json_path))[0], self)
+                                      os.path.splitext(os.path.basename(self.json_path))[0], engine, self)
         self._reprocess_worker = worker
         worker.succeeded.connect(self._accept_reprocessed_page)
         worker.failed.connect(self._show_reprocess_error)
@@ -870,21 +910,22 @@ class JobReviewWindow(FluentWindow):
         worker.waiting_for_slot.connect(self._show_reprocess_wait)
         worker.finished.connect(self._finish_page_reprocessing)
         self._update_reprocess_controls()
-        self.treat_as_text_btn.setText("Reprocessing…")
+        self._show_reprocess_wait(False)
+        self.reprocess_notice.show()
         worker.start()
 
     def _cancel_page_reprocessing(self):
         if self._reprocess_worker is not None:
             self._reprocess_worker.requestInterruption()
-            self.cancel_reprocess_btn.setText("Cancelling…")
+            self.reprocess_notice.setText("Cancelling page OCR…")
             self.cancel_reprocess_btn.setEnabled(False)
 
     def is_reprocessing(self):
         return self._reprocess_worker is not None
 
     def _show_reprocess_wait(self, waiting):
-        self.treat_as_text_btn.setText("Waiting for GPU…" if waiting else "Reprocessing…")
-        self.cancel_reprocess_btn.setToolTip("Waiting for the shared GPU slot" if waiting else "Cancel at the next safe OCR boundary")
+        if self._reprocess_worker is not None and not self._reprocess_worker.isInterruptionRequested():
+            self.reprocess_notice.setText("Waiting for GPU…" if waiting else "Reprocessing page…")
 
     def _accept_reprocessed_page(self, result, notices):
         if self._close_after_reprocess or self._reprocess_worker.isInterruptionRequested():
@@ -908,8 +949,8 @@ class JobReviewWindow(FluentWindow):
                 replacement["line_map"] = deepcopy(result["line_map"])
             old = target.get("ocr_diagnostics") or {}
             diagnostics = normalize_ocr_diagnostics(result.get("ocr_diagnostics"))
-            if diagnostics["engine"] != "kosmos-2.5" or diagnostics["status"] != "processed":
-                raise RuntimeError("Forced OCR did not produce a processed printed page.")
+            if diagnostics["engine"] != self._reprocess_worker.engine or diagnostics["status"] != "processed":
+                raise RuntimeError("OCR did not return a processed page from the selected engine.")
             diagnostics["manual_override"] = True
             for key in ("skip_reason", "skip_details"):
                 if key in old:
@@ -957,8 +998,7 @@ class JobReviewWindow(FluentWindow):
         self._reprocess_target = None
         self._reprocess_page_order = None
         worker.deleteLater()
-        self.treat_as_text_btn.setText("Re-run OCR on this page")
-        self.cancel_reprocess_btn.setText("Cancel page OCR")
+        self.reprocess_notice.hide()
         self.cancel_reprocess_btn.setEnabled(True)
         self._update_reprocess_controls()
         if self._close_after_reprocess:

@@ -12,7 +12,7 @@ from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
 from PIL import Image
-from PySide6.QtCore import QTimer
+from PySide6.QtCore import QRect, QTimer
 from PySide6.QtGui import QCloseEvent
 from PySide6.QtWidgets import QApplication
 
@@ -97,13 +97,13 @@ class ReviewReprocessingTests(unittest.TestCase):
             self.pump(lambda: self.view._reprocess_worker is None)
 
     def test_success_preserves_identity_unrelated_edits_counts_and_history(self):
-        self.assertEqual(self.view.treat_as_text_btn.text(), "Re-run OCR on this page")
+        self.assertEqual(self.view.treat_as_text_btn.text(), "Re-run OCR")
         tooltip = self.view.treat_as_text_btn.toolTip()
-        for explanation in ("screening skipped", "Screening can miss real text", "confirm",
-                            "bounding boxes", "Done state", "other pages stay unchanged", "cancel"):
+        for explanation in ("selected page", "text screening", "confirm", "manual edits",
+                            "bounding boxes", "Done state", "cancel"):
             self.assertIn(explanation, tooltip)
         self.run_ui()
-        self.assertEqual(self.view.treat_as_text_btn.text(), "Re-run OCR on this page")
+        self.assertEqual(self.view.treat_as_text_btn.text(), "Re-run OCR")
         self.assertEqual(self.errors, [])
         saved = load_job(self.path)
         page = saved["pages"][0]
@@ -125,7 +125,7 @@ class ReviewReprocessingTests(unittest.TestCase):
         self.assertEqual(summary["counts"]["override_reprocessed_pages"], 1)
         self.assertFalse(summary["pages_match_expected"])
         self.assertFalse(self.view.text_edit.isReadOnly())
-        self.assertTrue(self.view.treat_as_text_btn.isHidden())
+        self.assertFalse(self.view.treat_as_text_btn.isHidden())
         self.view.load_json_fast(self.path)
         self.view._apply_page(0)
         self.assertEqual(self.view._pages[0]["ocr_diagnostics"], diagnostics)
@@ -140,16 +140,95 @@ class ReviewReprocessingTests(unittest.TestCase):
         self.assertIn("could not be found", self.errors[0])
         self.assertEqual(load_job(self.path), self.job)
 
-    def test_processed_or_handwritten_pages_cannot_trigger(self):
+    def test_processed_printed_page_can_be_replaced_after_confirmation(self):
         self.view._apply_page(1)
-        self.assertTrue(self.view.treat_as_text_btn.isHidden())
-        self.view._treat_current_page_as_text()
-        self.assertIsNone(self.view._reprocess_worker)
-        self.view._job_type = "handwritten"
+        self.assertFalse(self.view.treat_as_text_btn.isHidden())
+        self.assertTrue(self.view.treat_as_text_btn.isEnabled())
+        self.dialog.return_value.exec.return_value = False
+        with patch.object(self.kosmos, "run_kosmos_processed_page") as recognize:
+            self.view.treat_as_text_btn.click()
+            self.dialog.return_value.exec.assert_called_once()
+            recognize.assert_not_called()
+            self.assertEqual(load_job(self.path), self.job)
+        self.dialog.return_value.exec.return_value = True
+        self.run_ui(result=dict(self.result(), page_id="4"))
+        title, message, _parent = self.dialog.call_args.args
+        self.assertEqual(title, "Re-run OCR on this page?")
+        self.assertIn("manual edits", message)
+        self.assertIn("clear the page's Done state", message)
+        self.assertIn("bypass automatic text screening", message)
+        saved = load_job(self.path)
+        self.assertEqual(saved["pages"][0], self.job["pages"][0])
+        self.assertEqual(saved["pages"][1]["lines"], ["==recognized=="])
+
+    def test_handwritten_page_reuses_recorded_engine(self):
+        for engine, module_name, attempt in (
+            ("trocr", "trocr", "_run_trocr_page"),
+            ("churro3b", "churro3b", "_run_churro_page"),
+        ):
+            with self.subTest(engine=engine):
+                self.job["ocr_diagnostics"]["job_type"] = "handwritten"
+                page = self.job["pages"][1]
+                page["ocr_diagnostics"] = {"engine": engine, "status": "processed"}
+                page["done"] = True
+                save_job(self.path, self.job)
+                self.view._job_type = "handwritten"
+                self.view.load_json_fast(self.path)
+                self.view._apply_page(1)
+                self.assertFalse(self.view.treat_as_text_btn.isHidden())
+                result = dict(self.result(), page_id="4", ocr_diagnostics={
+                    "engine": engine, "status": "processed", "output_kind": "full_transcription"})
+                module = importlib.import_module(f"app.modules.{module_name}")
+                with patch.object(module, attempt, return_value=result) as recognize:
+                    self.view.treat_as_text_btn.click()
+                    self.pump(lambda: self.view._reprocess_worker is None)
+                self.assertNotIn("screening", self.dialog.call_args.args[1])
+                recognize.assert_called_once()
+                self.assertEqual(recognize.call_args.args[0], {"image_path": self.image, "page_id": "4"})
+                saved = load_job(self.path)["pages"][1]
+                self.assertEqual(saved["lines"], ["==recognized=="])
+                self.assertFalse(saved["done"])
+                self.assertEqual(saved["ocr_diagnostics"]["engine"], engine)
+
+    def test_skipped_notice_uses_a_compact_row_and_human_readable_reason(self):
+        self.view._pages[0]["ocr_diagnostics"].pop("skip_details")
         self.view._apply_page(0)
-        self.assertTrue(self.view.treat_as_text_btn.isHidden())
-        self.view._treat_current_page_as_text()
-        self.assertIsNone(self.view._reprocess_worker)
+        notice = self.view.ocr_output_notice
+        self.assertIn("Automatic screening found no text regions", notice.text())
+        self.assertNotIn("no_valid_text_sections", notice.text())
+        layout = notice.parentWidget().layout()
+        layout.setGeometry(QRect(0, 0, 1400, 900))
+        self.assertLess(notice.height(), 80)
+        self.assertGreater(self.view.splitter.height(), 700)
+
+    def test_ocr_controls_fit_the_ribbon_at_minimum_window_width(self):
+        ribbon = self.view.ribbon
+        layout = ribbon.layout()
+        rerun = self.view.treat_as_text_btn
+        cancel = self.view.cancel_reprocess_btn
+
+        def assert_control_fits(button, hidden_button):
+            layout.setGeometry(QRect(0, 0, self.view.minimumWidth(), ribbon.height()))
+            self.assertFalse(button.isHidden())
+            self.assertTrue(hidden_button.isHidden())
+            self.assertEqual(button.height(), self.view.save_btn.height())
+            self.assertGreaterEqual(button.width(), button.sizeHint().width())
+            self.assertLess(self.view.show_boxes_switch.geometry().right(), layout.geometry().right())
+
+        assert_control_fits(rerun, cancel)
+        with patch.object(self.kosmos, "run_kosmos_processed_page",
+                          side_effect=lambda *args, **kwargs: self.release.wait(5)):
+            self.view._treat_current_page_as_text()
+            self.assertEqual(self.view.reprocess_notice.text(), "Reprocessing page…")
+            self.view._show_reprocess_wait(True)
+            assert_control_fits(cancel, rerun)
+            self.view._cancel_page_reprocessing()
+            assert_control_fits(cancel, rerun)
+            self.assertEqual(self.view.reprocess_notice.text(), "Cancelling page OCR…")
+            self.release.set()
+            self.pump(lambda: self.view._reprocess_worker is None)
+        assert_control_fits(rerun, cancel)
+        self.assertTrue(self.view.reprocess_notice.isHidden())
 
     def test_worker_exception_preserves_page_and_sidecar(self):
         before = read_integrity(self.path)
@@ -365,7 +444,7 @@ class ReviewReprocessingTests(unittest.TestCase):
             try:
                 self.pump(normal_entered.is_set)
                 self.view._treat_current_page_as_text()
-                self.pump(lambda: self.view.treat_as_text_btn.text() == "Waiting for GPU…")
+                self.pump(lambda: self.view.reprocess_notice.text() == "Waiting for GPU…")
                 owner.load.assert_not_called()
                 self.assertTrue(self.view.text_edit.isReadOnly())
                 self.release.set()
@@ -392,7 +471,7 @@ class ReviewReprocessingTests(unittest.TestCase):
             try:
                 self.pump(normal_entered.is_set)
                 self.view._treat_current_page_as_text()
-                self.pump(lambda: self.view.treat_as_text_btn.text() == "Waiting for GPU…")
+                self.pump(lambda: self.view.reprocess_notice.text() == "Waiting for GPU…")
                 self.view._cancel_page_reprocessing()
                 self.pump(lambda: self.view._reprocess_worker is None)
                 owner.load.assert_not_called()

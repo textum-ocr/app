@@ -372,7 +372,7 @@ and warns that screening can miss real text. Skip metadata survives save/load;
 exports retain the empty page's position. Cancellation is checked between pages
 and after screening, before OCR/save. These thresholds are heuristics: faint-text
 and false-negative accuracy need real-model validation. Review can force OCR
-of a selected skipped printed page using **Re-run OCR on this page**, bypassing screening.
+of a selected printed page using **Re-run OCR**, bypassing screening.
 
 Model requirements now include Wilhelm's Churro preparation upgrades:
 `transformers==5.10.2`, `huggingface-hub==1.26.1`, `hf-xet==1.6.0`,
@@ -409,13 +409,14 @@ page counts and completeness/summary warnings without changing job status or
 CPU notices. Legacy results without expected-count metadata are not assigned
 invented counts.
 
-**Re-run OCR on this page** asks before replacing the selected page's OCR text, annotations,
-line map and Done state. It uses that already-processed image: no rotation,
-splitting, detector screening or generated-image rewrite is repeated. Inference
-runs on a cancellable background thread with the normal Kosmos context limits,
-tiling, optional summary/full-result policy and CUDA-to-CPU retry. The job's saved
-language is passed through. Summary/partial notices remain explicit, and CUDA
-context faults keep the CPU/restart notice in review and the main job view.
+**Re-run OCR** is available on skipped and processed pages in Review. It asks before
+replacing the selected page's text, including manual edits, and clearing its Done
+state. It uses the already-processed image on a cancellable background thread.
+Printed pages use Kosmos with its normal recovery policy and bypass text screening.
+Handwritten pages use the recorded engine, or the current handwritten engine setting
+if the result predates engine metadata. The job's saved language is passed through.
+Summary and partial output are labeled in Review. A CUDA context fault displays a
+CPU/restart notice in Review and the main job view.
 
 Normal jobs and review OCR share a FIFO GPU execution slot, held through model
 cleanup. Review shows **Waiting for GPU** before loading any models; waiting can

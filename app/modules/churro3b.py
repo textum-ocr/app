@@ -361,6 +361,13 @@ def _process_page_info(page_info, language, should_stop_check=None):
     return results
 
 
+def run_churro3b_processed_page(image_path, page_id, language="Unset", should_stop_check=None):
+    """Recognize an already-processed page without preprocessing it again."""
+    results = _process_page_info([{"image_path": image_path, "page_id": page_id}],
+                                 language, should_stop_check)
+    return results[0] if results else None
+
+
 def _run_preprocessed(processed_paths, double_pages, language, should_stop_check):
     if should_stop_check and should_stop_check():
         return None

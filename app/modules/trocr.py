@@ -313,6 +313,15 @@ def _process_page_info(page_info: List[Dict[str, Any]], language: str, enhance_c
 
     return results
 
+
+def run_trocr_processed_page(image_path: str, page_id: str, language: str = "Unset",
+                             should_stop_check=None) -> Optional[Dict[str, Any]]:
+    """Recognize an already-processed page without preprocessing it again."""
+    results = _process_page_info([{"image_path": image_path, "page_id": page_id}],
+                                 language, "auto", should_stop_check=should_stop_check)
+    return results[0] if results else None
+
+
 def run_trocr_single_image(image_path: str, output_dir: str, page_num: int = 1, language: str = "Unset", double_pages: bool = False, selected_rotation: int = 0, enhance_contrast: str = "auto", save_line_images: bool = False, should_stop_check=None) -> Optional[List[Dict[str, Any]]]:
     """run trocr on a single image with yolo line segmentation
 
