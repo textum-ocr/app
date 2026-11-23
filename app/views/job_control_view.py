@@ -28,6 +28,7 @@ from app.controller.export import export_pages_data, load_and_parse_json_export_
 from app.controller.job import _job_output_paths
 from app.models.job_db import Job, JobDB, JobSummary
 from app.models.settings import Settings
+from app.utils.gpu_resource_manager import CPU_RETRY_REASON, NO_CUDA_REASON
 from app.utils.resource_path import get_resource_path
 from app.views.export_dialog import show_format_dialog
 from app.views.job_card_delegate import JobCardDelegate
@@ -150,7 +151,9 @@ class JobControlView(QWidget):
         self.cuda_restart_note_label.show()
 
     def _on_cpu_fallback_changed(self, job_id, notices):
-        first_notice = bool(notices) and job_id not in self._cpu_fallback_notices
+        previous = self._cpu_fallback_notices.get(job_id, ())
+        first_fallback = (any(reason != NO_CUDA_REASON for _, reason in notices)
+                          and all(reason == NO_CUDA_REASON for _, reason in previous))
         if notices:
             self._cpu_fallback_notices[job_id] = tuple(notices)
         else:
@@ -163,15 +166,26 @@ class JobControlView(QWidget):
                 self.job_delegate.sizeHintChanged.emit(index)
                 break
         count = len(self._cpu_fallback_notices)
-        self.cpu_fallback_note_label.setText(
-            f"CPU processing active in {count} running job(s). Some models may still use GPU; processing may be slower."
-            if count else "")
+        reasons = {reason for active in self._cpu_fallback_notices.values() for _, reason in active}
+        jobs = "job" if count == 1 else "jobs"
+        if reasons == {NO_CUDA_REASON}:
+            message = f"Processing {count} running {jobs} on CPU. CUDA is unavailable."
+        elif reasons:
+            message = f"CPU processing in {count} running {jobs}. See the job cards for details."
+            if CPU_RETRY_REASON in reasons:
+                message += " OCR switched to CPU after a CUDA error."
+        else:
+            message = ""
+        self.cpu_fallback_note_label.setText(message)
         self.cpu_fallback_note_label.setVisible(bool(count))
         self.jobs_list.verticalScrollBar().setValue(scroll)
         self._pending_scroll_restore_value = scroll
         self._restore_scroll_value_later()
-        if first_notice:
-            InfoBar.info(title="CPU processing", content="Some models for this job are using CPU; processing may be slower.",
+        if first_fallback:
+            content = ("OCR switched to CPU after a CUDA error."
+                       if any(reason == CPU_RETRY_REASON for _, reason in notices)
+                       else "This job is using CPU for some models. See the job card for details.")
+            InfoBar.info(title="CPU processing", content=content,
                          position=InfoBarPosition.TOP, parent=self, duration=5000)
 
     def _build_ui(self) -> None:

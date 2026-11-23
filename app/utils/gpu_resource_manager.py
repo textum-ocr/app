@@ -18,6 +18,8 @@ from typing import Callable
 import torch
 
 logger = logging.getLogger("GPUResourceManager")
+NO_CUDA_REASON = "No CUDA available"
+CPU_RETRY_REASON = "Forced CPU mode for retry"
 
 # Bytes, retained from Richard's May implementation; validate on real hardware.
 MODEL_MEMORY_ESTIMATES = {
@@ -229,7 +231,7 @@ def _preflight_model_device(model_name: str) -> tuple[str, str | None]:
         report_cuda_fault(exc)
         return "cpu", f"Cannot query CUDA availability: {exc}"
     if not has_cuda:
-        return "cpu", "No CUDA available"
+        return "cpu", NO_CUDA_REASON
 
     # Use the current device, as the loaders do, rather than source GPU 0.
     # Exact sm_* membership preserves Wilhelm's conservative source policy;
@@ -288,7 +290,7 @@ def select_model_device(
     if force_cpu:
         fault = cuda_fault_reason()
         device = "cpu"
-        reason = f"CUDA disabled until app restart: {fault}" if fault else "Forced CPU mode for retry"
+        reason = f"CUDA disabled until app restart: {fault}" if fault else CPU_RETRY_REASON
     else:
         device, reason = _preflight_model_device(model_name)
     if device == "cuda":

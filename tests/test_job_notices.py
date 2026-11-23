@@ -246,6 +246,20 @@ class JobNoticeTests(unittest.TestCase):
         self.assertIn("1 running", view.cpu_fallback_note_label.text())
         self.assertEqual(self.toast.call_count, 1)
 
+    def test_cpu_only_status_stays_quiet_and_cuda_retry_is_called_out(self):
+        worker = self.start()
+        view = self.make_view()
+        view._apply_jobs_snapshot([summary()], 1)
+        worker.cpu_fallback.emit("a", "trocr", resources.NO_CUDA_REASON)
+        self.assertEqual(view.cpu_fallback_note_label.text(),
+                         "Processing 1 running job on CPU. CUDA is unavailable.")
+        self.toast.assert_not_called()
+        worker.cpu_fallback.emit("a", "trocr", resources.CPU_RETRY_REASON)
+        self.assertIn("switched to CPU after a CUDA error", view.cpu_fallback_note_label.text())
+        self.assertIn("CUDA error", self.toast.call_args.kwargs["content"])
+        self.controller.stop_job("a")
+        self.assertTrue(view.cpu_fallback_note_label.isHidden())
+
     def test_notice_update_does_not_reset_model_or_request_db_refresh(self):
         worker = self.start()
         view = self.make_view()
