@@ -8,9 +8,11 @@ from typing import TypedDict, Literal, get_args, get_origin, get_type_hints, is_
 from types import UnionType
 from math import isfinite
 from difflib import SequenceMatcher
+import logging
 
 from app.utils.file_io import atomic_write_json
 
+logger = logging.getLogger(__name__)
 
 # ---------------------------------------------------------------------------
 # TypedDicts
@@ -188,17 +190,23 @@ def load_job(path: str) -> JobResultV2:
     return normalize_v2_job_payload(data)
 
 
-def save_job(path: str, job: JobResultV2) -> None:
+def save_job(path: str, job: JobResultV2) -> str | None:
     """Validate *job* and write it atomically to *path*.
 
-    Raises ValueError if the job fails validation so callers know something
-    went wrong rather than silently persisting corrupt state.
+    Validation and result write errors propagate. Once the result is committed,
+    return an optional warning if its integrity metadata could not be refreshed.
     """
     job = validate_job(job)
     atomic_write_json(path, job)
     if "expected_pages" in (job.get("ocr_diagnostics") or {}):
         from app.utils.ocr_integrity import write_integrity
-        write_integrity(path, job)
+        try:
+            write_integrity(path, job)
+        except (OSError, RuntimeError) as error:
+            warning = f"The result was saved, but integrity metadata could not be updated: {error}"
+            logger.warning("%s (result: %s)", warning, path)
+            return warning
+    return None
 
 
 # ---------------------------------------------------------------------------

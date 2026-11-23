@@ -116,8 +116,8 @@ class OCRIntegrityTests(unittest.TestCase):
         save_job(self.path, self.job)
         self.job["pages"][0]["lines"] = ["new"]
         with patch.object(integrity, "atomic_write_json", side_effect=OSError("sidecar write failed")):
-            with self.assertRaisesRegex(OSError, "sidecar write"):
-                save_job(self.path, self.job)
+            warning = save_job(self.path, self.job)
+        self.assertIn("sidecar write failed", warning)
         self.assertEqual(load_job(self.path)["pages"][0]["lines"], ["new"])
         self.assertIsNone(integrity.read_integrity(self.path))
 

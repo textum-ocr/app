@@ -11,6 +11,8 @@ from qfluentwidgets import (
     SwitchButton,
     MessageBox,
     BodyLabel,
+    InfoBar,
+    InfoBarPosition,
 )
 from PySide6.QtWidgets import QWidget, QHBoxLayout, QVBoxLayout, QGraphicsView, QGraphicsScene, QFrame, QSizePolicy, QSplitter
 from PySide6.QtGui import QFont, QColor, QPainter, QPixmap, QImage, QPen, QIcon, QFontMetrics, QTransform, QSyntaxHighlighter, QTextCharFormat
@@ -740,16 +742,11 @@ class JobReviewWindow(FluentWindow):
             idx = self._current_page_index
             current = bool(self._done_pages[idx]) if self._done_pages is not None else False
             new_val = not current
+            if not self._save_review_page(idx, done=new_val):
+                return
             if self._done_pages is not None:
                 self._done_pages[idx] = new_val
             self._pages[idx]["done"] = new_val
-            # persist via v2 save_job
-            try:
-                if self._job is not None:
-                    self._job["pages"][idx]["done"] = new_val
-                    save_job(self.json_path, self._job)
-            except Exception:
-                pass
             self._update_mark_done_button(new_val)
             try:
                 if new_val:
@@ -772,18 +769,37 @@ class JobReviewWindow(FluentWindow):
                 # Schema is intentionally flat; grouped live state must be
                 # collapsed before writing to disk.
                 self._current_line_map = line_groups_to_line_map(self._current_line_groups)
+                if not self._save_review_page(idx, lines=new_lines, line_map=list(self._current_line_map)):
+                    return
                 # update in-memory state
                 self._pages[idx]["lines"] = new_lines
                 self._pages[idx]["line_map"] = list(self._current_line_map)
                 self._editor_lines_snapshot = new_lines
                 self._last_live_lines = new_lines
-                # persist
-                if self._job is not None:
-                    self._job["pages"][idx]["lines"] = new_lines
-                    self._job["pages"][idx]["line_map"] = list(self._current_line_map)
-                    save_job(self.json_path, self._job)
-        except Exception:
-            pass
+        except Exception as error:
+            InfoBar.error(title="Could not save page", content=str(error),
+                          position=InfoBarPosition.TOP, parent=self, duration=6000)
+
+    def _save_review_page(self, index, **changes):
+        if self._job is None:
+            return False
+        pages = list(self._job["pages"])
+        pages[index] = {**pages[index], **changes}
+        updated = {**self._job, "pages": pages}
+        try:
+            warning = save_job(self.json_path, updated)
+        except Exception as error:
+            InfoBar.error(title="Could not save page", content=str(error),
+                          position=InfoBarPosition.TOP, parent=self, duration=6000)
+            return False
+        self._job = updated
+        self._show_integrity_save_warning(warning)
+        return True
+
+    def _show_integrity_save_warning(self, warning):
+        if warning:
+            InfoBar.warning(title="Integrity metadata unavailable", content=warning,
+                            position=InfoBarPosition.TOP, parent=self, duration=8000)
 
     def _current_page_is_reprocessing(self):
         return (self._reprocess_target is not None and bool(self._pages)
@@ -908,11 +924,7 @@ class JobReviewWindow(FluentWindow):
             if result_signature(self.json_path) != signature:
                 raise RuntimeError("Job results changed during the save. Reload before retrying.")
             # Shared writer also refreshes the sidecar without recapturing counts.
-            try:
-                save_job(self.json_path, latest)
-            except Exception as error:
-                raise RuntimeError(f"Could not save page OCR: {error}. The result may have been written before "
-                                   "its sidecar failed. Reload the job before retrying.") from error
+            warning = save_job(self.json_path, latest)
             self._job = latest
             # Update only the selected page; do not replace a different page's
             # currently unsaved editor text, live maps or cursor/zoom state.
@@ -923,6 +935,7 @@ class JobReviewWindow(FluentWindow):
             self.page_selector.setItemIcon(index, QIcon())
             if self._current_page_index == index:
                 self._apply_page(index)
+            self._show_integrity_save_warning(warning)
         except Exception as error:
             self._show_reprocess_error(str(error))
 

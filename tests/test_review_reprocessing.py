@@ -322,11 +322,14 @@ class ReviewReprocessingTests(unittest.TestCase):
 
     def test_sidecar_failure_reports_partial_save_and_rejects_stale_summary(self):
         from app.utils import ocr_integrity
-        with patch.object(ocr_integrity, "atomic_write_json", side_effect=OSError("sidecar denied")):
+        with patch.object(ocr_integrity, "atomic_write_json", side_effect=OSError("sidecar denied")), \
+             patch.object(self.view, "_show_integrity_save_warning") as warn:
             self.run_ui()
         self.assertEqual(load_job(self.path)["pages"][0]["lines"], ["==recognized=="])
         self.assertIsNone(read_integrity(self.path))
-        self.assertIn("Reload the job", self.errors[0])
+        self.assertIn("sidecar denied", warn.call_args.args[0])
+        self.assertEqual(self.errors, [])
+        self.assertEqual(self.view._pages[0]["lines"], ["==recognized=="])
 
     def test_worker_fault_notice_and_scoped_context_reach_ui_without_gpu_ops(self):
         scopes = []
