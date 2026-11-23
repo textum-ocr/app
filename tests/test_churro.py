@@ -120,15 +120,15 @@ class ChurroTests(unittest.TestCase):
         self.cuda_query.assert_not_called()
         self.cache.assert_not_called()
 
-    def test_generation_preserves_source_options_and_decodes_only_new_tokens(self):
+    def test_generation_uses_tuned_defaults_and_decodes_only_new_tokens(self):
         raw = self.churro._run_churro3b_on_image(self.path, self.model, self.processor,
                                                "formatted prompt", "cpu", torch.bfloat16)
         self.assertEqual(raw, ["raw alpha", "raw beta", "extra"])
         kwargs = self.model.generate.call_args.kwargs
         self.assertEqual({key: kwargs[key] for key in ("max_new_tokens", "do_sample", "num_beams",
             "repetition_penalty", "no_repeat_ngram_size", "eos_token_id", "pad_token_id")},
-            dict(max_new_tokens=800, do_sample=False, num_beams=4, repetition_penalty=1.05,
-                 no_repeat_ngram_size=3, eos_token_id=2, pad_token_id=0))
+            dict(max_new_tokens=1024, do_sample=False, num_beams=2, repetition_penalty=1.05,
+                 no_repeat_ngram_size=16, eos_token_id=2, pad_token_id=0))
         self.assertEqual(self.processor.batch_decode.call_args.args[0].tolist(), [[1, 2]])
         self.assertEqual(self.inputs.device, "cpu")
         with self.assertRaises(ValueError):

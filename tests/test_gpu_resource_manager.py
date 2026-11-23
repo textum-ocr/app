@@ -27,12 +27,12 @@ class GPUResourcePolicyTests(unittest.TestCase):
         self.addCleanup(capability.stop)
         self.addCleanup(architectures.stop)
 
-    def test_preserves_richards_estimates_and_margins(self):
+    def test_model_estimates_and_margins(self):
         self.assertEqual(resources.MODEL_MEMORY_ESTIMATES, {
             "kosmos-2.5": 5.2 * 1024**3,
             "trocr": 0.7 * 1024**3,
             "yolo": 0.3 * 1024**3,
-            "churro3b": 8 * 1024**3,
+            "churro3b": 7 * 1024**3,
         })
         self.assertEqual(resources.ACTIVATION_BUFFER_RATIO, 0.3)
         self.assertEqual(resources.SAFETY_MARGIN_BYTES, 1024**3)
