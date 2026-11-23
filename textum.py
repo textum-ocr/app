@@ -1,4 +1,11 @@
 import os
+import sys
+
+# Allow launchers to override the macOS default before Qt initializes.
+# this is hacky but since macos isn't explicitly supported it's fine for testing dev builds
+if sys.platform == "darwin":
+    os.environ.setdefault("QT_SCALE_FACTOR", "0.9")
+
 # disable pytorch jit to prevent source code introspection issues in nuitka builds
 os.environ.setdefault('PYTORCH_JIT', '0')
 os.environ.setdefault('HF_HUB_DISABLE_PROGRESS_BARS', '1')
@@ -21,7 +28,6 @@ from app.views.home_view import HomeView
 from app.views.job_control_view import JobControlView
 from app.views.settings_view import SettingsView
 from app.utils.resource_path import get_resource_path
-import sys
 import logging
 from logging.handlers import RotatingFileHandler
 from app.controller.job import JobController
