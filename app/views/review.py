@@ -863,6 +863,9 @@ class JobReviewWindow(FluentWindow):
             self.cancel_reprocess_btn.setText("Cancelling…")
             self.cancel_reprocess_btn.setEnabled(False)
 
+    def is_reprocessing(self):
+        return self._reprocess_worker is not None
+
     def _show_reprocess_wait(self, waiting):
         self.treat_as_text_btn.setText("Waiting for GPU…" if waiting else "Reprocessing…")
         self.cancel_reprocess_btn.setToolTip("Waiting for the shared GPU slot" if waiting else "Cancel at the next safe OCR boundary")
@@ -924,6 +927,8 @@ class JobReviewWindow(FluentWindow):
             self._show_reprocess_error(str(error))
 
     def _show_reprocess_error(self, message):
+        if self._close_after_reprocess:
+            return
         box = MessageBox("Page OCR failed", message, self)
         box.exec()
 

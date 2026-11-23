@@ -308,6 +308,7 @@ class JobController(QObject):
         self.settings = settings or Settings()
         self.job_db = JobDB(self.settings)
         self.workers = {}  # job_id: worker
+        self._shutting_down = False
         self._cpu_fallback_notices = {}
         self._published_cuda_fault = None
         self._notification_sound = None
@@ -341,8 +342,17 @@ class JobController(QObject):
         if orphaned:
             logger.info(f"Recovered {len(orphaned)} orphaned running job(s) to pending on startup.")
 
+    def begin_shutdown(self):
+        """Stop dispatch before asking running jobs to cancel."""
+        self._shutting_down = True
+        for job in self.job_db.list_jobs():
+            if job.status == "running":
+                self.stop_job(job.id)
+
     def try_start_pending_jobs(self) -> int:
         """fill free worker slots with pending jobs"""
+        if self._shutting_down:
+            return 0
         try:
             self.settings.reload()
         except Exception:
@@ -425,6 +435,8 @@ class JobController(QObject):
             self.cpu_fallback_changed.emit(job_id, ())
 
     def start_job(self, job_id) -> bool:
+        if self._shutting_down:
+            return False
         logger.info(f"request to start job {job_id}")
         if job_id in self.workers:
             logger.info(f"worker for job {job_id} is still retained; not starting a duplicate.")
@@ -523,6 +535,9 @@ class JobController(QObject):
         return True
 
     def _restart_next_batch_job(self):
+        if self._shutting_down:
+            self._bulk_restart_ids = self._bulk_restart_summary = None
+            return
         if not self._bulk_restart_ids:
             summary = dict(self._bulk_restart_summary)
             self._bulk_restart_ids = self._bulk_restart_summary = None

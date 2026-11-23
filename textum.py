@@ -14,6 +14,7 @@ from ultralytics import settings as yolo_settings
 yolo_settings.update({"sync": False})
 
 from PySide6.QtWidgets import QApplication
+from PySide6.QtCore import QTimer
 from PySide6.QtGui import QIcon
 from qfluentwidgets import FluentWindow, FluentIcon, setTheme, Theme, MessageBox
 from app.views.home_view import HomeView
@@ -34,52 +35,45 @@ class MainWindow(FluentWindow):
         super().__init__()
         self.job_controller = job_controller
         self.job_db = JobDB(settings)
+        self.job_control_view = None
+        self._shutdown_timer = QTimer(self)
+        self._shutdown_timer.setInterval(100)
+        self._shutdown_timer.timeout.connect(self._finish_shutdown)
+        self._shutdown_requested = False
+
+    def _has_active_ocr(self):
+        return bool(self.job_controller.workers) or (
+            self.job_control_view is not None and self.job_control_view.has_review_ocr()
+        )
+
+    def _finish_shutdown(self):
+        if not self._has_active_ocr():
+            self._shutdown_timer.stop()
+            self.close()
 
     def closeEvent(self, event):
-        any_running = False
-        try:
-            jobs = self.job_db.list_jobs()
-            any_running = any(getattr(j, 'status', None) == 'running' for j in jobs)
-        except Exception:
-            pass
-        if not any_running:
-            try:
-                if getattr(self.job_controller, 'workers', {}):
-                    any_running = True
-            except Exception:
-                pass
-
-        if any_running:
-            box = MessageBox(
-                "Confirm App Exit ?",
-                "There are still jobs running, they will be forced to stop if you exit now.",
-                self,
-            )
-            box.yesButton.setText("EXIT APP AND KILL ALL RUNNING JOBS")
-            box.cancelButton.setText("Don't exit")
-            box.cancelButton.setFocus()
-
-            if not box.exec():
-                event.ignore()
-                return
-
-            try:
-                # request stop for all running jobs
-                for job in self.job_db.list_jobs():
-                    try:
-                        if getattr(job, 'status', None) == 'running':
-                            self.job_controller.stop_job(job.id)
-                    except Exception:
-                        pass
-                # ensure any leftover workers are also stopped
-                for jid in list(getattr(self.job_controller, 'workers', {}).keys()):
-                    try:
-                        self.job_controller.stop_job(jid)
-                    except Exception:
-                        pass
-            except Exception:
-                pass
-
+        if not self._shutdown_requested:
+            if self._has_active_ocr():
+                box = MessageBox(
+                    "Confirm App Exit",
+                    "Cancel active OCR and exit once the workers have stopped?",
+                    self,
+                )
+                box.yesButton.setText("Cancel OCR and exit")
+                box.cancelButton.setText("Don't exit")
+                box.cancelButton.setFocus()
+                if not box.exec():
+                    event.ignore()
+                    return
+            self._shutdown_requested = True
+            self.job_controller.begin_shutdown()
+            if self.job_control_view is not None:
+                self.job_control_view.close_review_windows()
+        if self._has_active_ocr():
+            event.ignore()
+            self.setEnabled(False)
+            self._shutdown_timer.start()
+            return
         super().closeEvent(event)
 
 if __name__ == "__main__":
@@ -152,6 +146,7 @@ if __name__ == "__main__":
     window.navigationInterface.setCollapsible(False)
 
     job_control_view = JobControlView(job_controller=job_controller)
+    window.job_control_view = job_control_view
     home_view = HomeView(job_control_view=job_control_view, job_controller=job_controller)
     settings_view = SettingsView()
 

@@ -609,6 +609,19 @@ class JobControlView(QWidget):
         if window is not None and window in self._review_windows:
             self._review_windows.remove(window)
 
+    def has_review_ocr(self):
+        self._cleanup_invalid_review_windows()
+        return any(window.is_reprocessing() for window in self._review_windows)
+
+    def close_review_windows(self):
+        self._cleanup_invalid_review_windows()
+        for window in list(self._review_windows):
+            active = window.is_reprocessing()
+            if active:
+                window.setEnabled(False)
+            if active or window.isVisible():
+                window.close()
+
     def _cleanup_invalid_review_windows(self) -> None:
         """Drop stale review window references to deleted Qt objects."""
         invalid_job_ids = []

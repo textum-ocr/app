@@ -93,6 +93,20 @@ class JobSchedulingTests(unittest.TestCase):
         self.assertEqual(self.settings.max_concurrent_jobs, 3)
         self.construct.assert_called_once()
 
+    def test_shutdown_cancels_active_work_without_starting_the_queue(self):
+        active = self.add("active")
+        pending = self.add("pending")
+        self.assertTrue(self.controller.start_job(active.id))
+        worker = self.controller.workers[active.id]
+        self.settings.auto_start_jobs = True
+        self.controller.begin_shutdown()
+        self.assertTrue(worker.stopped)
+        self.assertEqual(active.status, "cancelled")
+        worker.exit_thread()
+        self.assertEqual(pending.status, "pending")
+        self.assertFalse(self.controller.start_job(pending.id))
+        self.construct.assert_called_once()
+
     def test_cpu_manual_start_uses_configured_limit(self):
         self.cuda.return_value = False
         for name in ("a", "b", "c", "d"):
