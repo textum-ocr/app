@@ -16,7 +16,8 @@ def atomic_write_json(path, data: object, indent: int = 4) -> None:
     dir_.mkdir(parents=True, exist_ok=True)
     fd, tmp_path = tempfile.mkstemp(dir=dir_, suffix=".tmp")
     try:
-        with os.fdopen(fd, "w", encoding="utf-8") as f:
+        # The integrity digest uses LF JSON bytes on every platform.
+        with os.fdopen(fd, "w", encoding="utf-8", newline="\n") as f:
             json.dump(data, f, indent=indent)
             f.flush()
             os.fsync(f.fileno())
