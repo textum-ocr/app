@@ -1,8 +1,8 @@
 # Integration TODOs
 
 Updated 2026-10-17. Outstanding follow-ups, not evidence that checks passed.
-The remaining implementation sequence is tracked in the
-[semantic inventory](richard-wilhelm-semantic-inventory.md); this document
+The completed implementation sequence is recorded in the
+[integration inventory](richard-wilhelm-integration.md). This document
 collects revisit decisions, model-hosting work and verification/release gates.
 
 ## Existing `[REVISIT]` commits
@@ -17,7 +17,7 @@ collects revisit decisions, model-hosting work and verification/release gates.
   also a default only. Startup-order/override tests are not real CUDA
   performance/error-reporting evidence; those checks remain unrun. Allocator
   tuning stays default-off under the separate W-06 decision. See the
-  [accepted trade-off](richard-wilhelm-decision-context.md).
+  [accepted trade-off](richard-wilhelm-integration.md#decisions-and-adaptations).
 
 - [ ] **W-06 — revisit optional expandable-segments tuning after benchmarking.**
   Locate the owning `[REVISIT]` commit via `Semantic-ID: W-06` in its body.
@@ -29,19 +29,19 @@ collects revisit decisions, model-hosting work and verification/release gates.
   Verify build/platform support before considering a default change; standard
   PyTorch 2.8 Windows builds do not implement this feature. This is independent
   of working CPU recovery and cannot fix insufficient VRAM or CUDA poisoning.
-  See the [source-backed assessment](richard-wilhelm-decision-context.md).
+  See the [integration decisions](richard-wilhelm-integration.md#decisions-and-adaptations).
 
 - [ ] **R-13 — revisit the optional Markdown fallback's summary prompt.**
-  Commit: `10d7a90` (`Semantic-ID: R-13`). Richard's prompt explicitly asks
+  Commit: `dfe59a1` (`Semantic-ID: R-13`). Richard's prompt explicitly asks
   for a concise summary rather than every word of the document. Evaluate with
   representative real documents whether summary recovery is appropriate for
   OCR or should instead attempt full transcription. Keep fallback opt-in,
   disabled by default and clearly labeled; do not relax full-result enforcement
   or change defaults without a decision. See the
-  [source context and accepted behavior](richard-wilhelm-decision-context.md).
+  [accepted behavior](richard-wilhelm-integration.md#decisions-and-adaptations).
 
 - [ ] **W-03 — confirm Churro weight provenance and redistribution license.**
-  Commit: `97011c0` (`Semantic-ID: W-03`).
+  Locate the owning commit via `Semantic-ID: W-03`.
   Ask Wilhelm for the original model URL, upstream/base model attribution and
   license terms for `textum-org/churro3b` at revision
   `2e9b52d8d8456f86f7b431e54e9a4f873d1ab773`. The inspected upload has no
@@ -79,9 +79,9 @@ collects revisit decisions, model-hosting work and verification/release gates.
 ## Outstanding verification and delivery gates
 
 - [x] **P-02 — scoped local history/file/security-preservation audit recorded.**
-  Reviewed local main `2a3ae6f` through implementation tip `e830acd`; actual
-  ID/commit mapping, source objects, four revisit commits, manifest scope and
-  unchanged resources/TXT/DB/export/atomic writer are recorded in the plan.
+  Reviewed local main `2a3ae6f` through the original implementation tip;
+  the audit and its detailed file manifest are available in Git history. The
+  current ID/commit mapping is in the integration inventory.
   Fresh repaired-overlay suite: 573 passing cases. This is NOT a completed
   real-document, comprehensive security, CUDA/Windows/build or license audit.
 
@@ -146,7 +146,7 @@ collects revisit decisions, model-hosting work and verification/release gates.
 - [ ] **Remaining sign-off and explicitly authorized integration workflow.**
   P-02's scoped local audit is recorded, but the real-model/platform/license
   gates above remain open. Human-review the changes and the documented R-15
-  wording-follow-up exception (`77125da` + `2dd6a74`); do not silently rewrite
+  wording-follow-up exception (`4f061bf` + `bc476d4`); do not silently rewrite
   it. Before eventual integration, refresh main, obtain scoped permission for
   any needed rebase/history cleanup, compare `git range-diff`, rerun affected
   checks and use the reviewed fast-forward workflow. No rebase, merge, push

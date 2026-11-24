@@ -209,7 +209,7 @@ Textum does **not** enable `PYTORCH_CUDA_ALLOC_CONF=expandable_segments:True`
 automatically. This is separate from CPU recovery. The experimental allocation
 strategy may help fragmentation on supported Linux CUDA builds; its benefit for
 Textum is unmeasured, and standard PyTorch 2.8 Windows builds do not support it.
-See the [allocator decision](docs/richard-wilhelm-decision-context.md) and
+See the [allocator decision](docs/richard-wilhelm-integration.md#decisions-and-adaptations) and
 [benchmark TODO](docs/TODO.md). Existing user allocator settings are untouched.
 For an explicit supported-Linux experiment, set it before launching, for example:
 
@@ -703,9 +703,7 @@ and generate their inputs rather than restoring historical JPEG fixtures.
 ## Integration verification handoff (2026-10-17)
 
 The Richard/Wilhelm semantic implementation and scoped local history/preservation
-audit are recorded in the [integration plan](docs/richard-wilhelm-integration-plan.md#p-02-final-history-and-preservation-audit-2026-10-17),
-with an [actual commit map](docs/richard-wilhelm-semantic-inventory.md#p-02-verified-commit-map-2026-10-17)
-and [exact changed paths](docs/richard-wilhelm-file-manifest.md#p-02-actual-changed-paths-2026-10-17).
+audit are summarized in the [integration inventory](docs/richard-wilhelm-integration.md).
 This is not certification of full OCR parity or release readiness; real-model,
 Windows/CUDA, native/offline builds, licensing and revisit checks remain in
 [TODO](docs/TODO.md). No rebase/merge/push was performed during the audit.
