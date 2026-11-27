@@ -93,6 +93,28 @@ class ModelSettingsTests(unittest.TestCase):
             view.close()
             view.deleteLater()
 
+    def test_settings_scrolls_without_compressing_lower_cards(self):
+        view = self.view_module.SettingsView()
+        try:
+            view.resize(1000, 500)
+            view.show()
+            self.app.processEvents()
+            scrollbar = view.scroll_area.verticalScrollBar()
+            self.assertGreater(scrollbar.maximum(), 0)
+            scrollbar.setValue(scrollbar.maximum())
+            self.app.processEvents()
+            for name in ("working_directory", "review_help_dialog", "handwritten_model"):
+                card = view.cards[name]
+                self.assertGreaterEqual(card.height(), card.minimumSizeHint().height())
+                for label in card.findChildren(self.view_module.BodyLabel):
+                    if label.wordWrap():
+                        self.assertGreaterEqual(label.height(), label.heightForWidth(label.width()))
+            self.assertTrue(view.scroll_area.viewport().rect().contains(
+                view.ocr_model_switch.mapTo(view.scroll_area.viewport(), view.ocr_model_switch.rect().center())))
+        finally:
+            view.close()
+            view.deleteLater()
+
     def test_worker_routes_nine_engine_input_combinations_and_preserves_options(self):
         for job_type, choice, prefix in (("handwritten", True, "churro3b"),
                                          ("handwritten", False, "trocr"), ("printed", True, "kosmos")):

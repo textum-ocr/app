@@ -1,5 +1,5 @@
 import logging
-from PySide6.QtWidgets import QWidget, QVBoxLayout, QHBoxLayout, QFileDialog, QSizePolicy, QFrame
+from PySide6.QtWidgets import QWidget, QVBoxLayout, QHBoxLayout, QFileDialog, QSizePolicy, QFrame, QLayout
 from PySide6.QtCore import Qt, QUrl
 from PySide6.QtGui import QDesktopServices
 from qfluentwidgets import (
@@ -13,6 +13,7 @@ from qfluentwidgets import (
     StrongBodyLabel,
     BodyLabel,
     ComboBox,
+    ScrollArea,
 )
 from app.models.settings import Settings
 from pathlib import Path
@@ -26,8 +27,18 @@ class SettingsView(QWidget):
         
         self.settings = Settings()
         
-        # Main layout
-        layout = QVBoxLayout(self)
+        outer_layout = QVBoxLayout(self)
+        outer_layout.setContentsMargins(0, 0, 0, 0)
+        self.scroll_area = ScrollArea(self)
+        self.scroll_area.setWidgetResizable(True)
+        self.scroll_area.setFrameShape(QFrame.Shape.NoFrame)
+        self.scroll_area.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        self.scroll_area.setStyleSheet("QScrollArea, QScrollArea > QWidget > QWidget { background: transparent; }")
+        outer_layout.addWidget(self.scroll_area)
+        content = QWidget()
+        self.scroll_area.setWidget(content)
+        layout = QVBoxLayout(content)
+        layout.setSizeConstraint(QLayout.SizeConstraint.SetMinimumSize)
         layout.setSpacing(20)
         
         # card order config
@@ -89,6 +100,8 @@ class SettingsView(QWidget):
         """create working directory card"""
         card = CardWidget(self)
         layout = QVBoxLayout(card)
+        layout.setContentsMargins(12, 8, 12, 8)
+        layout.setSpacing(4)
         
         # title
         title_label = StrongBodyLabel("Working Directory", self)
@@ -96,6 +109,7 @@ class SettingsView(QWidget):
         
         # description
         desc_label = BodyLabel("This is where your jobs and their results will be stored. If you don't know what you're doing, don't change this!\nAfter changing, please restart the app.", self)
+        desc_label.setWordWrap(True)
         layout.addWidget(desc_label)
         
         # directory selection
@@ -117,7 +131,11 @@ class SettingsView(QWidget):
     def _create_handwritten_model_card(self) -> CardWidget:
         card = CardWidget(self)
         layout = QHBoxLayout(card)
+        layout.setContentsMargins(12, 8, 12, 8)
+        layout.setSpacing(12)
         text_layout = QVBoxLayout()
+        text_layout.setContentsMargins(0, 0, 0, 0)
+        text_layout.setSpacing(2)
         text_layout.addWidget(StrongBodyLabel("Handwritten Model Selection", self))
         desc = BodyLabel("Choose the model for newly started handwritten jobs. Printed jobs still use Kosmos.", self)
         desc.setWordWrap(True)
@@ -131,8 +149,7 @@ class SettingsView(QWidget):
             "queued or restarted handwritten jobs use the selection when started."
         )
         self.ocr_model_switch.currentTextChanged.connect(self._on_ocr_model_changed)
-        layout.addLayout(text_layout)
-        layout.addStretch()
+        layout.addLayout(text_layout, 1)
         layout.addWidget(self.ocr_model_switch)
         return card
 
