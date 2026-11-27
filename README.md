@@ -45,6 +45,28 @@ for windows a script is provided that handles setup:
 - `python scripts/fetch_models.py -p resources` to download the required models into `resources/models/`
 - `.\build_and_run.ps1 -Run` to run in dev env
 
+## running the test suite
+
+activate the development environment with the dependencies from
+`requirements.txt`, then run from the repository root:
+
+```text
+python -m unittest discover -s tests
+```
+
+run one test file with
+`python -m unittest discover -s tests -p test_review_reprocessing.py`.
+for a headless run, set `QT_QPA_PLATFORM=offscreen` before starting Python.
+for example, in Fish use `env QT_QPA_PLATFORM=offscreen python -m unittest
+discover -s tests`. In PowerShell use `$env:QT_QPA_PLATFORM = "offscreen"`
+before the test command.
+
+the suite uses mocks, generated fixtures and small model tests. it does not
+establish pretrained OCR quality, real CUDA recovery or native GUI and
+packaged-build behavior. see [general GUI testing](docs/GUI-TESTING.md),
+[integration GUI testing](docs/GUI-TESTING-rw-integration.md) and
+[TODO](docs/TODO.md) for those checks.
+
 ## models
 
 ### GPU capability and memory preflight
