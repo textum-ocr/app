@@ -19,6 +19,8 @@ class ImportBoundary(Exception):
 def before_import(name, *args, **kwargs):
     if name == 'os':
         return os
+    if name == 'sys':
+        return sys
     keys = json.loads(sys.argv[2])
     print(json.dumps({'first_import': name, 'values': {key: os.environ.get(key) for key in keys},
                       'torch_loaded': 'torch' in sys.modules, 'qt_loaded': 'PySide6' in sys.modules}))
