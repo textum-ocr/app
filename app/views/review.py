@@ -316,6 +316,7 @@ class JobReviewWindow(FluentWindow):
             "Run OCR again on the selected page. Printed pages bypass automatic text screening.\n\n"
             "You will be asked to confirm. A successful run replaces this page's text,\n"
             "including manual edits, and its bounding boxes. It also clears its Done state.\n"
+            "This page's editor is locked during the run; other pages remain editable.\n"
             "Processing may wait for the GPU. You can cancel while waiting or processing."
         )
         self.treat_as_text_btn.setCursor(Qt.CursorShape.PointingHandCursor)
@@ -871,7 +872,9 @@ class JobReviewWindow(FluentWindow):
         engine = self._page_ocr_engine(page)
         message = ("If OCR succeeds, it will replace this page's text, including any manual edits, "
                    "and its bounding boxes. It will also clear the page's Done state. "
-                   "Other pages are kept. Cancellation or OCR failure leaves this page's text intact.")
+                   "The editor for this page will be locked until the run finishes. "
+                   "You can still review and edit other pages. "
+                   "Cancellation or OCR failure leaves this page's text intact.")
         if engine == "kosmos-2.5":
             message += "\n\nOCR will bypass automatic text screening for this page."
         box = MessageBox("Re-run OCR on this page?", message, self)
@@ -904,6 +907,7 @@ class JobReviewWindow(FluentWindow):
         worker = _PageReprocessWorker(image_path, page["page_id"], self._main_language,
                                       os.path.splitext(os.path.basename(self.json_path))[0], engine, self)
         self._reprocess_worker = worker
+        self.page_selector.setItemIcon(self._current_page_index, FluentIcon.SYNC.icon())
         worker.succeeded.connect(self._accept_reprocessed_page)
         worker.failed.connect(self._show_reprocess_error)
         worker.cuda_fault.connect(self._show_cuda_restart_notice)
@@ -917,15 +921,27 @@ class JobReviewWindow(FluentWindow):
     def _cancel_page_reprocessing(self):
         if self._reprocess_worker is not None:
             self._reprocess_worker.requestInterruption()
-            self.reprocess_notice.setText("Cancelling page OCR…")
+            self._set_reprocess_notice(f"Cancelling OCR for {self._reprocess_page_label()}…")
             self.cancel_reprocess_btn.setEnabled(False)
 
     def is_reprocessing(self):
         return self._reprocess_worker is not None
 
+    def _reprocess_page_label(self):
+        page_id = self._reprocess_target["page_id"]
+        return next(page["image"] for page in self._pages if page["page_id"] == page_id)
+
+    def _set_reprocess_notice(self, status):
+        self.reprocess_notice.setText(
+            f"{status} Its editor is locked until the run finishes. "
+            "You can review and edit other pages."
+        )
+
     def _show_reprocess_wait(self, waiting):
         if self._reprocess_worker is not None and not self._reprocess_worker.isInterruptionRequested():
-            self.reprocess_notice.setText("Waiting for GPU…" if waiting else "Reprocessing page…")
+            page = self._reprocess_page_label()
+            self._set_reprocess_notice(f"Waiting for GPU to reprocess {page}…" if waiting
+                                       else f"Reprocessing {page}…")
 
     def _accept_reprocessed_page(self, result, notices):
         if self._close_after_reprocess or self._reprocess_worker.isInterruptionRequested():
@@ -973,7 +989,6 @@ class JobReviewWindow(FluentWindow):
             updated = self._build_pages_from_v2(self.json_path, [replacement])[0]
             self._pages[index] = updated
             self._done_pages[index] = False
-            self.page_selector.setItemIcon(index, QIcon())
             if self._current_page_index == index:
                 self._apply_page(index)
             self._show_integrity_save_warning(warning)
@@ -994,6 +1009,12 @@ class JobReviewWindow(FluentWindow):
 
     def _finish_page_reprocessing(self):
         worker = self._reprocess_worker
+        target_id = self._reprocess_target["page_id"]
+        for index, page in enumerate(self._pages or []):
+            if page["page_id"] == target_id:
+                icon = FluentIcon.ACCEPT_MEDIUM.icon() if self._done_pages[index] else QIcon()
+                self.page_selector.setItemIcon(index, icon)
+                break
         self._reprocess_worker = None
         self._reprocess_target = None
         self._reprocess_page_order = None
