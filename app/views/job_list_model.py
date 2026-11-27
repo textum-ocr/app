@@ -79,7 +79,7 @@ class JobListModel(QAbstractListModel):
         if summary is None:
             notice = "Integrity unavailable (stale or invalid)"
         else:
-            notice = f"OCR: {summary['counts']['skipped_pages']} skipped / {summary['result_pages']} pages"
+            notice = f"Page Stats: {summary['counts']['skipped_pages']} skipped / {summary['result_pages']} total"
             if (summary["pages_match_expected"] is False or summary["flags"].get("duplicate_page_ids")
                 or summary["flags"].get("fewer_generated_than_input")):
                 notice += " — completeness mismatch"

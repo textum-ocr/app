@@ -28,6 +28,10 @@ class JobListView(ListView):
         scroll_delegate.deleteLater()
         self.scrollDelegate = None
 
+    def resizeEvent(self, event) -> None:
+        super().resizeEvent(event)
+        self.scheduleDelayedItemsLayout()
+
     def wheelEvent(self, event: QWheelEvent) -> None:
         """Scale wheel deltas to reduce scroll speed before dispatching."""
         pixel_delta = event.pixelDelta()

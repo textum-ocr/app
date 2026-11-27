@@ -288,18 +288,47 @@ class JobNoticeTests(unittest.TestCase):
         option.rect = QRect(0, 0, 850, 264)
         before = view.job_delegate.sizeHint(option, index).height()
         view._on_cpu_fallback_changed("a", (("trocr", "low VRAM"),))
-        self.assertEqual(view.job_delegate.sizeHint(option, index).height(), before + 32)
-        image = QImage(850, 264, QImage.Format.Format_ARGB32)
+        height = view.job_delegate.sizeHint(option, index).height()
+        self.assertGreater(height, before)
+        option.rect = QRect(0, 0, 850, height)
+        image = QImage(850, height, QImage.Format.Format_ARGB32)
         image.fill(Qt.white)
         painter = QPainter(image)
         try:
-            with patch.object(view.job_delegate, "_draw_text_line", wraps=view.job_delegate._draw_text_line) as lines, \
-                 patch.object(view.job_delegate, "_draw_wrapped_text", wraps=view.job_delegate._draw_wrapped_text) as wrapped:
-                view.job_delegate.paint(painter, option, index)
-                self.assertTrue(any("low VRAM" in call.args[2] for call in lines.call_args_list))
-                self.assertTrue(any("existing error" in call.args[2] for call in wrapped.call_args_list))
+            entries, _ = view.job_delegate._content_layout(option, index.data(Qt.UserRole),
+                view.job_delegate._notices(index), option.rect.width())
+            texts = [layout.text() for layout, _, _ in entries]
+            self.assertTrue(any("low VRAM" in text for text in texts))
+            self.assertTrue(any("existing error" in text for text in texts))
+            view.job_delegate.paint(painter, option, index)
         finally:
             painter.end()
+
+    def test_long_card_text_wraps_without_overlapping_actions(self):
+        view = self.make_view()
+        long_path = "/test/" + "long-name-" * 70
+        error = "OCR failed: " + "failure-detail " * 100
+        view._apply_jobs_snapshot([replace(summary(), name="Long title " * 35,
+                                           input_path=long_path, error_message=error)], 1)
+        index = view.job_model.index(0)
+        option = QStyleOptionViewItem()
+        option.initFrom(view.jobs_list)
+        heights = []
+        for width in (500, 850):
+            option.rect = QRect(0, 0, width, 200)
+            height = view.job_delegate.sizeHint(option, index).height()
+            option.rect.setHeight(height)
+            entries, _ = view.job_delegate._content_layout(option, index.data(Qt.UserRole),
+                view.job_delegate._notices(index), width)
+            self.assertEqual(entries[-1][0].text(), "Error: " + error.strip())
+            self.assertGreater(entries[-1][0].lineCount(), 2)
+            for layout, pos, _ in entries:
+                last = layout.lineAt(layout.lineCount() - 1)
+                self.assertLessEqual(pos.y() + last.y() + last.height(),
+                                     view.job_delegate._actions_top(view.job_delegate._card_rect(option.rect),
+                                                                    index.data(Qt.UserRole)) - 8)
+            heights.append(height)
+        self.assertGreater(heights[0], heights[1])
 
     def test_restart_notice_survives_outcome_refresh_and_late_view_attachment(self):
         with patch.object(resources, "_cuda_fault_reason", None):

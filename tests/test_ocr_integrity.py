@@ -160,7 +160,7 @@ class OCRIntegrityTests(unittest.TestCase):
         with patch("app.views.job_list_model.read_integrity", wraps=integrity.read_integrity) as read:
             with patch.object(integrity, "_result_digest", side_effect=AssertionError("UI must not read OCR result bytes")):
                 model.set_jobs([row])
-            self.assertIn("1 skipped / 2 pages", model.data(model.index(0), model.COMPLETENESS_ROLE))
+            self.assertIn("Page Stats: 1 skipped / 2 total", model.data(model.index(0), model.COMPLETENESS_ROLE))
             self.assertIn("summary/partial", model.data(model.index(0), Qt.AccessibleTextRole))
             for _ in range(5):
                 model.data(model.index(0), Qt.ToolTipRole)
@@ -239,9 +239,11 @@ class OCRIntegrityTests(unittest.TestCase):
         pixmap = QPixmap(600, 400)
         painter = QPainter(pixmap)
         try:
-            with patch.object(delegate, "_draw_text_line", wraps=delegate._draw_text_line) as draw:
-                delegate.paint(painter, option, model.index(0))
-            self.assertTrue(any("1 skipped / 2 pages" in str(call.args) for call in draw.call_args_list))
+            index = model.index(0)
+            entries, _ = delegate._content_layout(option, index.data(Qt.UserRole),
+                delegate._notices(index), option.rect.width())
+            self.assertTrue(any("Page Stats: 1 skipped / 2 total" in layout.text() for layout, _, _ in entries))
+            delegate.paint(painter, option, index)
         finally:
             painter.end()
 
