@@ -5,7 +5,10 @@ import io
 import os
 from pathlib import Path
 import re
+import shutil
+import stat
 import subprocess
+import tarfile
 import tempfile
 import unittest
 from unittest.mock import patch
@@ -80,6 +83,180 @@ class ModelDeliveryTests(unittest.TestCase):
         self.assertFalse({f"transformers.models.{name}" for name in REQUIRED_QWEN} & excluded)
         self.assertIn("transformers.models.qwen3", excluded)
         self.assertIn("transformers.models.qwen2_5_omni", excluded)
+
+    def test_nuitka_4_4_pin_and_build_script_contracts(self):
+        requirements = (ROOT / "requirements.txt").read_text(encoding="utf-8")
+        self.assertRegex(requirements, r"(?m)^Nuitka==4\.4\s*$")
+
+        notices = (ROOT / "NOTICES.md").read_text(encoding="utf-8")
+        self.assertRegex(notices, r"(?m)^\|\s*Nuitka\s*\|\s*4\.4\s*\|")
+
+        for filename in ("build.sh", "build_and_run.ps1"):
+            with self.subTest(filename=filename):
+                source = (ROOT / filename).read_text(encoding="utf-8")
+                self.assertIn("--mode=standalone", source)
+                self.assertNotRegex(source, r"(?<![=\w-])--standalone\b")
+                self.assertNotIn("--follow-imports", source)
+                self.assertEqual(source.count("--assume-yes-for-downloads"), 1)
+                self.assertIn("--module-parameter=torch-disable-jit=yes", source)
+
+        ps1 = (ROOT / "build_and_run.ps1").read_text(encoding="utf-8")
+        self.assertIn("-3.12 -m venv", ps1)
+        self.assertIn("Assert-Python312", ps1)
+        self.assertIn("torch==2.8.0+cu128", ps1)
+        self.assertIn("torchvision==0.23.0+cu128", ps1)
+        self.assertIn("torch.version.cuda != '12.8'", ps1)
+        self.assertIn("Assert-LastExitCode", ps1)
+        # Ensure here-string closing delimiter sits at column 0.
+        self.assertRegex(ps1, r'(?m)^"@\s*$')
+
+
+class LinuxBuildScriptTests(unittest.TestCase):
+    """Exercise build.sh staging, patchelf guard, and failure safety with mocked binaries."""
+
+    def _prepare_workspace(self, root: Path, *, patchelf_version: str = "patchelf 0.18.0",
+                           nuitka_exit: int = 0, strip_shm_exec: bool = False) -> tuple[Path, Path]:
+        shutil.copy2(ROOT / "build.sh", root / "build.sh")
+        (root / "textum.py").write_text("print('ok')\n", encoding="utf-8")
+        for rel in (
+            "resources/branding/textum-T-icon.png",
+            "resources/sfx/mixkit-positive-notification-951.wav",
+            "resources/words/ws_DE.txt",
+            "resources/words/ws_EN.txt",
+            "resources/words/ws_NL.txt",
+            "resources/models/kosmos-2.5/config.json",
+            "resources/models/trocr/config.json",
+            "resources/models/yolo/yolov9-lines.pt",
+            "resources/models/churro3b/config.json",
+        ):
+            target = root / rel
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_text("stub", encoding="utf-8")
+
+        fake_bin = root / "fake-bin"
+        fake_bin.mkdir()
+        patchelf_path = fake_bin / "patchelf"
+        patchelf_path.write_text(
+            f"#!/usr/bin/env bash\necho '{patchelf_version}'\n",
+            encoding="utf-8",
+        )
+        patchelf_path.chmod(0o755)
+
+        fake_torch_dir = root / "fake-site" / "torch"
+        (fake_torch_dir / "bin").mkdir(parents=True)
+        shm = fake_torch_dir / "bin" / "torch_shm_manager"
+        shm.write_text("#!/usr/bin/env bash\nexit 0\n", encoding="utf-8")
+        shm.chmod(0o755)
+
+        venv_python = root / ".venv-linux" / "bin" / "python"
+        venv_python.parent.mkdir(parents=True)
+        venv_python.write_text(
+            f"""#!/usr/bin/env python3
+import os, pathlib, shutil, sys
+
+args = sys.argv[1:]
+if args == ["--version"]:
+    print("Python 3.12.10")
+    raise SystemExit(0)
+if len(args) >= 2 and args[0] == "-c" and "torch_shm_manager" in args[1]:
+    print({str(shm)!r})
+    raise SystemExit(0)
+if args[:3] == ["-m", "nuitka", "--version"]:
+    print("4.4")
+    print("Commercial: None")
+    raise SystemExit(0)
+if args[:2] == ["-m", "nuitka"]:
+    out_dir = None
+    for a in args:
+        if a.startswith("--output-dir="):
+            out_dir = pathlib.Path(a.split("=", 1)[1])
+    assert out_dir is not None, f"missing --output-dir in {{args}}"
+    assert "--mode=standalone" in args, f"missing --mode=standalone in {{args}}"
+    assert "--follow-imports" not in args, f"unexpected --follow-imports in {{args}}"
+    if {nuitka_exit} != 0:
+        raise SystemExit({nuitka_exit})
+    dist = out_dir / "textum.dist"
+    dist.mkdir(parents=True, exist_ok=True)
+    exe = dist / "textum.bin"
+    exe.write_text("#!/usr/bin/env bash\\nexit 0\\n", encoding="utf-8")
+    exe.chmod(0o755)
+    shutil.copytree(pathlib.Path.cwd() / "resources", dist / "resources")
+    dst_shm = dist / "torch" / "bin" / "torch_shm_manager"
+    dst_shm.parent.mkdir(parents=True, exist_ok=True)
+    shutil.copyfile({str(shm)!r}, dst_shm)
+    dst_shm.chmod(0o644 if {strip_shm_exec} else 0o755)
+    raise SystemExit(0)
+raise SystemExit(f"unexpected fake python args: {{args}}")
+""",
+            encoding="utf-8",
+        )
+        venv_python.chmod(0o755)
+        return fake_bin, venv_python
+
+    def _run_build(self, workspace: Path, fake_bin: Path, *, cwd: Path) -> subprocess.CompletedProcess:
+        env = dict(os.environ)
+        env.pop("PYTHON_BIN", None)
+        env.pop("VIRTUAL_ENV", None)
+        env["PATH"] = f"{fake_bin}:{env.get('PATH', '')}"
+        return subprocess.run(
+            ["bash", str(workspace / "build.sh")],
+            cwd=cwd,
+            env=env,
+            text=True,
+            capture_output=True,
+            check=False,
+        )
+
+    def test_patchelf_0_10_and_0_11_are_rejected(self):
+        for bad_version in ("patchelf 0.10", "patchelf 0.11"):
+            with self.subTest(bad_version=bad_version), tempfile.TemporaryDirectory() as tmp:
+                workspace = Path(tmp) / "repo"
+                workspace.mkdir()
+                fake_bin, _ = self._prepare_workspace(workspace, patchelf_version=bad_version)
+                result = self._run_build(workspace, fake_bin, cwd=workspace)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn("unsupported patchelf version", result.stderr)
+
+    def test_failed_nuitka_build_preserves_existing_dist_and_archive(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            workspace = Path(tmp) / "repo"
+            workspace.mkdir()
+            fake_bin, _ = self._prepare_workspace(workspace, nuitka_exit=2)
+            existing_dist = workspace / "dist" / "textum.dist"
+            existing_dist.mkdir(parents=True)
+            (existing_dist / "sentinel.txt").write_text("keep-me", encoding="utf-8")
+            existing_tar = workspace / "dist" / "textum-dist-linux.tar.gz"
+            existing_tar.write_text("previous-archive", encoding="utf-8")
+
+            result = self._run_build(workspace, fake_bin, cwd=workspace)
+            self.assertEqual(result.returncode, 2)
+            self.assertEqual((existing_dist / "sentinel.txt").read_text(encoding="utf-8"), "keep-me")
+            self.assertEqual(existing_tar.read_text(encoding="utf-8"), "previous-archive")
+            self.assertEqual(list((workspace / "dist").glob(".build-linux.*")), [])
+
+    def test_successful_build_from_external_cwd_restores_shm_exec_and_publishes_archive(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            workspace = Path(tmp) / "repo"
+            outside_cwd = Path(tmp) / "elsewhere"
+            workspace.mkdir()
+            outside_cwd.mkdir()
+            fake_bin, _ = self._prepare_workspace(workspace, strip_shm_exec=True)
+
+            result = self._run_build(workspace, fake_bin, cwd=outside_cwd)
+            self.assertEqual(result.returncode, 0, msg=result.stdout + "\n" + result.stderr)
+            self.assertEqual(list((workspace / "dist").glob(".build-linux.*")), [])
+
+            final_shm = workspace / "dist" / "textum.dist" / "torch" / "bin" / "torch_shm_manager"
+            self.assertTrue(final_shm.is_file())
+            self.assertTrue(bool(final_shm.stat().st_mode & stat.S_IXUSR))
+
+            tar_path = workspace / "dist" / "textum-dist-linux.tar.gz"
+            self.assertTrue(tar_path.is_file())
+            with tarfile.open(tar_path, "r:gz") as archive:
+                shm_member = archive.getmember("textum.dist/torch/bin/torch_shm_manager")
+                self.assertTrue(bool(shm_member.mode & 0o111))
+                self.assertIsNotNone(archive.getmember("textum.dist/textum.bin"))
+                self.assertIsNotNone(archive.getmember("textum.dist/resources/branding/textum-T-icon.png"))
 
 
 class ModelAttributesTests(unittest.TestCase):

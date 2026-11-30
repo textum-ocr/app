@@ -1,25 +1,105 @@
 #!/usr/bin/env bash
+set -euo pipefail
 
-echo "using $(nproc) cores"
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+cd "$SCRIPT_DIR"
+
+JOBS="$(nproc 2>/dev/null || getconf _NPROCESSORS_ONLN)"
+echo "using $JOBS cores"
+
+# resolve one explicit venv Python interpreter for both Nuitka and torch_shm_manager
+if [[ -n "${PYTHON_BIN:-}" ]]; then
+  VENV_PYTHON="$PYTHON_BIN"
+elif [[ -x "$SCRIPT_DIR/.venv-linux/bin/python" ]]; then
+  VENV_PYTHON="$SCRIPT_DIR/.venv-linux/bin/python"
+elif [[ -n "${VIRTUAL_ENV:-}" && -x "$VIRTUAL_ENV/bin/python" ]]; then
+  VENV_PYTHON="$VIRTUAL_ENV/bin/python"
+else
+  echo "error: expected Python interpreter at $SCRIPT_DIR/.venv-linux/bin/python (or set PYTHON_BIN / activate a virtualenv)" >&2
+  exit 1
+fi
+
+if [[ ! -x "$VENV_PYTHON" ]]; then
+  echo "error: Python interpreter is not executable: $VENV_PYTHON" >&2
+  exit 1
+fi
+
+echo "using Python: $VENV_PYTHON ($("$VENV_PYTHON" --version))"
+NUITKA_VERSION_OUTPUT="$("$VENV_PYTHON" -m nuitka --version)"
+NUITKA_VERSION="${NUITKA_VERSION_OUTPUT%%$'\n'*}"
+echo "using Nuitka: $NUITKA_VERSION"
+
+# Nuitka 4.x flags patchelf 0.10 and 0.11 because they can break Qt plugins
+if command -v patchelf >/dev/null 2>&1; then
+  PATCHELF_VERSION_OUTPUT="$(patchelf --version 2>&1)"
+  PATCHELF_VERSION="${PATCHELF_VERSION_OUTPUT%%$'\n'*}"
+  echo "using patchelf: $PATCHELF_VERSION"
+  if [[ "$PATCHELF_VERSION" =~ (^|[^0-9])0\.(10|11)([^0-9]|$) ]]; then
+    echo "error: unsupported patchelf version ($PATCHELF_VERSION); Nuitka 4.x requires patchelf != 0.10/0.11 (upgrade to >= 0.12)" >&2
+    exit 1
+  fi
+else
+  echo "note: patchelf not found in PATH; Nuitka may require or download a compatible version"
+fi
 
 # check for required files before building
 echo "checking for torch_shm_manager..."
-TORCH_SHM_MANAGER=$(find ./.venv-linux/lib/python3.*/site-packages/torch/bin/ -name "torch_shm_manager" 2>/dev/null | head -1)
-[[ -z "$TORCH_SHM_MANAGER" ]] && exit 1
+TORCH_SHM_MANAGER="$("$VENV_PYTHON" -c 'import pathlib, torch; p = pathlib.Path(torch.__file__).resolve().parent / "bin" / "torch_shm_manager"; print(p if p.is_file() else "")')"
+if [[ -z "$TORCH_SHM_MANAGER" || ! -f "$TORCH_SHM_MANAGER" ]]; then
+  echo "error: torch_shm_manager not found for $VENV_PYTHON" >&2
+  exit 1
+fi
+if [[ ! -x "$TORCH_SHM_MANAGER" ]]; then
+  echo "error: torch_shm_manager is not executable: $TORCH_SHM_MANAGER" >&2
+  exit 1
+fi
 
 echo "Found torch_shm_manager at: $TORCH_SHM_MANAGER"
 
-time python -m nuitka textum.py \
-  --jobs=$(nproc) \
-  --standalone \
+REQUIRED_RESOURCES=(
+  "resources/branding/textum-T-icon.png"
+  "resources/sfx/mixkit-positive-notification-951.wav"
+  "resources/words/ws_DE.txt"
+  "resources/words/ws_EN.txt"
+  "resources/words/ws_NL.txt"
+)
+for rel_path in "${REQUIRED_RESOURCES[@]}"; do
+  if [[ ! -f "$SCRIPT_DIR/$rel_path" ]]; then
+    echo "error: required resource missing before build: $rel_path" >&2
+    exit 1
+  fi
+done
+
+MODEL_DIRS=("kosmos-2.5" "trocr" "yolo" "churro3b")
+PRESENT_MODEL_DIRS=()
+for model_dir in "${MODEL_DIRS[@]}"; do
+  if [[ -d "$SCRIPT_DIR/resources/models/$model_dir" ]] && [[ -n "$(ls -A "$SCRIPT_DIR/resources/models/$model_dir")" ]]; then
+    PRESENT_MODEL_DIRS+=("$model_dir")
+  else
+    echo "warning: model directory missing or empty before build: resources/models/$model_dir" >&2
+  fi
+done
+
+DIST_DIR="$SCRIPT_DIR/dist"
+mkdir -p "$DIST_DIR"
+STAGE_DIR="$(mktemp -d "$DIST_DIR/.build-linux.XXXXXX")"
+cleanup() {
+  if [[ -n "${STAGE_DIR:-}" && -d "$STAGE_DIR" ]]; then
+    rm -rf "$STAGE_DIR"
+  fi
+}
+trap cleanup EXIT
+
+time "$VENV_PYTHON" -m nuitka textum.py \
+  --jobs="$JOBS" \
+  --mode=standalone \
   --linux-icon='resources/branding/textum-T-icon.png' \
   --company-name=Textum \
   --product-name=Textum \
   --file-version=0.1.0 \
   --product-version=0.1.0 \
   --enable-plugin=pyside6 \
-  --output-dir=dist \
-  --follow-imports \
+  --output-dir="$STAGE_DIR" \
   --include-package=transformers.models.kosmos2_5 \
   --include-package=transformers.models.trocr  \
   --include-package=transformers.models.qwen2 \
@@ -39,7 +119,7 @@ time python -m nuitka textum.py \
   --report=nuitka-report.xml \
   --verbose-output=nuitka-verbose.txt \
   --module-parameter=torch-disable-jit=yes \
-  --include-data-files=${TORCH_SHM_MANAGER}=torch/bin/torch_shm_manager \
+  --include-data-files="${TORCH_SHM_MANAGER}=torch/bin/torch_shm_manager" \
   --nofollow-import-to=colorthief \
   --nofollow-import-to=diffusers \
   --nofollow-import-to=distutils \
@@ -451,15 +531,71 @@ time python -m nuitka textum.py \
   --nofollow-import-to=transformers.trainer_utils \
   --nofollow-import-to=transformers.training_args 
 
-# create tar.gz archive of the dist folder
-echo "creating tar.gz archive..."
-if [ -d "dist/textum.dist" ]; then
-  PLATFORM_NAME="linux"
-  TAR_PATH="dist/textum-dist-$PLATFORM_NAME.tar.gz"
-  echo "creating tar.gz archive: $TAR_PATH"
-  cd dist
-  tar -czf "textum-dist-$PLATFORM_NAME.tar.gz" textum.dist/
-  echo "tar.gz archive created successfully"
-else
-  echo "warning: dist folder not found at: dist/textum.dist"
+# verify staged output before creating archive
+STAGE_DIST="$STAGE_DIR/textum.dist"
+if [[ ! -d "$STAGE_DIST" ]]; then
+  echo "error: expected staged dist folder not found at: $STAGE_DIST" >&2
+  exit 1
 fi
+
+if [[ -x "$STAGE_DIST/textum.bin" ]]; then
+  BUILT_BIN="$STAGE_DIST/textum.bin"
+elif [[ -x "$STAGE_DIST/textum" ]]; then
+  BUILT_BIN="$STAGE_DIST/textum"
+else
+  echo "error: compiled Textum executable not found or not executable in $STAGE_DIST" >&2
+  exit 1
+fi
+echo "verified executable: $BUILT_BIN"
+
+STAGE_SHM_MANAGER="$STAGE_DIST/torch/bin/torch_shm_manager"
+if [[ ! -f "$STAGE_SHM_MANAGER" ]]; then
+  echo "error: torch_shm_manager missing from staged dist: $STAGE_SHM_MANAGER" >&2
+  exit 1
+fi
+if [[ ! -x "$STAGE_SHM_MANAGER" ]]; then
+  echo "warning: torch_shm_manager lost executable bit during packaging; restoring +x" >&2
+  chmod +x "$STAGE_SHM_MANAGER"
+fi
+if [[ ! -x "$STAGE_SHM_MANAGER" ]]; then
+  echo "error: torch_shm_manager is not executable in staged dist: $STAGE_SHM_MANAGER" >&2
+  exit 1
+fi
+
+for rel_path in "${REQUIRED_RESOURCES[@]}"; do
+  if [[ ! -f "$STAGE_DIST/$rel_path" ]]; then
+    echo "error: required resource missing from staged dist: $STAGE_DIST/$rel_path" >&2
+    exit 1
+  fi
+done
+
+if [[ ${#PRESENT_MODEL_DIRS[@]} -gt 0 ]]; then
+  for model_dir in "${PRESENT_MODEL_DIRS[@]}"; do
+    if [[ ! -d "$STAGE_DIST/resources/models/$model_dir" ]] || [[ -z "$(ls -A "$STAGE_DIST/resources/models/$model_dir")" ]]; then
+      echo "error: model directory missing or empty in staged dist: resources/models/$model_dir" >&2
+      exit 1
+    fi
+  done
+fi
+
+# create tar.gz archive in staging dir and publish only after verification succeeds
+PLATFORM_NAME="linux"
+TAR_NAME="textum-dist-$PLATFORM_NAME.tar.gz"
+TMP_TAR="$STAGE_DIR/$TAR_NAME"
+FINAL_DIST="$DIST_DIR/textum.dist"
+FINAL_TAR="$DIST_DIR/$TAR_NAME"
+
+echo "creating tar.gz archive: $FINAL_TAR"
+tar -C "$STAGE_DIR" -czf "$TMP_TAR" textum.dist
+
+SHM_TAR_MODE="$(tar -tvzf "$TMP_TAR" textum.dist/torch/bin/torch_shm_manager | awk 'NR==1 {print $1}')"
+if [[ -z "$SHM_TAR_MODE" || "$SHM_TAR_MODE" != *x* ]]; then
+  echo "error: archived torch_shm_manager is missing or not executable (mode: ${SHM_TAR_MODE:-missing})" >&2
+  exit 1
+fi
+echo "verified archived torch_shm_manager mode: $SHM_TAR_MODE"
+
+rm -rf "$FINAL_DIST"
+mv "$STAGE_DIST" "$FINAL_DIST"
+mv -f "$TMP_TAR" "$FINAL_TAR"
+echo "tar.gz archive created successfully: $FINAL_TAR"
