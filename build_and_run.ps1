@@ -23,11 +23,29 @@ function Write-Log {
   }
 }
 
+# helper function to abort when a native executable exits non-zero
 function Assert-LastExitCode {
   param([string]$StepName)
   if ($LASTEXITCODE -ne 0) {
     throw "$StepName failed with exit code $LASTEXITCODE"
   }
+}
+
+# verify an interpreter is Python 3.12.x (--mingw64 on Python 3.13+ is experimental)
+function Assert-Python312 {
+  param(
+    [string]$PythonExecutable,
+    [string]$Context = "Python interpreter"
+  )
+  $pyVersion = & $PythonExecutable -c "import sys; print(f'{sys.version_info.major}.{sys.version_info.minor}.{sys.version_info.micro}')"
+  if ($LASTEXITCODE -ne 0) {
+    throw "Failed to query Python version for $Context ($PythonExecutable) (exit code $LASTEXITCODE)"
+  }
+  $versionText = ($pyVersion | Out-String).Trim()
+  if ($versionText -notmatch '^3\.12\.') {
+    throw "$Context must be Python 3.12.x for Windows Nuitka --mingw64 builds, found $versionText ($PythonExecutable). Remove .venv-windows and recreate it with Python 3.12."
+  }
+  Write-Log "Verified ${Context}: Python $versionText"
 }
 
 ########################################################
@@ -44,79 +62,108 @@ $venvPython = Join-Path $venvPath 'Scripts/python.exe'
 $requirements = Join-Path $root 'requirements.txt'
 $main = Join-Path $root 'textum.py'
 
+# verify installed PyTorch/torchvision CUDA 12.8 build and report runtime GPU info
+function Test-GPUSupport {
+  Write-Log "verifying PyTorch CUDA 12.8 build and checking gpu support..."
+  & $venvPython -c @"
+import sys
+import torch
+import torchvision
+print(f'PyTorch version: {torch.__version__}')
+print(f'Torchvision version: {torchvision.__version__}')
+print(f'Built CUDA version: {torch.version.cuda}')
+if not torch.__version__.startswith('2.8.0+cu128') or torch.version.cuda != '12.8':
+    print('ERROR: expected torch==2.8.0+cu128 (CUDA 12.8 build)', file=sys.stderr)
+    raise SystemExit(1)
+if not torchvision.__version__.startswith('0.23.0+cu128'):
+    print('ERROR: expected torchvision==0.23.0+cu128 (CUDA 12.8 build)', file=sys.stderr)
+    raise SystemExit(1)
+print(f'CUDA available: {torch.cuda.is_available()}')
+if torch.cuda.is_available():
+    print(f'GPU count: {torch.cuda.device_count()}')
+    print(f'GPU name: {torch.cuda.get_device_name(0)}')
+else:
+    print('no gpu detected (CUDA 12.8 wheels are installed)')
+"@
+  Assert-LastExitCode "PyTorch CUDA 12.8 build verification"
+}
+
 if ($Run) {
   if (-not (Test-Path $main)) {
     throw "textum.py not found at $main"
   }
-  & $venvPython $main
-  exit 0
+  if (-not (Test-Path $venvPython)) {
+    throw "venv not found. run with -Install first: $venvPython"
+  }
+  Push-Location $root
+  try {
+    & $venvPython $main
+    exit $LASTEXITCODE
+  } finally {
+    Pop-Location
+  }
 }
 
 if ($Install) {
-  if (-not (Test-Path $venvPath)) {
-    Write-Log "creating venv at $venvPath"
-    if (-not [string]::IsNullOrWhiteSpace($Python)) {
-      Write-Log "using explicit python executable: $Python"
-      & $Python -m venv $venvPath
-    } else {
-      $py = Get-Command py -ErrorAction SilentlyContinue
-      if ($py) {
-        & $py.Path -3 -m venv $venvPath
+  Push-Location $root
+  try {
+    if (-not (Test-Path $venvPath)) {
+      Write-Log "creating Python 3.12 venv at $venvPath"
+      if (-not [string]::IsNullOrWhiteSpace($Python)) {
+        Write-Log "using explicit python executable: $Python"
+        Assert-Python312 -PythonExecutable $Python -Context 'specified python'
+        & $Python -m venv $venvPath
+        Assert-LastExitCode "Creating Python 3.12 venv"
       } else {
-        & python -m venv $venvPath
+        $py = Get-Command py -ErrorAction SilentlyContinue
+        if ($py) {
+          & $py.Path -3.12 -m venv $venvPath
+          Assert-LastExitCode "Creating Python 3.12 venv via py -3.12"
+        } else {
+          Assert-Python312 -PythonExecutable 'python' -Context 'system python'
+          & python -m venv $venvPath
+          Assert-LastExitCode "Creating Python 3.12 venv"
+        }
       }
+    } else {
+      Write-Log "venv already exists, validating Python 3.12 version"
     }
-    Assert-LastExitCode "python -m venv"
-  } else {
-    Write-Log "venv already exists, skipping creation"
-  }
 
-  if (-not (Test-Path $venvPython)) {
-    throw "python executable not found in venv: $venvPython"
-  }
+    if (-not (Test-Path $venvPython)) {
+      throw "python executable not found in venv: $venvPython"
+    }
+    Assert-Python312 -PythonExecutable $venvPython -Context '.venv-windows'
 
-  Write-Log "installing pip 25.0.1"
-  & $venvPython -m pip install pip==25.0.1
-  Assert-LastExitCode "pip install pip==25.0.1"
-  
-  # sync venv to match requirements.txt exactly (installs all packages and removes unwanted ones)
-  if (-not (Test-Path $requirements)) {
-    Write-Warning "requirements.txt not found at $requirements"
-    exit 1
-  }
-  
-  Write-Log "installing pip-tools"
-  & $venvPython -m pip install -q pip-tools
-  Assert-LastExitCode "pip install pip-tools"
-  
-  Write-Log "syncing venv to requirements.txt..."
-  & $venvPython -m piptools sync $requirements
-  Assert-LastExitCode "piptools sync"
-  Write-Log "venv synced"
-  
-  # install windows-specific torch/torchvision from cuda index
-  Write-Log "installing pytorch with cuda 12.8 support for windows"
-  & $venvPython -m pip install torch==2.8.0 torchvision==0.23.0 --index-url https://download.pytorch.org/whl/cu128
-  Assert-LastExitCode "pip install torch cu128"
-  
-  Write-Log "dependencies installed successfully" -Color Green
-  exit 0
-}
+    Write-Log "installing pip 25.0.1"
+    & $venvPython -m pip install pip==25.0.1
+    Assert-LastExitCode "Installing pip 25.0.1"
 
-# gpu support verification
-function Test-GPUSupport {
-  Write-Log "checking gpu support..."
-  & $venvPython -c @"
-import torch
-print(f'PyTorch version: {torch.__version__}')
-print(f'CUDA available: {torch.cuda.is_available()}')
-if torch.cuda.is_available():
-    print(f'CUDA version: {torch.version.cuda}')
-    print(f'GPU count: {torch.cuda.device_count()}')
-    print(f'GPU name: {torch.cuda.get_device_name(0)}')
-else:
-    print('no gpu detected')
-"@
+    # sync venv to match requirements.txt exactly (installs all packages and removes unwanted ones)
+    if (-not (Test-Path $requirements)) {
+      throw "requirements.txt not found at $requirements"
+    }
+
+    Write-Log "installing pip-tools"
+    & $venvPython -m pip install -q pip-tools
+    Assert-LastExitCode "Installing pip-tools"
+
+    Write-Log "syncing venv to requirements.txt..."
+    & $venvPython -m piptools sync $requirements
+    Assert-LastExitCode "Syncing venv to requirements.txt"
+    Write-Log "venv synced"
+
+    # install windows-specific torch/torchvision CUDA 12.8 wheels explicitly
+    Write-Log "installing pytorch with cuda 12.8 support for windows"
+    & $venvPython -m pip install torch==2.8.0+cu128 torchvision==0.23.0+cu128 --index-url https://download.pytorch.org/whl/cu128
+    Assert-LastExitCode "Installing PyTorch CUDA 12.8 wheels"
+
+    Test-GPUSupport
+
+    Write-Log "dependencies installed successfully" -Color Green
+    exit 0
+  } finally {
+    Pop-Location
+  }
 }
 
 if ($Build) {
@@ -137,73 +184,97 @@ if ($Build) {
   if (-not (Test-Path $venvPython)) {
     throw "venv not found. run with -Install first: $venvPython"
   }
-  
-  # test gpu support before building
-  Test-GPUSupport
 
-  # check for required files before building
-  Write-Log "checking for PIL python files..."
-  $pilPath = Join-Path "$venvPath/Lib/site-packages/" "PIL"
-  if (-not (Test-Path $pilPath)) {
-    throw "PIL path not found at $pilPath"
-  }
-  Write-Log "Found PIL path at: $pilPath"
+  Push-Location $root
+  try {
+    Assert-Python312 -PythonExecutable $venvPython -Context '.venv-windows'
 
-  Write-Log "checking for Pillow distinfo metadata..."
-  $pillowMetadata = Get-ChildItem -Path "$venvPath/Lib/site-packages/" -Name "*pillow*.dist-info" -Directory -ErrorAction SilentlyContinue | Select-Object -First 1
-  if (-not $pillowMetadata) {
-    throw "Pillow metadata not found in site-packages"
-  }
-  $pillowMetadataPath = Join-Path "$venvPath/Lib/site-packages/" $pillowMetadata
-  Write-Log "Found Pillow metadata at: $pillowMetadataPath"
+    $nuitkaVersionOutput = & $venvPython -m nuitka --version
+    Assert-LastExitCode "Nuitka version check"
+    $nuitkaVersion = ($nuitkaVersionOutput | Select-Object -First 1)
+    Write-Log "using Nuitka: $nuitkaVersion"
 
-  $distDir = Join-Path $root 'dist'
-  $reportPath = Join-Path $root 'nuitka-report.xml'
-  $verbosePath = Join-Path $root 'nuitka-verbose.txt'
+    # verify installed CUDA 12.8 wheels and report GPU info before building
+    Test-GPUSupport
 
-# torchvision is still bundled in the executable,
-# just not compiled to C code, it stays as Python bytecode
-#     '--low-memory', # try this if build fails with memory error
+    # check for required files before building
+    Write-Log "checking for PIL python files..."
+    $pilPath = Join-Path "$venvPath/Lib/site-packages/" "PIL"
+    if (-not (Test-Path $pilPath)) {
+      throw "PIL path not found at $pilPath"
+    }
+    Write-Log "Found PIL path at: $pilPath"
 
-  $jobCount = if ($Jobs -gt 0) { $Jobs } else { [System.Environment]::ProcessorCount }
-  Write-Log "using $jobCount parallel build job(s)"
+    Write-Log "checking for Pillow distinfo metadata..."
+    $pillowMetadata = Get-ChildItem -Path "$venvPath/Lib/site-packages/" -Name "*pillow*.dist-info" -Directory -ErrorAction SilentlyContinue | Select-Object -First 1
+    if (-not $pillowMetadata) {
+      throw "Pillow metadata not found in site-packages"
+    }
+    $pillowMetadataPath = Join-Path "$venvPath/Lib/site-packages/" $pillowMetadata
+    Write-Log "Found Pillow metadata at: $pillowMetadataPath"
 
-  $nuitkaArgs = @(
-    'textum.py',
-    '--mingw64',
-    "--jobs=$jobCount",
-    '--file-description="Textum: handwritten and printed text recognition"',
-    '--standalone',
-    '--assume-yes-for-downloads',
-    '--windows-console-mode=attach',
-    '--windows-icon-from-ico=resources/branding/textum-T-icon.png',
-    '--company-name=Textum',
-    '--product-name=Textum',
-    "--file-version=$VERSION",
-    "--product-version=$VERSION",
-    '--enable-plugin=pyside6',
-    "--output-dir=$distDir",
-    '--follow-imports',
-    '--include-package=transformers.models.kosmos2_5',
-    '--include-package=transformers.models.trocr',
-    '--include-package=transformers.models.qwen2',
-    '--include-package=transformers.models.qwen2_vl',
-    '--include-package=transformers.models.qwen2_5_vl',
-    '--include-module=PIL.Image',
-    '--include-package-data=ultralytics',
-    '--include-package-data=certifi',
-    '--include-distribution-metadata=pillow',
-    '--include-distribution-metadata=matplotlib',
-    '--include-data-dir=./resources/branding=./resources/branding',
-    '--include-data-dir=./resources/fonts=./resources/fonts',
-    '--include-data-dir=./resources/sfx=./resources/sfx',
-    '--include-data-dir=./resources/words=./resources/words',
-    '--include-data-files=./resources/check.txt=./resources/check.txt',
-    '--assume-yes-for-downloads',
-    "--report=$reportPath",
-    "--verbose-output=$verbosePath",
-    '--module-parameter=torch-disable-jit=yes'
-  )
+    $requiredResources = @(
+      'resources/branding/textum-T-icon.png',
+      'resources/check.txt',
+      'resources/sfx/mixkit-positive-notification-951.wav',
+      'resources/words/ws_DE.txt',
+      'resources/words/ws_EN.txt',
+      'resources/words/ws_NL.txt'
+    )
+    foreach ($relPath in $requiredResources) {
+      $fullResourcePath = Join-Path $root $relPath
+      if (-not (Test-Path -LiteralPath $fullResourcePath -PathType Leaf)) {
+        throw "Required resource missing before build: $relPath"
+      }
+    }
+
+    $distDir = Join-Path $root 'dist'
+    New-Item -ItemType Directory -Path $distDir -Force | Out-Null
+    $stageDir = Join-Path $distDir ('.build-windows-' + [System.Guid]::NewGuid().ToString('N'))
+    New-Item -ItemType Directory -Path $stageDir -Force | Out-Null
+    $reportPath = Join-Path $root 'nuitka-report.xml'
+    $verbosePath = Join-Path $root 'nuitka-verbose.txt'
+
+    try {
+      $jobCount = if ($Jobs -gt 0) { $Jobs } else { [System.Environment]::ProcessorCount }
+      Write-Log "using $jobCount parallel build job(s)"
+
+      # NOTE: --nofollow-import-to=torchvision excludes torchvision (it is not bundled as bytecode)
+      # keep for the initial Nuitka 4.x baseline and audit YOLO/Churro + native Qt file dialogs
+      $nuitkaArgs = @(
+        'textum.py',
+        '--mingw64',
+        "--jobs=$jobCount",
+        '--file-description="Textum: handwritten and printed text recognition"',
+        '--mode=standalone',
+        '--assume-yes-for-downloads',
+        '--windows-console-mode=attach',
+        '--windows-icon-from-ico=resources/branding/textum-T-icon.png',
+        '--company-name=Textum',
+        '--product-name=Textum',
+        "--file-version=$VERSION",
+        "--product-version=$VERSION",
+        '--enable-plugin=pyside6',
+        "--output-dir=$stageDir",
+        '--include-package=transformers.models.kosmos2_5',
+        '--include-package=transformers.models.trocr',
+        '--include-package=transformers.models.qwen2',
+        '--include-package=transformers.models.qwen2_vl',
+        '--include-package=transformers.models.qwen2_5_vl',
+        '--include-module=PIL.Image',
+        '--include-package-data=ultralytics',
+        '--include-package-data=certifi',
+        '--include-distribution-metadata=pillow',
+        '--include-distribution-metadata=matplotlib',
+        '--include-data-dir=./resources/branding=./resources/branding',
+        '--include-data-dir=./resources/fonts=./resources/fonts',
+        '--include-data-dir=./resources/sfx=./resources/sfx',
+        '--include-data-dir=./resources/words=./resources/words',
+        '--include-data-files=./resources/check.txt=./resources/check.txt',
+        "--report=$reportPath",
+        "--verbose-output=$verbosePath",
+        '--module-parameter=torch-disable-jit=yes'
+      )
 
   if ($LowMemory) {
     Write-Log "enabling Nuitka --low-memory mode" -Color Yellow
@@ -632,50 +703,90 @@ if ($Build) {
     'transformers.training_args'
   )
 
-  foreach ($exclusion in $transformersExclusions) {
-    $nuitkaArgs += "--nofollow-import-to=$exclusion"
-  }
-  & $venvPython -m nuitka @nuitkaArgs
-  Assert-LastExitCode "nuitka build"
+      foreach ($exclusion in $transformersExclusions) {
+        $nuitkaArgs += "--nofollow-import-to=$exclusion"
+      }
+      & $venvPython -m nuitka @nuitkaArgs
+      Assert-LastExitCode "Nuitka build"
 
-  if ($CleanBuildDir) {
-    $buildDir = Join-Path $distDir 'textum.build'
-    if (Test-Path $buildDir) {
-      Write-Log "removing intermediate Nuitka build directory: $buildDir"
-      Remove-Item -Recurse -Force $buildDir
+      if ($CleanBuildDir) {
+        $stagedBuildDir = Join-Path $stageDir 'textum.build'
+        if (Test-Path -LiteralPath $stagedBuildDir) {
+          Write-Log "removing intermediate Nuitka build directory: $stagedBuildDir"
+          Remove-Item -LiteralPath $stagedBuildDir -Recurse -Force
+        }
+      }
+
+      if ($CleanVenvAfterBuild) {
+        if (Test-Path -LiteralPath $venvPath) {
+          Write-Log "removing build venv before archiving: $venvPath"
+          Remove-Item -LiteralPath $venvPath -Recurse -Force
+        }
+      }
+
+      # verify staged output before creating archive
+      $stageDist = Join-Path $stageDir 'textum.dist'
+      if (-not (Test-Path -LiteralPath $stageDist -PathType Container)) {
+        throw "Expected staged dist folder not found at: $stageDist"
+      }
+
+      $builtExe = Join-Path $stageDist 'textum.exe'
+      if (-not (Test-Path -LiteralPath $builtExe -PathType Leaf)) {
+        throw "Compiled executable not found at: $builtExe"
+      }
+      Write-Log "Verified executable: $builtExe"
+
+      foreach ($relPath in $requiredResources) {
+        $stagedResource = Join-Path $stageDist $relPath
+        if (-not (Test-Path -LiteralPath $stagedResource -PathType Leaf)) {
+          throw "Required resource missing from staged dist: $stagedResource"
+        }
+      }
+
+      $platformName = "windows"
+      $zipPath = Join-Path $distDir "textum-dist-$platformName-$VERSION.zip"
+
+      # add timestamp suffix if file already exists
+      if (Test-Path -LiteralPath $zipPath) {
+        $timestamp = Get-Date -Format "yyyyMMdd-HHmmss"
+        $zipPath = Join-Path $distDir "textum-dist-$platformName-$VERSION-$timestamp.zip"
+        Write-Log "zip file exists, using timestamped name: $zipPath" -Color Yellow
+      }
+
+      $tmpZipPath = Join-Path $stageDir "textum-dist-$platformName-$VERSION.tmp.zip"
+      Write-Log "creating zip archive: $zipPath"
+
+      # Use .NET compression for reliable large file support
+      Add-Type -AssemblyName System.IO.Compression.FileSystem
+      [System.IO.Compression.ZipFile]::CreateFromDirectory($stageDist, $tmpZipPath)
+
+      # verify archive integrity and top-level executable before publishing
+      $archive = [System.IO.Compression.ZipFile]::OpenRead($tmpZipPath)
+      try {
+        if (-not $archive.GetEntry('textum.exe')) {
+          throw "Verification failed: textum.exe not found in created zip archive $tmpZipPath"
+        }
+      } finally {
+        $archive.Dispose()
+      }
+
+      # publish staged dist folder and archive only after compression and verification succeed
+      $distFolder = Join-Path $distDir 'textum.dist'
+      if (Test-Path -LiteralPath $distFolder) {
+        Remove-Item -LiteralPath $distFolder -Recurse -Force
+      }
+      Move-Item -LiteralPath $stageDist -Destination $distFolder
+      Move-Item -LiteralPath $tmpZipPath -Destination $zipPath
+      Write-Log "zip archive created successfully: $zipPath" -Color Green
+    } finally {
+      if (Test-Path -LiteralPath $stageDir) {
+        Remove-Item -LiteralPath $stageDir -Recurse -Force
+      }
     }
+  } finally {
+    Pop-Location
   }
 
-  if ($CleanVenvAfterBuild) {
-    if (Test-Path $venvPath) {
-      Write-Log "removing build venv before archiving: $venvPath"
-      Remove-Item -Recurse -Force $venvPath
-    }
-  }
-
-  # create archive of the dist folder
-  $distFolder = Join-Path $distDir 'textum.dist'
-  if (Test-Path $distFolder) {
-    $platformName = "windows"
-    $zipPath = Join-Path $distDir "textum-dist-$platformName-$VERSION.zip"
-    
-    # add timestamp suffix if file already exists
-    if (Test-Path $zipPath) {
-      $timestamp = Get-Date -Format "yyyyMMdd-HHmmss"
-      $zipPath = Join-Path $distDir "textum-dist-$platformName-$VERSION-$timestamp.zip"
-      Write-Log "zip file exists, using timestamped name: $zipPath" -Color Yellow
-    }
-    
-    Write-Log "creating zip archive: $zipPath"
-
-    # Use .NET compression for reliable large file support
-    Add-Type -AssemblyName System.IO.Compression.FileSystem
-    [System.IO.Compression.ZipFile]::CreateFromDirectory($distFolder, $zipPath)
-    Write-Log "zip archive created successfully: $zipPath" -Color Green
-  } else {
-    throw "dist folder not found at: $distFolder"
-  }
-  
   $buildEnd = Get-Date
   $elapsed = $buildEnd - $buildStart
   Write-Log "build finished at $buildEnd" -Color Green
