@@ -1,14 +1,11 @@
 """Model Hub view for downloading, verifying, and managing Hugging Face OCR models."""
 
 import shutil
-from pathlib import Path
 
 from PySide6.QtCore import Qt, QUrl
 from PySide6.QtGui import QColor, QDesktopServices, QFontMetrics
 from PySide6.QtWidgets import QFrame, QHBoxLayout, QLayout, QSizePolicy, QVBoxLayout, QWidget
 from qfluentwidgets import (
-    BodyLabel,
-    CaptionLabel,
     CardWidget,
     FluentIcon,
     HyperlinkLabel,
@@ -21,7 +18,6 @@ from qfluentwidgets import (
     ProgressBar,
     PushButton,
     ScrollArea,
-    StrongBodyLabel,
     SwitchButton,
     themeColor,
 )

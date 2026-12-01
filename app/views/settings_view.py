@@ -11,7 +11,6 @@ from qfluentwidgets import (
     InfoBarPosition,
     SwitchButton,
     StrongBodyLabel,
-    BodyLabel,
     ScrollArea,
 )
 from app.models.settings import Settings
@@ -388,7 +387,6 @@ class SettingsView(QWidget):
 
     def _on_debug_logging_changed(self, is_checked: bool) -> None:
         self.settings.debug_logging = is_checked
-        import logging
         root_logger = logging.getLogger()
         root_logger.setLevel(logging.DEBUG if is_checked else logging.INFO)
         root_logger.info(f"debug logging {'enabled' if is_checked else 'disabled'} via settings")

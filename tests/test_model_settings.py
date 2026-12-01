@@ -10,6 +10,7 @@ import unittest
 from unittest.mock import Mock, patch
 
 from PySide6.QtWidgets import QApplication
+from qfluentwidgets import BodyLabel
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from app.models.settings import Settings
@@ -31,7 +32,9 @@ class ModelSettingsTests(unittest.TestCase):
     def setUp(self):
         self.directory = self.enterContext(tempfile.TemporaryDirectory(prefix="textum-model-settings-"))
         self.path = Path(self.directory) / "settings.json"
+        self.models_dir = Path(self.directory) / "models"
         self.enterContext(patch.object(Settings, "_get_settings_path", return_value=self.path))
+        self.enterContext(patch("app.models.model_registry.get_models_dir", return_value=self.models_dir))
         self.enterContext(patch.object(resources, "_cuda_fault_reason", None))
         self.enterContext(patch.object(resources.torch.cuda, "is_available", return_value=False))
 
@@ -146,7 +149,7 @@ class ModelSettingsTests(unittest.TestCase):
             for name in ("working_directory", "review_help_dialog"):
                 card = view.cards[name]
                 self.assertGreaterEqual(card.height(), card.minimumSizeHint().height())
-                for label in card.findChildren(self.view_module.BodyLabel):
+                for label in card.findChildren(BodyLabel):
                     if label.wordWrap():
                         self.assertGreaterEqual(label.height(), label.heightForWidth(label.width()))
         finally:

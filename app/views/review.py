@@ -15,7 +15,7 @@ from qfluentwidgets import (
     InfoBarPosition,
 )
 from PySide6.QtWidgets import QApplication, QWidget, QHBoxLayout, QVBoxLayout, QGraphicsView, QGraphicsScene, QFrame, QSizePolicy, QSplitter
-from PySide6.QtGui import QFont, QFontDatabase, QColor, QPainter, QPixmap, QImage, QPen, QIcon, QFontMetrics, QTransform, QSyntaxHighlighter, QTextCharFormat
+from PySide6.QtGui import QFontDatabase, QColor, QPainter, QPixmap, QImage, QPen, QIcon, QFontMetrics, QTransform, QSyntaxHighlighter, QTextCharFormat
 from PySide6.QtCore import Qt, QSize, QRegularExpression, QTimer, QThread, Signal
 from qfluentwidgets.common import font as qfont
 import os

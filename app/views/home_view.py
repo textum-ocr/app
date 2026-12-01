@@ -17,7 +17,7 @@ from qfluentwidgets import (
     ImageLabel,
 )
 from PySide6.QtCore import Qt, QSize, QUrl
-from PySide6.QtGui import QFont, QIcon, QDesktopServices
+from PySide6.QtGui import QFont, QDesktopServices
 from pathlib import Path
 from datetime import datetime
 from app.models.model_registry import (
@@ -542,118 +542,78 @@ class HomeView(QWidget):
         super().showEvent(event)
         self.refresh_model_selectors()
 
-    def handle_printed_job(self) -> None:
-        if not self._ensure_model_ready_for_job("printed"):
+    def _handle_new_job(self, job_type: str) -> None:
+        if not self._ensure_model_ready_for_job(job_type):
             return
-        result = self.show_start_job_dialog("printed")
+        result = self.show_start_job_dialog(job_type)
         if not result:
             return
-            
-        input_type, path, job_name, main_language, double_pages, rotation = result
 
-        if self.job_control_view:
-            job_id = self.job_control_view.add_job("printed", input_type, path, name=job_name, main_language=main_language, double_pages=double_pages, selected_rotation=rotation)
-            # reload to pick up latest toggle state from settings view
-            self.settings.reload()
-            if self.settings.auto_start_jobs:
-                # respect max concurrent jobs; notify if limit reached
-                started = self.job_controller.start_job(job_id)
-                # refresh again after start_job so the view reads "running" status
-                # and arms the auto-refresh timer (add_job's refresh may have raced)
-                self.job_control_view.force_immediate_refresh()
-                if started:
-                    InfoBar.success(
-                        title="Printed Job",
-                        content="Printed job started successfully.",
-                        position=InfoBarPosition.TOP,
-                        parent=self,
-                        duration=5000
-                    )
-                else:
-                    failure = getattr(self.job_controller, "last_start_failure_reason", None)
-                    if failure and failure[0] != "concurrency_limit":
-                        InfoBar.warning(
-                            title=failure[0],
-                            content=failure[1],
-                            position=InfoBarPosition.TOP,
-                            duration=7000,
-                            parent=self,
-                        )
-                    else:
-                        try:
-                            self.settings.reload()
-                        except Exception:
-                            pass
-                        InfoBar.info(
-                            title="Maximum number of concurrent jobs reached",
-                            content="You can manually start the job later from the Jobs tab.",
-                            position=InfoBarPosition.TOP,
-                            duration=5000,
-                            parent=self
-                        )
-            else:
-                InfoBar.info(
-                    title="Job Created",
-                    content="Job created and pending. Start it from the Jobs tab.",
-                    position=InfoBarPosition.TOP,
-                    parent=self,
-                    duration=5000
-                )
+        input_type, path, job_name, main_language, double_pages, rotation = result
+        if not self.job_control_view:
+            return
+
+        job_id = self.job_control_view.add_job(
+            job_type,
+            input_type,
+            path,
+            name=job_name,
+            main_language=main_language,
+            double_pages=double_pages,
+            selected_rotation=rotation,
+        )
+        # Reload to pick up the latest toggle state from Settings.
+        self.settings.reload()
+        if not self.settings.auto_start_jobs:
+            InfoBar.info(
+                title="Job Created",
+                content="Job created and pending. Start it from the Jobs tab.",
+                position=InfoBarPosition.TOP,
+                parent=self,
+                duration=5000,
+            )
+            return
+
+        # Respect max concurrent jobs and notify if the limit is reached.
+        started = self.job_controller.start_job(job_id)
+        # Refresh again after start_job so the view reads "running" status
+        # and arms the auto-refresh timer (add_job's refresh may have raced).
+        self.job_control_view.force_immediate_refresh()
+        if started:
+            label = "Handwritten" if job_type == "handwritten" else "Printed"
+            InfoBar.success(
+                title=f"{label} Job",
+                content=f"{label} job started successfully.",
+                position=InfoBarPosition.TOP,
+                parent=self,
+                duration=5000,
+            )
+            return
+
+        failure = getattr(self.job_controller, "last_start_failure_reason", None)
+        if failure and failure[0] != "concurrency_limit":
+            InfoBar.warning(
+                title=failure[0],
+                content=failure[1],
+                position=InfoBarPosition.TOP,
+                duration=7000,
+                parent=self,
+            )
+        else:
+            try:
+                self.settings.reload()
+            except Exception:
+                pass
+            InfoBar.info(
+                title="Maximum number of concurrent jobs reached",
+                content="You can manually start the job later from the Jobs tab.",
+                position=InfoBarPosition.TOP,
+                duration=5000,
+                parent=self,
+            )
+
+    def handle_printed_job(self) -> None:
+        self._handle_new_job("printed")
 
     def handle_handwritten_job(self) -> None:
-        if not self._ensure_model_ready_for_job("handwritten"):
-            return
-        result = self.show_start_job_dialog("handwritten")
-        if not result:
-            return
-            
-        input_type, path, job_name, main_language, double_pages, rotation = result
-
-        if self.job_control_view:
-            job_id = self.job_control_view.add_job("handwritten", input_type, path, name=job_name, main_language=main_language, double_pages=double_pages, selected_rotation=rotation)
-            # reload to pick up latest toggle state from settings view
-            self.settings.reload()
-            if self.settings.auto_start_jobs:
-                # respect max concurrent jobs; notify if limit reached
-                started = self.job_controller.start_job(job_id)
-                # refresh again after start_job so the view reads "running" status
-                # and arms the auto-refresh timer (add_job's refresh may have raced)
-                self.job_control_view.force_immediate_refresh()
-                if started:
-                    InfoBar.success(
-                        title="Handwritten Job",
-                        content="Handwritten job started successfully.",
-                        position=InfoBarPosition.TOP,
-                        parent=self,
-                        duration=5000
-                    )
-                else:
-                    failure = getattr(self.job_controller, "last_start_failure_reason", None)
-                    if failure and failure[0] != "concurrency_limit":
-                        InfoBar.warning(
-                            title=failure[0],
-                            content=failure[1],
-                            position=InfoBarPosition.TOP,
-                            duration=7000,
-                            parent=self,
-                        )
-                    else:
-                        try:
-                            self.settings.reload()
-                        except Exception:
-                            pass
-                        InfoBar.info(
-                            title="Maximum number of concurrent jobs reached",
-                            content="You can manually start the job later from the Jobs tab.",
-                            position=InfoBarPosition.TOP,
-                            duration=5000,
-                            parent=self
-                        )
-            else:
-                InfoBar.info(
-                    title="Job Created",
-                    content="Job created and pending. Start it from the Jobs tab.",
-                    position=InfoBarPosition.TOP,
-                    parent=self,
-                    duration=5000
-                )
+        self._handle_new_job("handwritten")

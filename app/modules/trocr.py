@@ -1,4 +1,4 @@
-from os import environ, remove
+from os import environ
 import gc
 import logging
 from numpy import array, ndarray
