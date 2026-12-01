@@ -7,6 +7,7 @@ param(
   [string]$Python = '',
   [int]$Jobs = 0,
   [switch]$LowMemory,
+  [switch]$NoLto,
   [switch]$CleanBuildDir,
   [switch]$CleanVenvAfterBuild,
   [switch]$FastZip
@@ -280,6 +281,11 @@ if ($Build) {
   if ($LowMemory) {
     Write-Log "enabling Nuitka --low-memory mode" -Color Yellow
     $nuitkaArgs += '--low-memory'
+  }
+
+  if ($NoLto) {
+    Write-Log "disabling Nuitka LTO (--lto=no)" -Color Yellow
+    $nuitkaArgs += '--lto=no'
   }
 
   # add basic exclusions
