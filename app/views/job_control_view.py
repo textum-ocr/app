@@ -10,8 +10,8 @@ from types import SimpleNamespace
 import uuid
 
 from PySide6.QtCore import Qt, QThread, QTimer, Signal
-from PySide6.QtGui import QFontMetrics, QIcon
-from PySide6.QtWidgets import QAbstractItemView, QDialog, QFileDialog, QHBoxLayout, QListView, QVBoxLayout, QWidget
+from PySide6.QtGui import QFontMetrics
+from PySide6.QtWidgets import QAbstractItemView, QFileDialog, QHBoxLayout, QListView, QVBoxLayout, QWidget
 from qfluentwidgets import (
     BodyLabel,
     CardWidget,
@@ -20,8 +20,9 @@ from qfluentwidgets import (
     InfoBarPosition,
     LineEdit,
     MessageBox,
-    PrimaryPushButton,
+    MessageBoxBase,
     PushButton,
+    SubtitleLabel,
 )
 
 from app.controller.export import export_pages_data, load_and_parse_json_export_data
@@ -29,7 +30,7 @@ from app.controller.job import _job_output_paths
 from app.models.job_db import Job, JobDB, JobSummary
 from app.models.settings import Settings
 from app.utils.gpu_resource_manager import CPU_RETRY_REASON, NO_CUDA_REASON
-from app.utils.resource_path import get_resource_path
+from app.views.card_style import create_card_description
 from app.views.export_dialog import show_format_dialog
 from app.views.job_card_delegate import JobCardDelegate
 from app.views.job_list_model import JobListModel
@@ -87,6 +88,54 @@ class JobRefreshWorker(QThread):
             self.loaded.emit(self.request_id, jobs, total_jobs, running_jobs)
         except Exception as exc:
             self.failed.emit(self.request_id, str(exc))
+
+
+class RenameJobDialog(MessageBoxBase):
+    """Fluent modal dialog for renaming a completed job."""
+
+    def __init__(self, initial_name: str | None = None, parent=None) -> None:
+        host = parent.window() if parent is not None else None
+        super().__init__(host)
+        self.job_name = ""
+
+        self.widget.setMinimumWidth(440)
+        self.widget.setMaximumWidth(520)
+
+        self.title_label = SubtitleLabel("Rename Job", self.widget)
+        self.subtitle_label = create_card_description(
+            "Enter a new name for this job.",
+            self.widget,
+        )
+        self.name_edit = LineEdit(self.widget)
+        self.name_edit.setClearButtonEnabled(True)
+        placeholder = f"Job {datetime.now().strftime('%d.%m.%Y %H:%M:%S')}"
+        self.name_edit.setPlaceholderText(placeholder)
+        if initial_name:
+            self.name_edit.setText(initial_name)
+            self.name_edit.selectAll()
+        self.name_edit.returnPressed.connect(self.yesButton.click)
+
+        self.viewLayout.addWidget(self.title_label)
+        self.viewLayout.addWidget(self.subtitle_label)
+        self.viewLayout.addSpacing(4)
+        self.viewLayout.addWidget(self.name_edit)
+
+        self.cancelButton.setText("Cancel")
+        self.cancelButton.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.yesButton.setText("Use this Name")
+        self.yesButton.setCursor(Qt.CursorShape.PointingHandCursor)
+
+        # Place Cancel on the left and Use this Name (primary) on the right.
+        self.buttonLayout.removeWidget(self.yesButton)
+        self.buttonLayout.removeWidget(self.cancelButton)
+        self.buttonLayout.addWidget(self.cancelButton, 1, Qt.AlignmentFlag.AlignVCenter)
+        self.buttonLayout.addWidget(self.yesButton, 1, Qt.AlignmentFlag.AlignVCenter)
+
+        self.name_edit.setFocus()
+
+    def validate(self) -> bool:
+        self.job_name = self.name_edit.text()
+        return True
 
 
 class JobControlView(QWidget):
@@ -665,33 +714,10 @@ class JobControlView(QWidget):
             self._review_windows = list(self._review_windows_by_job_id.values())
 
     def _prompt_job_name(self, initial_name: str | None = None) -> str | None:
-        """Show a dialog to collect or edit a job name."""
-        dlg = QDialog(self)
-        dlg.setWindowTitle("Rename Job")
-        dlg.setWindowIcon(QIcon(get_resource_path("resources/branding/textum-T-icon.png")))
-        dlg.setMinimumWidth(400)
-        dlg.setMinimumHeight(100)
-        dlg.setStyleSheet("#jobNameDialog { background-color: transparent; }")
-        v = QVBoxLayout(dlg)
-        label = BodyLabel("Enter a new job name")
-        v.addWidget(label)
-        edit = LineEdit(dlg)
-        placeholder = f"Job {datetime.now().strftime('%d.%m.%Y %H:%M:%S')}"
-        edit.setPlaceholderText(placeholder)
-        if initial_name:
-            edit.setText(initial_name)
-        v.addWidget(edit)
-        row = QHBoxLayout()
-        ok = PrimaryPushButton("Use this Name", dlg)
-        cancel = PushButton("Cancel", dlg)
-        row.addStretch()
-        row.addWidget(cancel)
-        row.addWidget(ok)
-        v.addLayout(row)
-        ok.clicked.connect(dlg.accept)
-        cancel.clicked.connect(dlg.reject)
+        """Show a Fluent dialog to collect or edit a job name."""
+        dlg = RenameJobDialog(initial_name=initial_name, parent=self)
         if dlg.exec():
-            return edit.text()
+            return dlg.job_name
         return None
 
     def rename_job(self, job_id: str) -> None:

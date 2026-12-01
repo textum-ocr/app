@@ -1,4 +1,4 @@
-from PySide6.QtWidgets import QWidget, QVBoxLayout, QHBoxLayout, QFileDialog, QDialog, QScrollArea, QMessageBox
+from PySide6.QtWidgets import QWidget, QVBoxLayout, QHBoxLayout, QFileDialog, QFrame, QMessageBox
 import sys
 from qfluentwidgets import (
     FluentIcon,
@@ -7,12 +7,13 @@ from qfluentwidgets import (
     InfoBarPosition,
     CardWidget,
     MessageBox,
-    PrimaryPushButton,
+    MessageBoxBase,
     LineEdit,
     ComboBox,
     SwitchButton,
-    CaptionLabel,
     StrongBodyLabel,
+    SubtitleLabel,
+    ScrollArea,
     ImageLabel,
 )
 from PySide6.QtCore import Qt, QSize, QUrl
@@ -25,177 +26,199 @@ from app.models.model_registry import (
     validate_job_models,
 )
 from app.models.settings import Settings
-from app.views.card_style import create_card_meta, create_card_title, style_card
+from app.views.card_style import create_card_description, create_card_meta, create_card_title, style_card
 from app.views.preview_widget import ImagePreviewWidget
 from app.utils.resource_path import get_resource_path, validate_installation
 
-class StartJobDialog(QDialog):
+
+class StartJobDialog(MessageBoxBase):
+    """Fluent modal dialog for configuring and starting a new OCR job."""
+
     def __init__(self, parent=None, job_type: str = "printed") -> None:
-        super().__init__(parent)
+        host = parent.window() if parent is not None else None
+        super().__init__(host)
         self.job_type = job_type
         self.selected_type = None
         self.selected_path = ""
         self.job_name = ""
         self.main_language = "Unset"
         self.double_pages = False
-        self.selected_rotation = 0  # for handwritten jobs
-        
-        self.setWindowTitle("Start New Job")
-        self.setWindowIcon(QIcon(get_resource_path("resources/branding/textum-T-icon.png")))
-        self.setMinimumWidth(650)  # increase width to accommodate scrollbar
-        self.setMinimumHeight(500)
-        self.setMaximumHeight(800)  # allow more space for preview widget
-        self.setStyleSheet("#startJobDialog { background-color: transparent; }")
-        
-        # Create main layout for dialog
-        main_layout = QVBoxLayout(self)
-        main_layout.setSpacing(10)
-        main_layout.setContentsMargins(10, 10, 10, 10)  # add margins to prevent scrollbar overlap
-        
-        # Create scroll area for form content
-        scroll_area = QScrollArea(self)
+        self.selected_rotation = 0
+
+        host_w = host.width() if host is not None and host.width() > 0 else 1200
+        host_h = host.height() if host is not None and host.height() > 0 else 800
+        dialog_w = min(740, max(640, host_w - 140))
+        scroll_h = min(560, max(360, host_h - 230))
+        self.widget.setMinimumWidth(dialog_w)
+        self.widget.setMaximumWidth(dialog_w)
+
+        self.viewLayout.setContentsMargins(24, 20, 24, 16)
+        self.viewLayout.setSpacing(10)
+
+        # Dialog title and subtitle
+        title_text = (
+            "Start New Handwritten Job" if job_type == "handwritten" else "Start New Printed Job"
+        )
+        self.title_label = SubtitleLabel(title_text, self.widget)
+        self.subtitle_label = create_card_description(
+            "Choose an input source, language, and orientation before starting the job.",
+            self.widget,
+        )
+        self.viewLayout.addWidget(self.title_label)
+        self.viewLayout.addWidget(self.subtitle_label)
+
+        # Fluent scroll area for job configuration cards
+        scroll_area = ScrollArea(self.widget)
         scroll_area.setWidgetResizable(True)
         scroll_area.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAsNeeded)
         scroll_area.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
-        scroll_area.setFrameShape(QScrollArea.Shape.NoFrame)
-        scroll_area.setMinimumHeight(600)  # reduce height to prevent overlap
-        scroll_area.setMaximumHeight(600)  # set max height to prevent overlap
-        # ensure scrollbar doesn't overlap content
-        scroll_area.setStyleSheet("QScrollArea { padding-right: 10px; }")
-        
-        # Create content widget for scroll area
+        scroll_area.setFrameShape(QFrame.Shape.NoFrame)
+        scroll_area.setFixedHeight(scroll_h)
+        scroll_area.setStyleSheet(
+            "QScrollArea, QScrollArea > QWidget > QWidget { background: transparent; }"
+        )
+
         content_widget = QWidget()
         content_layout = QVBoxLayout(content_widget)
-        content_layout.setSpacing(15)
-        content_layout.setContentsMargins(10, 10, 20, 10)  # add right margin for scrollbar
-        
+        content_layout.setSpacing(12)
+        content_layout.setContentsMargins(0, 4, 12, 4)
+
         # Job name section
-        name_section = CardWidget(self)
+        name_section = CardWidget(content_widget)
         style_card(name_section)
         name_layout = QVBoxLayout(name_section)
         name_layout.setContentsMargins(16, 14, 16, 14)
-        name_label = create_card_title("Job Name", self)
+        name_layout.setSpacing(8)
+        name_label = create_card_title("Job Name", name_section)
         name_layout.addWidget(name_label)
-        
-        self.name_edit = LineEdit(self)
+
+        self.name_edit = LineEdit(name_section)
+        self.name_edit.setClearButtonEnabled(True)
         placeholder = f"Job {datetime.now().strftime('%d.%m.%Y %H:%M:%S')}"
         self.name_edit.setPlaceholderText(placeholder)
         name_layout.addWidget(self.name_edit)
         content_layout.addWidget(name_section)
-        
+
         # Input type section
-        input_section = CardWidget(self)
+        input_section = CardWidget(content_widget)
         style_card(input_section)
         input_layout = QVBoxLayout(input_section)
         input_layout.setContentsMargins(16, 14, 16, 14)
-        input_label = create_card_title("Input Type", self)
+        input_layout.setSpacing(10)
+        input_label = create_card_title("Input Type", input_section)
         input_layout.addWidget(input_label)
-        
-        # Horizontal buttons for input type
+
         buttons_layout = QHBoxLayout()
-        buttons_layout.setSpacing(8)  # add spacing between input type buttons
-        self.single_image_btn = PrimaryPushButton("Single Image", self)
+        buttons_layout.setSpacing(10)
+        self.single_image_btn = PushButton("Single Image", input_section)
         self.single_image_btn.setIcon(FluentIcon.PHOTO)
         self.single_image_btn.setCursor(Qt.CursorShape.PointingHandCursor)
         self.single_image_btn.clicked.connect(lambda: self.select_input_type("single_image"))
-        
-        self.pdf_btn = PrimaryPushButton("PDF File", self)
+
+        self.pdf_btn = PushButton("PDF File", input_section)
         self.pdf_btn.setIcon(FluentIcon.DOCUMENT)
         self.pdf_btn.setCursor(Qt.CursorShape.PointingHandCursor)
         self.pdf_btn.clicked.connect(lambda: self.select_input_type("pdf"))
-        
-        self.folder_btn = PrimaryPushButton("Image Folder", self)
+
+        self.folder_btn = PushButton("Image Folder", input_section)
         self.folder_btn.setIcon(FluentIcon.FOLDER)
         self.folder_btn.setCursor(Qt.CursorShape.PointingHandCursor)
         self.folder_btn.clicked.connect(lambda: self.select_input_type("folder"))
-        
-        buttons_layout.addWidget(self.single_image_btn)
-        buttons_layout.addSpacing(8)  # spacing between buttons
-        buttons_layout.addWidget(self.pdf_btn)
-        buttons_layout.addSpacing(8)  # spacing between buttons
-        buttons_layout.addWidget(self.folder_btn)
+
+        buttons_layout.addWidget(self.single_image_btn, 1)
+        buttons_layout.addWidget(self.pdf_btn, 1)
+        buttons_layout.addWidget(self.folder_btn, 1)
         input_layout.addLayout(buttons_layout)
-        
-        # Path display label
-        self.path_label = CaptionLabel("No file selected", self)
+
+        self.path_label = create_card_meta("No file selected", input_section)
         self.path_label.setWordWrap(True)
         input_layout.addWidget(self.path_label)
-        
         content_layout.addWidget(input_section)
-        
+
         # Language and options section
-        options_section = CardWidget(self)
+        options_section = CardWidget(content_widget)
         style_card(options_section)
         options_layout = QVBoxLayout(options_section)
         options_layout.setContentsMargins(16, 14, 16, 14)
-        
-        # Main language dropdown
+        options_layout.setSpacing(8)
+
         lang_layout = QHBoxLayout()
-        lang_label = create_card_title("Main Language", self)
+        lang_layout.setSpacing(12)
+        lang_label = create_card_title("Main Language", options_section)
         lang_layout.addWidget(lang_label)
-        
-        self.language_combo = ComboBox(self)
+
+        self.language_combo = ComboBox(options_section)
         self.language_combo.addItems(["German", "English", "Dutch", "Unset"])
         self.language_combo.setCurrentText("Unset")
         self.language_combo.currentTextChanged.connect(self.on_language_changed)
         lang_layout.addWidget(self.language_combo)
         lang_layout.addStretch()
         options_layout.addLayout(lang_layout)
-        
-        # Note about Unset option
-        lang_note_label = create_card_meta("Using option 'Unset' disables all unknown words recognition and highlighting.", self)
-        options_layout.addWidget(lang_note_label)
-        
-        options_layout.addSpacing(20)
 
-        # Double pages toggle
+        lang_note_label = create_card_meta(
+            "Using option 'Unset' disables all unknown words recognition and highlighting.",
+            options_section,
+        )
+        lang_note_label.setWordWrap(True)
+        options_layout.addWidget(lang_note_label)
+
+        options_layout.addSpacing(12)
+
         double_layout = QHBoxLayout()
-        double_label = create_card_title("Scan consists of double pages", self)
-        self.double_pages_switch = SwitchButton(self)
+        double_layout.setSpacing(12)
+        double_label = create_card_title("Scan consists of double pages", options_section)
+        self.double_pages_switch = SwitchButton(options_section)
         self.double_pages_switch.checkedChanged.connect(self.on_double_pages_changed)
         double_layout.addWidget(double_label)
         double_layout.addWidget(self.double_pages_switch)
         double_layout.addStretch()
         options_layout.addLayout(double_layout)
-        
-        # Note about double pages option
-        pages_note_label3 = create_card_meta("Input files must be consistent. Do not mix single-page and double-page scans within the same file.\nThe automatic splitting may fail if:\n - The binding seam is not clearly visible.\n - The page contains vertical lines or other patterns that could resemble a binding seam.\nIf a page is not split correctly, please split it manually.", self)
-        options_layout.addWidget(pages_note_label3)
-        
+
+        pages_note_label = create_card_meta(
+            "Input files must be consistent. Do not mix single-page and double-page scans within the same file.\n"
+            "The automatic splitting may fail if:\n"
+            " - The binding seam is not clearly visible.\n"
+            " - The page contains vertical lines or other patterns that could resemble a binding seam.\n"
+            "If a page is not split correctly, please split it manually.",
+            options_section,
+        )
+        pages_note_label.setWordWrap(True)
+        options_layout.addWidget(pages_note_label)
         content_layout.addWidget(options_section)
-        
-        # Preview section (for all job types)
-        self.preview_widget = ImagePreviewWidget(self)
+
+        # Preview section
+        self.preview_widget = ImagePreviewWidget(content_widget)
         self.preview_widget.rotation_changed.connect(self._on_rotation_changed)
         content_layout.addWidget(self.preview_widget)
-        
+
         content_layout.addStretch()
-        
-        # Set content widget to scroll area and add to main layout
         scroll_area.setWidget(content_widget)
-        main_layout.addWidget(scroll_area)
-        
-        # Action buttons
-        buttons_layout = QHBoxLayout()
-        buttons_layout.setSpacing(20)  # increase spacing between buttons
-        buttons_layout.setContentsMargins(0, 10, 0, 0)  # add top margin to separate from scroll area
-        cancel_btn = PushButton("Cancel", self)
-        cancel_btn.setIcon(FluentIcon.CLOSE)
-        cancel_btn.setCursor(Qt.CursorShape.PointingHandCursor)
-        cancel_btn.clicked.connect(self.reject)
-        
-        self.start_btn = PrimaryPushButton("Start Job", self)
-        self.start_btn.setIcon(FluentIcon.PLAY)
-        self.start_btn.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.start_btn.clicked.connect(self.start_job)
-        self.start_btn.setEnabled(False)  # disabled until file is selected
-        
-        buttons_layout.addStretch()
-        buttons_layout.addWidget(cancel_btn)
-        buttons_layout.addSpacing(30)  # more spacing between cancel and start buttons
-        buttons_layout.addWidget(self.start_btn)
-        buttons_layout.addStretch()  # add stretch on right side too for better centering
-        main_layout.addLayout(buttons_layout)
+        self.viewLayout.addWidget(scroll_area)
+
+        # Fluent footer buttons: Cancel on the left, Start Job on the right.
+        self.cancelButton.setText("Cancel")
+        self.cancelButton.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.yesButton.setText("Start Job")
+        self.yesButton.setIcon(FluentIcon.PLAY)
+        self.yesButton.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.yesButton.setEnabled(False)
+        self.start_btn = self.yesButton
+
+        self.buttonLayout.removeWidget(self.yesButton)
+        self.buttonLayout.removeWidget(self.cancelButton)
+        self.buttonLayout.addWidget(self.cancelButton, 1, Qt.AlignmentFlag.AlignVCenter)
+        self.buttonLayout.addWidget(self.yesButton, 1, Qt.AlignmentFlag.AlignVCenter)
+
+    def validate(self) -> bool:
+        """Validate that an input source is selected and capture the job name."""
+        if not self.selected_path or not self.selected_type:
+            return False
+        self.job_name = self.name_edit.text().strip() or self.name_edit.placeholderText()
+        return True
+
+    def start_job(self) -> None:
+        if self.validate():
+            self.accept()
     
     def select_input_type(self, input_type: str) -> None:
         # Open file dialog immediately based on type
@@ -258,10 +281,6 @@ class StartJobDialog(QDialog):
     def _on_rotation_changed(self, rotation: int) -> None:
         """Handle rotation change from preview widget."""
         self.selected_rotation = rotation
-    
-    def start_job(self) -> None:
-        self.job_name = self.name_edit.text().strip() or self.name_edit.placeholderText()
-        self.accept()
 
 
 class HomeView(QWidget):
