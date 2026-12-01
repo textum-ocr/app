@@ -14,9 +14,10 @@ from qfluentwidgets import (
     InfoBar,
     InfoBarPosition,
 )
-from PySide6.QtWidgets import QWidget, QHBoxLayout, QVBoxLayout, QGraphicsView, QGraphicsScene, QFrame, QSizePolicy, QSplitter
-from PySide6.QtGui import QFont, QColor, QPainter, QPixmap, QImage, QPen, QIcon, QFontMetrics, QTransform, QSyntaxHighlighter, QTextCharFormat
+from PySide6.QtWidgets import QApplication, QWidget, QHBoxLayout, QVBoxLayout, QGraphicsView, QGraphicsScene, QFrame, QSizePolicy, QSplitter
+from PySide6.QtGui import QFont, QFontDatabase, QColor, QPainter, QPixmap, QImage, QPen, QIcon, QFontMetrics, QTransform, QSyntaxHighlighter, QTextCharFormat
 from PySide6.QtCore import Qt, QSize, QRegularExpression, QTimer, QThread, Signal
+from qfluentwidgets.common import font as qfont
 import os
 from copy import deepcopy
 from app.models.settings import Settings
@@ -169,11 +170,6 @@ class JobReviewWindow(FluentWindow):
         super().__init__(parent)
         self.setWindowTitle(f"Job Review: {job_name}" if job_name else "Job Review")
         self.setWindowIcon(QIcon(get_resource_path("resources/branding/textum-T-icon.png")))
-        self.setMinimumSize(1400, 900)
-        try:
-            self.resize(1400, 900)
-        except Exception:
-            pass
         self.navigationInterface.hide() # hide sidebar in review window
         self.json_path = json_path
         self._main_language = main_language or "Unset"
@@ -209,8 +205,7 @@ class JobReviewWindow(FluentWindow):
         # left side: text viewer with line numbers
         self._settings = Settings()
         self.text_edit = PlainTextEdit(self)
-        font = QFont("monospace")
-        font.setStyleHint(QFont.Monospace)
+        font = QFontDatabase.systemFont(QFontDatabase.SystemFont.FixedFont)
         try:
             font.setPointSize(int(self._settings.editor_font_size))
         except Exception:
@@ -352,10 +347,9 @@ class JobReviewWindow(FluentWindow):
         self.show_boxes_switch.setToolTip("Draw a box around the current line under cursor")
         self.show_boxes_switch.checkedChanged.connect(self._apply_current_image)
 
-        # make ribbon taller and fonts bigger
+        # Use consistent cross-platform pixel sizing for ribbon controls.
         self.ribbon.setFixedHeight(56)
-        big_font = self.ribbon.font()
-        big_font.setPointSize(max(big_font.pointSize(), 12))
+        big_font = qfont.getFont(14)
         for b in (
             self.prev_btn,
             self.page_selector,
@@ -371,19 +365,14 @@ class JobReviewWindow(FluentWindow):
         ):
             if b is not None:
                 b.setFont(big_font)
-                b.setFixedHeight(44)
+                b.setFixedHeight(40)
 
-        # make all buttons the same width (based on natural size) without stretching to fill
-        uniform_buttons = [self.save_btn, self.mark_done_btn, self.export_btn]
-        max_btn_width = max(b.sizeHint().width() for b in uniform_buttons)
+        # Keep mark_done_btn at a stable width across "Mark page as Done" / "Unmark Done"
+        # without bloating Save/Export buttons and overflowing smaller laptop screens.
         fm = QFontMetrics(big_font)
-        # ensure enough width for the longest potential label
         label_targets = ["Unmark Done", "Mark page as Done"]
         text_target_width = max(fm.horizontalAdvance(t) for t in label_targets)
-        # add padding for icon and margins
-        desired_width = max(max_btn_width, text_target_width + 48)
-        for b in uniform_buttons:
-            b.setFixedWidth(desired_width)
+        self.mark_done_btn.setFixedWidth(max(self.mark_done_btn.sizeHint().width(), text_target_width + 44))
 
         ribbon_layout.addWidget(self.prev_btn)
         ribbon_layout.addWidget(self.page_selector)
@@ -415,6 +404,23 @@ class JobReviewWindow(FluentWindow):
         ribbon_layout.addWidget(self.show_boxes_label)
         ribbon_layout.addWidget(self.show_boxes_switch)
         ribbon_layout.addStretch(1)
+
+        # Size window to fit the full ribbon while remaining usable on MacBook and laptop displays.
+        min_width = max(1200, self.ribbon.sizeHint().width() + 24)
+        min_height = 700
+        self.setMinimumSize(min_width, min_height)
+        try:
+            target_w, target_h = max(1400, min_width), 900
+            qt_app = QApplication.instance()
+            screen = qt_app.primaryScreen() if qt_app is not None else None
+            if screen is not None:
+                avail = screen.availableGeometry()
+                if avail.width() > 0 and avail.height() > 0:
+                    target_w = max(min_width, min(target_w, avail.width() - 40))
+                    target_h = max(min_height, min(target_h, avail.height() - 40))
+            self.resize(target_w, target_h)
+        except Exception:
+            pass
 
         self.splitter = QSplitter(Qt.Horizontal, self)
         self.splitter.setChildrenCollapsible(False)
@@ -1083,7 +1089,7 @@ class JobReviewWindow(FluentWindow):
             return
         total_width = max(1, self.splitter.width())
         left_min = max(1, total_width // 3)
-        right_min = max(1, total_width // 2.2)
+        right_min = max(1, int(total_width / 2.2))
         if hasattr(self, 'left_container'):
             self.left_container.setMinimumWidth(left_min)
         if hasattr(self, 'right_container'):

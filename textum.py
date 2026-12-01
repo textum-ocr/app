@@ -1,11 +1,6 @@
 import os
 import sys
 
-# Allow launchers to override the macOS default before Qt initializes.
-# this is hacky but since macos isn't explicitly supported it's fine for testing dev builds
-if sys.platform == "darwin":
-    os.environ.setdefault("QT_SCALE_FACTOR", "0.9")
-
 # disable pytorch jit to prevent source code introspection issues in nuitka builds
 os.environ.setdefault('PYTORCH_JIT', '0')
 os.environ.setdefault('HF_HUB_DISABLE_PROGRESS_BARS', '1')
@@ -181,9 +176,16 @@ if __name__ == "__main__":
     model_hub_controller.set_active_models_provider(window.active_model_ids)
     window.setWindowTitle("Textum")
     window.setWindowIcon(QIcon(get_resource_path("resources/branding/textum-T-icon.png")))
-    window.resize(1200, 800)
     window.setMinimumHeight(700)
     window.setMinimumWidth(1000)
+    screen = app.primaryScreen()
+    if screen is not None:
+        avail = screen.availableGeometry()
+        target_w = min(1200, max(1000, avail.width() - 40))
+        target_h = min(800, max(700, avail.height() - 40))
+        window.resize(target_w, target_h)
+    else:
+        window.resize(1200, 800)
     
     # sidebar width
     window.navigationInterface.setExpandWidth(250)

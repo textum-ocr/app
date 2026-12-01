@@ -74,6 +74,6 @@ Outstanding hardware, packaging and model-license work is tracked in
   one handwritten job, open and save Review, and test stop and restart. Confirm
   local model loading offline after models are installed. Record packaging or
   missing-model failures separately from OCR quality.
-- **macOS scale.** Check that the whole app is usable at the default 0.9 scale,
-  including Review and the settings and job controls. Restart with an explicit
-  `QT_SCALE_FACTOR` if checking the override.
+- **macOS native scale.** Check that the whole app is usable at native 1.0
+  scale on macOS without needing `QT_SCALE_FACTOR`, including Review, Start Job,
+  Model Hub, Settings, and Job Control.
