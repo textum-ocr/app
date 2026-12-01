@@ -56,52 +56,82 @@ class ModelDeliveryTests(unittest.TestCase):
                     fetch_models.fetch_all(Path(directory))
         self.assertNotIn("All models downloaded successfully", output.getvalue())
 
+    @staticmethod
+    def _read_packaging_lines(relative_path: str) -> list[str]:
+        lines = []
+        for raw_line in (ROOT / relative_path).read_text(encoding="utf-8").splitlines():
+            line = raw_line.split("#", 1)[0].strip()
+            if line:
+                lines.append(line)
+        return lines
+
     def test_builds_include_required_qwen_and_non_model_resources_without_conflicting_exclusions(self):
-        for filename in ("build.sh", "build_and_run.ps1"):
-            with self.subTest(filename=filename):
-                source = (ROOT / filename).read_text()
-                included = set(re.findall(r"--include-package=transformers.models.(\w+)", source))
-                excluded = set(re.findall(r"--nofollow-import-to=transformers.models.(\w+)", source))
-                # PowerShell exclusions are declared in an array before conversion.
-                if filename.endswith("ps1"):
-                    excluded |= set(re.findall(r"^\s*'transformers.models.(\w+)',?\s*$", source, re.M))
-                self.assertTrue(REQUIRED_QWEN <= included)
-                self.assertFalse(REQUIRED_QWEN & excluded)
-                # Model weights are downloaded via Model Hub, never bundled in dist archives.
-                self.assertNotIn("--include-data-dir=./resources/=./resources/", source)
+        common_args = self._read_packaging_lines("packaging/nuitka-common-args.txt")
+        common_source = "\n".join(common_args)
+        exclusions = set(self._read_packaging_lines("packaging/nuitka-exclusions.txt"))
+        required_resources = set(self._read_packaging_lines("packaging/required-resources.txt"))
+
+        included = set(re.findall(r"--include-package=transformers\.models\.(\w+)", common_source))
+        excluded_models = {
+            match.group(1)
+            for item in exclusions
+            if (match := re.fullmatch(r"transformers\.models\.(\w+)", item))
+        }
+        self.assertTrue(REQUIRED_QWEN <= included)
+        self.assertFalse(REQUIRED_QWEN & excluded_models)
+        # Model weights are downloaded via Model Hub, never bundled in dist archives.
+        self.assertNotIn("--include-data-dir=./resources/=./resources/", common_source)
+        self.assertNotIn("resources/models", common_source)
+        self.assertIn("--include-data-dir=./resources/branding=./resources/branding", common_args)
+        self.assertIn("--include-data-dir=./resources/fonts=./resources/fonts", common_args)
+        self.assertIn("--include-data-dir=./resources/sfx=./resources/sfx", common_args)
+        self.assertIn("--include-data-dir=./resources/words=./resources/words", common_args)
+        self.assertIn("--include-data-files=./resources/check.txt=./resources/check.txt", common_args)
+        self.assertIn("--include-package-data=certifi", common_args)
+        self.assertIn("hf_xet", exclusions)
+        self.assertIn("qwen3", excluded_models)
+        self.assertIn("resources/check.txt", required_resources)
+        self.assertIn("resources/fonts/Inter-Regular.ttf", required_resources)
+        self.assertIn("resources/fonts/Inter-Bold.ttf", required_resources)
+
+        # Both Linux and Windows shared helpers load exclusions and common flags from packaging/.
+        linux_common = (ROOT / "packaging/linux/common.sh").read_text(encoding="utf-8")
+        windows_common = (ROOT / "packaging/windows/common.ps1").read_text(encoding="utf-8")
+        for helper_name, source in (("packaging/linux/common.sh", linux_common), ("packaging/windows/common.ps1", windows_common)):
+            with self.subTest(helper=helper_name):
+                self.assertIn("nuitka-common-args.txt", source)
+                self.assertIn("nuitka-exclusions.txt", source)
+                self.assertIn("required-resources.txt", source)
                 self.assertNotIn("resources/models", source)
-                self.assertIn("--include-data-dir=./resources/branding=./resources/branding", source)
-                self.assertIn("--include-data-dir=./resources/fonts=./resources/fonts", source)
-                self.assertIn("--include-data-dir=./resources/sfx=./resources/sfx", source)
-                self.assertIn("--include-data-dir=./resources/words=./resources/words", source)
-                self.assertIn("--include-data-files=./resources/check.txt=./resources/check.txt", source)
-                self.assertIn("--include-package-data=certifi", source)
-                self.assertIn("hf_xet", source)
-                self.assertIn("qwen3", excluded)
+
+        # Local and CI entrypoints delegate to the shared helpers without duplicating flags.
+        self.assertIn("packaging/linux/common.sh", (ROOT / "build.sh").read_text(encoding="utf-8"))
+        self.assertIn("packaging/linux/common.sh", (ROOT / ".github/workflows/scripts/linux/build-ci.sh").read_text(encoding="utf-8"))
+        self.assertIn("packaging\\windows\\common.ps1", (ROOT / "build_and_run.ps1").read_text(encoding="utf-8"))
+        self.assertIn("packaging\\windows\\common.ps1", (ROOT / ".github/workflows/scripts/windows/build-ci.ps1").read_text(encoding="utf-8"))
 
     def test_blocklist_retains_unneeded_families_only(self):
-        excluded = set((ROOT / "scripts/blocklist.conf").read_text().splitlines())
+        self.assertFalse((ROOT / "scripts/blocklist.conf").exists())
+        excluded = set(self._read_packaging_lines("packaging/nuitka-exclusions.txt"))
         self.assertFalse({f"transformers.models.{name}" for name in REQUIRED_QWEN} & excluded)
         self.assertIn("transformers.models.qwen3", excluded)
         self.assertIn("transformers.models.qwen2_5_omni", excluded)
 
     def test_nuitka_4_4_pin_and_build_script_contracts(self):
         requirements = (ROOT / "requirements.txt").read_text(encoding="utf-8")
-        self.assertRegex(requirements, r"(?m)^Nuitka==4\.4\s*$")
+        self.assertRegex(requirements, r"(?m)^Nuitka==4\.4\.1\s*$")
 
         notices = (ROOT / "NOTICES.md").read_text(encoding="utf-8")
-        self.assertRegex(notices, r"(?m)^\|\s*Nuitka\s*\|\s*4\.4\s*\|")
+        self.assertRegex(notices, r"(?m)^\|\s*Nuitka\s*\|\s*4\.4\.1\s*\|")
 
-        for filename in ("build.sh", "build_and_run.ps1"):
-            with self.subTest(filename=filename):
-                source = (ROOT / filename).read_text(encoding="utf-8")
-                self.assertIn("--mode=standalone", source)
-                self.assertNotRegex(source, r"(?<![=\w-])--standalone\b")
-                self.assertNotIn("--follow-imports", source)
-                self.assertEqual(source.count("--assume-yes-for-downloads"), 1)
-                self.assertIn("--module-parameter=torch-disable-jit=yes", source)
+        common_args_text = (ROOT / "packaging/nuitka-common-args.txt").read_text(encoding="utf-8")
+        self.assertIn("--mode=standalone", common_args_text)
+        self.assertNotRegex(common_args_text, r"(?<![=\w-])--standalone\b")
+        self.assertNotIn("--follow-imports", common_args_text)
+        self.assertEqual(common_args_text.count("--assume-yes-for-downloads"), 1)
+        self.assertIn("--module-parameter=torch-disable-jit=yes", common_args_text)
 
-        ps1 = (ROOT / "build_and_run.ps1").read_text(encoding="utf-8")
+        ps1 = (ROOT / "packaging/windows/common.ps1").read_text(encoding="utf-8")
         self.assertIn("-3.12 -m venv", ps1)
         self.assertIn("Assert-Python312", ps1)
         self.assertIn("torch==2.8.0+cu128", ps1)
@@ -111,6 +141,43 @@ class ModelDeliveryTests(unittest.TestCase):
         # Ensure here-string closing delimiter sits at column 0.
         self.assertRegex(ps1, r'(?m)^"@\s*$')
 
+        # Ensure app/__version__.py exists and build_and_run.ps1 keeps full flag parity.
+        self.assertTrue((ROOT / "app/__version__.py").is_file())
+        self.assertFalse((ROOT / "packaging/version.txt").exists())
+        local_ps1 = (ROOT / "build_and_run.ps1").read_text(encoding="utf-8")
+        for flag in (
+            "$Install", "$Build", "$Run", "$Yes", "$Version", "$Python",
+            "$Jobs", "$LowMemory", "$NoLto", "$ShowProgress",
+            "$CleanBuildDir", "$CleanVenvAfterBuild", "$FastZip",
+        ):
+            self.assertIn(flag, local_ps1)
+
+    def test_app_version_prefers_bundled_build_info_and_falls_back_to_git(self):
+        import json
+        from app import __version__ as version_mod
+
+        version_mod.get_build_info.cache_clear()
+        try:
+            # Dev checkout reports semver + short git hash
+            dev_version, dev_commit = version_mod.get_build_info()
+            self.assertRegex(dev_version, r"^\d+\.\d+\.\d+")
+            self.assertRegex(dev_commit, r"^[0-9a-f]{7,}$")
+            self.assertEqual(version_mod.get_version_display(), f"Version {dev_version} ({dev_commit})")
+
+            # Bundled build_info.json takes precedence over live git
+            with tempfile.TemporaryDirectory() as tmp:
+                bundled_file = Path(tmp) / "build_info.json"
+                bundled_file.write_text(
+                    json.dumps({"version": "1.2.3", "git_commit": "abc1234"}),
+                    encoding="utf-8",
+                )
+                version_mod.get_build_info.cache_clear()
+                with patch.object(version_mod, "get_resource_path", return_value=str(bundled_file)):
+                    self.assertEqual(version_mod.get_build_info(), ("1.2.3", "abc1234"))
+                    self.assertEqual(version_mod.get_version_display(), "Version 1.2.3 (abc1234)")
+        finally:
+            version_mod.get_build_info.cache_clear()
+
 
 @unittest.skipIf(sys.platform == "win32", "build.sh tests require a POSIX shell")
 class LinuxBuildScriptTests(unittest.TestCase):
@@ -119,17 +186,25 @@ class LinuxBuildScriptTests(unittest.TestCase):
     def _prepare_workspace(self, root: Path, *, patchelf_version: str = "patchelf 0.18.0",
                            nuitka_exit: int = 0, strip_shm_exec: bool = False) -> tuple[Path, Path]:
         shutil.copy2(ROOT / "build.sh", root / "build.sh")
+        shutil.copytree(ROOT / "packaging", root / "packaging")
+        (root / "app").mkdir(parents=True, exist_ok=True)
+        shutil.copy2(ROOT / "app/__version__.py", root / "app/__version__.py")
+        ci_script_dst = root / ".github" / "workflows" / "scripts" / "linux" / "build-ci.sh"
+        ci_script_dst.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(ROOT / ".github/workflows/scripts/linux/build-ci.sh", ci_script_dst)
         (root / "textum.py").write_text("print('ok')\n", encoding="utf-8")
         for rel in (
             "resources/branding/textum-T-icon.png",
+            "resources/check.txt",
+            "resources/fonts/Inter-Bold.ttf",
+            "resources/fonts/Inter-Medium.ttf",
+            "resources/fonts/Inter-Regular.ttf",
+            "resources/fonts/Inter-SemiBold.ttf",
+            "resources/fonts/LICENSE.txt",
             "resources/sfx/mixkit-positive-notification-951.wav",
             "resources/words/ws_DE.txt",
             "resources/words/ws_EN.txt",
             "resources/words/ws_NL.txt",
-            "resources/models/kosmos-2.5/config.json",
-            "resources/models/trocr/config.json",
-            "resources/models/yolo/yolov9-lines.pt",
-            "resources/models/churro3b/config.json",
         ):
             target = root / rel
             target.parent.mkdir(parents=True, exist_ok=True)
@@ -164,7 +239,7 @@ if len(args) >= 2 and args[0] == "-c" and "torch_shm_manager" in args[1]:
     print({str(shm)!r})
     raise SystemExit(0)
 if args[:3] == ["-m", "nuitka", "--version"]:
-    print("4.4")
+    print("4.4.1")
     print("Commercial: None")
     raise SystemExit(0)
 if args[:2] == ["-m", "nuitka"]:
@@ -175,6 +250,10 @@ if args[:2] == ["-m", "nuitka"]:
     assert out_dir is not None, f"missing --output-dir in {{args}}"
     assert "--mode=standalone" in args, f"missing --mode=standalone in {{args}}"
     assert "--follow-imports" not in args, f"unexpected --follow-imports in {{args}}"
+    assert "--include-package=transformers.models.qwen2_5_vl" in args, "missing shared include flag"
+    assert "--nofollow-import-to=transformers.models.qwen3" in args, "missing exclusion from packaging/nuitka-exclusions.txt"
+    assert "--nofollow-import-to=hf_xet" in args, "missing hf_xet exclusion"
+    (pathlib.Path.cwd() / "captured-nuitka-args.txt").write_text("\\n".join(args), encoding="utf-8")
     if {nuitka_exit} != 0:
         raise SystemExit({nuitka_exit})
     dist = out_dir / "textum.dist"
@@ -183,6 +262,10 @@ if args[:2] == ["-m", "nuitka"]:
     exe.write_text("#!/usr/bin/env bash\\nexit 0\\n", encoding="utf-8")
     exe.chmod(0o755)
     shutil.copytree(pathlib.Path.cwd() / "resources", dist / "resources")
+    for a in args:
+        if a.startswith("--include-data-files=") and a.endswith("=./resources/build_info.json"):
+            src_info = pathlib.Path(a.split("=", 1)[1].rsplit("=", 1)[0])
+            shutil.copyfile(src_info, dist / "resources" / "build_info.json")
     dst_shm = dist / "torch" / "bin" / "torch_shm_manager"
     dst_shm.parent.mkdir(parents=True, exist_ok=True)
     shutil.copyfile({str(shm)!r}, dst_shm)
@@ -195,13 +278,16 @@ raise SystemExit(f"unexpected fake python args: {{args}}")
         venv_python.chmod(0o755)
         return fake_bin, venv_python
 
-    def _run_build(self, workspace: Path, fake_bin: Path, *, cwd: Path) -> subprocess.CompletedProcess:
+    def _run_build(self, workspace: Path, fake_bin: Path, *, cwd: Path,
+                   script_rel: str = "build.sh", extra_env: dict[str, str] | None = None) -> subprocess.CompletedProcess:
         env = dict(os.environ)
         env.pop("PYTHON_BIN", None)
         env.pop("VIRTUAL_ENV", None)
         env["PATH"] = f"{fake_bin}:{env.get('PATH', '')}"
+        if extra_env:
+            env.update(extra_env)
         return subprocess.run(
-            ["bash", str(workspace / "build.sh")],
+            ["bash", str(workspace / script_rel)],
             cwd=cwd,
             env=env,
             text=True,
@@ -259,6 +345,33 @@ raise SystemExit(f"unexpected fake python args: {{args}}")
                 self.assertTrue(bool(shm_member.mode & 0o111))
                 self.assertIsNotNone(archive.getmember("textum.dist/textum.bin"))
                 self.assertIsNotNone(archive.getmember("textum.dist/resources/branding/textum-T-icon.png"))
+                self.assertIsNotNone(archive.getmember("textum.dist/resources/build_info.json"))
+
+    def test_ci_linux_entrypoint_forwards_ci_flags_from_shared_helper(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            workspace = Path(tmp) / "repo"
+            workspace.mkdir()
+            fake_bin, _ = self._prepare_workspace(workspace)
+
+            result = self._run_build(
+                workspace,
+                fake_bin,
+                cwd=workspace,
+                script_rel=".github/workflows/scripts/linux/build-ci.sh",
+                extra_env={
+                    "INPUT_JOBS": "2",
+                    "INPUT_VERSION": "0.3.1",
+                    "INPUT_LOW_MEMORY": "true",
+                    "INPUT_NO_LTO": "true",
+                },
+            )
+            self.assertEqual(result.returncode, 0, msg=result.stdout + "\n" + result.stderr)
+            captured = (workspace / "captured-nuitka-args.txt").read_text(encoding="utf-8").splitlines()
+            self.assertIn("--jobs=2", captured)
+            self.assertIn("--file-version=0.3.1", captured)
+            self.assertIn("--low-memory", captured)
+            self.assertIn("--lto=no", captured)
+            self.assertIn("--show-progress", captured)
 
 
 class ModelAttributesTests(unittest.TestCase):

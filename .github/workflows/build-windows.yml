@@ -5,7 +5,7 @@ on:
   workflow_dispatch:
     inputs:
       version:
-        description: 'Version override (leave empty to use VERSION in build_and_run.ps1)'
+        description: 'Version override (leave empty to use exact Git tag or app/__version__.py)'
         required: false
         default: ''
         type: string
@@ -45,93 +45,12 @@ jobs:
       CCACHE_MAXSIZE: '4G'
 
     steps:
-      - name: 'Configure D: temp, SSD pagefiles, CCACHE_DIR, and Defender exclusions'
-        shell: pwsh
-        run: |
-          $ccacheDir = Join-Path $env:LOCALAPPDATA 'Nuitka\ccache'
-          New-Item -ItemType Directory -Path $ccacheDir -Force | Out-Null
-          "CCACHE_DIR=$ccacheDir" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
-          Write-Host "Configured CCACHE_DIR: $ccacheDir"
-
-          if (Test-Path 'D:\') {
-            $dTemp = 'D:\temp'
-            New-Item -ItemType Directory -Path $dTemp -Force | Out-Null
-            "TEMP=$dTemp" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
-            "TMP=$dTemp" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
-            Write-Host "Configured TEMP and TMP on D: ($dTemp)"
-
-            # Expand Windows virtual memory onto SSD as OOM safety (no reboot needed)
-            try {
-              $cs = Get-CimInstance -ClassName Win32_ComputerSystem
-              if ($cs.AutomaticManagedPagefile) {
-                Set-CimInstance -InputObject $cs -Property @{ AutomaticManagedPagefile = $false }
-                Write-Host 'Disabled automatic pagefile management'
-              }
-              $dInitialMB = [uint32]16384
-              $dMaxMB = [uint32]49152
-              $dPageFile = Get-CimInstance -ClassName Win32_PageFileSetting -Filter "Name = 'D:\\pagefile.sys'" -ErrorAction SilentlyContinue
-              if ($dPageFile) {
-                Set-CimInstance -InputObject $dPageFile -Property @{
-                  InitialSize = $dInitialMB
-                  MaximumSize = $dMaxMB
-                }
-                Write-Host "Expanded existing D:\pagefile.sys to ${dInitialMB}-${dMaxMB} MB"
-              } else {
-                New-CimInstance -ClassName Win32_PageFileSetting -Property @{
-                  Name = 'D:\pagefile.sys'
-                  InitialSize = $dInitialMB
-                  MaximumSize = $dMaxMB
-                } | Out-Null
-                Write-Host "Created D:\pagefile.sys (${dInitialMB}-${dMaxMB} MB)"
-              }
-
-              # Create a secondary pagefile on C: if none exists yet for extra live commit headroom
-              $cPageFile = Get-CimInstance -ClassName Win32_PageFileSetting -Filter "Name = 'C:\\pagefile.sys'" -ErrorAction SilentlyContinue
-              if (-not $cPageFile) {
-                try {
-                  New-CimInstance -ClassName Win32_PageFileSetting -Property @{
-                    Name = 'C:\pagefile.sys'
-                    InitialSize = [uint32]8192
-                    MaximumSize = [uint32]16384
-                  } | Out-Null
-                  Write-Host 'Created secondary C:\pagefile.sys (8192-16384 MB)'
-                } catch {
-                  Write-Host "Could not create secondary C:\pagefile.sys (continuing): $_"
-                }
-              }
-
-              Get-CimInstance -ClassName Win32_PageFileSetting | Format-Table Name, InitialSize, MaximumSize -AutoSize
-              Get-CimInstance -ClassName Win32_PageFileUsage | Format-Table Name, AllocatedBaseSize, CurrentUsage, PeakUsage -AutoSize
-            } catch {
-              Write-Host "Could not expand pagefiles (continuing with default virtual memory): $_"
-            }
-          }
-
-          $exclusions = @(
-            "${{ github.workspace }}",
-            'D:\temp',
-            "$env:TEMP",
-            "$env:LOCALAPPDATA\Nuitka",
-            "$env:USERPROFILE\AppData\Local\Temp"
-          )
-          foreach ($dir in $exclusions) {
-            try {
-              Add-MpPreference -ExclusionPath $dir -ErrorAction Stop
-              Write-Host "Added Defender exclusion: $dir"
-            } catch {
-              Write-Host "Could not add Defender exclusion for ${dir}: $_"
-            }
-          }
-          try {
-            Set-MpPreference -DisableRealtimeMonitoring $true -ErrorAction Stop
-            Write-Host "Disabled Defender realtime monitoring for build"
-          } catch {
-            Write-Host "Could not disable Defender realtime monitoring: $_"
-          }
-          Get-PSDrive -PSProvider FileSystem | Format-Table Name, @{n='UsedGB';e={[math]::Round($_.Used/1GB,2)}}, @{n='FreeGB';e={[math]::Round($_.Free/1GB,2)}} -AutoSize
-
       - name: Checkout repository
         uses: actions/checkout@v7
+
+      - name: 'Configure D: temp, pagefile, CCACHE_DIR, and Defender exclusions'
+        shell: pwsh
+        run: ./.github/workflows/scripts/windows/prepare-runner.ps1
 
       - name: Set up Python 3.12.10
         id: setup-python
@@ -150,56 +69,24 @@ jobs:
         uses: actions/cache/restore@v6
         with:
           path: ~/AppData/Local/Nuitka
-          key: nuitka-win-py312-${{ hashFiles('requirements.txt', 'build_and_run.ps1') }}-${{ github.run_id }}
+          key: nuitka-win-py312-${{ hashFiles('requirements.txt', 'packaging/**') }}-${{ github.run_id }}
           restore-keys: |
-            nuitka-win-py312-${{ hashFiles('requirements.txt', 'build_and_run.ps1') }}-
+            nuitka-win-py312-${{ hashFiles('requirements.txt', 'packaging/**') }}-
             nuitka-win-py312-
 
       - name: Ensure Microsoft Visual C++ Redistributable (x64)
         shell: pwsh
-        run: |
-          if (Test-Path 'C:\Windows\System32\vcruntime140_1.dll') {
-            Write-Host 'Microsoft Visual C++ Redistributable (x64) is already installed'
-          } else {
-            $installer = Join-Path $env:TEMP 'vc_redist.x64.exe'
-            Invoke-WebRequest -Uri 'https://aka.ms/vs/16/release/vc_redist.x64.exe' -OutFile $installer
-            $proc = Start-Process -FilePath $installer -ArgumentList '/install', '/quiet', '/norestart' -Wait -PassThru
-            Remove-Item -Force -ErrorAction SilentlyContinue $installer
-            if ($proc.ExitCode -notin @(0, 1638, 3010)) {
-              throw "vc_redist.x64.exe failed with exit code $($proc.ExitCode)"
-            }
-            Write-Host "VC++ Redistributable installed (exit code: $($proc.ExitCode))"
-          }
+        run: ./.github/workflows/scripts/windows/ensure-vcredist.ps1
 
       - name: Create standard Python 3.12 venv and install dependencies via uv
         shell: pwsh
         env:
           PYTHON_EXE: ${{ steps.setup-python.outputs.python-path }}
-        run: |
-          & $env:PYTHON_EXE --version
-          # Use standard python -m venv (not uv venv) for full Nuitka compatibility
-          & $env:PYTHON_EXE -m venv .venv-windows
-          if ($LASTEXITCODE -ne 0) {
-            throw "python -m venv failed with exit code $LASTEXITCODE"
-          }
-          $venvPython = Join-Path $PWD '.venv-windows\Scripts\python.exe'
-
-          Write-Host 'Installing requirements.txt + PyTorch 2.8.0+cu128 and torchvision 0.23.0+cu128 with uv pip...'
-          uv pip install --python $venvPython --no-cache `
-            --extra-index-url https://download.pytorch.org/whl/cu128 `
-            --index-strategy unsafe-best-match `
-            -r requirements.txt `
-            torch==2.8.0+cu128 torchvision==0.23.0+cu128
-          if ($LASTEXITCODE -ne 0) {
-            throw "uv pip install failed with exit code $LASTEXITCODE"
-          }
-
-          Get-PSDrive -PSProvider FileSystem | Format-Table Name, @{n='UsedGB';e={[math]::Round($_.Used/1GB,2)}}, @{n='FreeGB';e={[math]::Round($_.Free/1GB,2)}} -AutoSize
+        run: ./.github/workflows/scripts/windows/setup-venv.ps1
 
       - name: Run build delivery contract checks
         shell: pwsh
-        run: |
-          .\.venv-windows\Scripts\python.exe -m unittest discover -s tests -p "test_model_delivery.py" -v
+        run: .\.venv-windows\Scripts\python.exe -m unittest discover -s tests -p "test_model_delivery.py" -v
 
       - name: Build Windows standalone executable with Nuitka
         shell: pwsh
@@ -209,33 +96,7 @@ jobs:
           INPUT_NO_LTO: ${{ inputs.no_lto }}
           INPUT_JOBS: ${{ inputs.jobs }}
           INPUT_FAST_ZIP: ${{ inputs.fast_zip }}
-        run: |
-          $buildArgs = @{
-            Build = $true
-            Yes = $true
-            ShowProgress = $true
-            CleanBuildDir = $true
-            CleanVenvAfterBuild = $true
-          }
-          if (-not [string]::IsNullOrWhiteSpace($env:INPUT_VERSION)) {
-            $buildArgs['Version'] = $env:INPUT_VERSION
-          }
-          if ($env:INPUT_LOW_MEMORY -eq 'true') {
-            $buildArgs['LowMemory'] = $true
-          }
-          if ($env:INPUT_NO_LTO -eq 'true') {
-            $buildArgs['NoLto'] = $true
-          }
-          if ($env:INPUT_FAST_ZIP -eq 'true') {
-            $buildArgs['FastZip'] = $true
-          }
-          if (-not [string]::IsNullOrWhiteSpace($env:INPUT_JOBS)) {
-            $parsedJobs = 0
-            if ([int]::TryParse($env:INPUT_JOBS, [ref]$parsedJobs) -and $parsedJobs -gt 0) {
-              $buildArgs['Jobs'] = $parsedJobs
-            }
-          }
-          .\build_and_run.ps1 @buildArgs
+        run: ./.github/workflows/scripts/windows/build-ci.ps1
 
       - name: Inspect built archive and write job summary
         id: inspect-archive
@@ -245,81 +106,19 @@ jobs:
           INPUT_NO_LTO: ${{ inputs.no_lto }}
           INPUT_JOBS: ${{ inputs.jobs }}
           INPUT_FAST_ZIP: ${{ inputs.fast_zip }}
-        run: |
-          $zips = @(Get-ChildItem -Path dist -Filter 'textum-dist-windows-*.zip' | Sort-Object LastWriteTime -Descending)
-          if ($zips.Count -eq 0) {
-            throw 'No Windows distribution zip found under dist/'
-          }
-          $primaryZip = $zips[0]
-          "zip-path=$($primaryZip.FullName)" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
-          $summaryLines = @(
-            '## Windows Build Summary',
-            '',
-            '| Archive | Size | SHA-256 |',
-            '| :--- | ---: | :--- |'
-          )
-          foreach ($zip in $zips) {
-            $sizeGiB = [math]::Round($zip.Length / 1GB, 2)
-            $hash = (Get-FileHash -Path $zip.FullName -Algorithm SHA256).Hash
-            Write-Host "Archive: $($zip.Name) ($sizeGiB GiB)"
-            Write-Host "SHA256:  $hash"
-            $summaryLines += "| ``$($zip.Name)`` | $sizeGiB GiB | ``$hash`` |"
-          }
-          $summaryLines += ''
-          $summaryLines += "- Options: ``jobs=$env:INPUT_JOBS``, ``low_memory=$env:INPUT_LOW_MEMORY``, ``no_lto=$env:INPUT_NO_LTO``, ``fast_zip=$env:INPUT_FAST_ZIP``"
-          $summaryLines | Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Append -Encoding utf8
+        run: ./.github/workflows/scripts/windows/inspect-archive.ps1
 
       - name: Post-build diagnostics (pagefile, disk, ccache)
         if: always()
         shell: pwsh
-        run: |
-          Write-Host '=== Disk space (post-build) ==='
-          Get-PSDrive -PSProvider FileSystem | Format-Table Name, @{n='UsedGB';e={[math]::Round($_.Used/1GB,2)}}, @{n='FreeGB';e={[math]::Round($_.Free/1GB,2)}} -AutoSize
-
-          Write-Host '=== Pagefile usage (MB) ==='
-          $pfLines = @()
-          try {
-            $pfs = Get-CimInstance -ClassName Win32_PageFileUsage
-            $pfs | Format-Table Name, AllocatedBaseSize, CurrentUsage, PeakUsage -AutoSize
-            foreach ($pf in $pfs) {
-              $pfLines += "- Pagefile ``$($pf.Name)``: allocated $($pf.AllocatedBaseSize) MB, peak $($pf.PeakUsage) MB"
-            }
-          } catch {
-            Write-Host "Could not query pagefile usage: $_"
-          }
-
-          Write-Host '=== Nuitka ccache stats ==='
-          $ccacheSummary = ''
-          $ccacheExe = Get-ChildItem -Path "$env:LOCALAPPDATA\Nuitka" -Filter 'ccache.exe' -Recurse -ErrorAction SilentlyContinue | Select-Object -First 1
-          if ($ccacheExe) {
-            $ccacheOut = & $ccacheExe.FullName -s 2>&1 | Out-String
-            Write-Host $ccacheOut
-            $ccacheSummary = $ccacheOut.Trim()
-          } else {
-            Write-Host 'ccache.exe not found under LOCALAPPDATA\Nuitka'
-          }
-
-          $diagLines = @('', '### Runner Diagnostics', '')
-          if ($pfLines.Count -gt 0) {
-            $diagLines += $pfLines
-          }
-          if ($ccacheSummary) {
-            $diagLines += ''
-            $diagLines += '<details><summary>Nuitka ccache stats</summary>'
-            $diagLines += ''
-            $diagLines += '```text'
-            $diagLines += $ccacheSummary
-            $diagLines += '```'
-            $diagLines += '</details>'
-          }
-          $diagLines | Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Append -Encoding utf8
+        run: ./.github/workflows/scripts/windows/collect-diagnostics.ps1
 
       - name: Save Nuitka MinGW64 toolchain and ccache objects
         if: always()
         uses: actions/cache/save@v6
         with:
           path: ~/AppData/Local/Nuitka
-          key: nuitka-win-py312-${{ hashFiles('requirements.txt', 'build_and_run.ps1') }}-${{ github.run_id }}
+          key: nuitka-win-py312-${{ hashFiles('requirements.txt', 'packaging/**') }}-${{ github.run_id }}
 
       - name: Upload Windows distribution archive
         uses: actions/upload-artifact@v7

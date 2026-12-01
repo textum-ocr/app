@@ -1,0 +1,336 @@
+#!/usr/bin/env bash
+# Shared Linux Nuitka build helpers sourced by local and CI entrypoints
+
+textum_repo_root() {
+  local helper_dir
+  helper_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+  cd "$helper_dir/../.." && pwd
+}
+
+read_config_lines() {
+  local file_path="$1"
+  local line
+  while IFS= read -r line || [[ -n "$line" ]]; do
+    line="${line%$'\r'}"
+    line="${line%%#*}"
+    line="${line#"${line%%[![:space:]]*}"}"
+    line="${line%"${line##*[![:space:]]}"}"
+    if [[ -n "$line" ]]; then
+      printf '%s\n' "$line"
+    fi
+  done < "$file_path"
+}
+
+read_default_version() {
+  local root_dir="$1"
+  if command -v git >/dev/null 2>&1; then
+    local exact_tag
+    exact_tag="$(git -C "$root_dir" describe --tags --exact-match HEAD 2>/dev/null || true)"
+    if [[ "$exact_tag" =~ ^v?([0-9]+\.[0-9]+\.[0-9]+(\.[0-9]+)?)$ ]]; then
+      printf '%s\n' "${BASH_REMATCH[1]}"
+      return 0
+    fi
+  fi
+
+  local version_file="$root_dir/app/__version__.py"
+  if [[ ! -f "$version_file" ]]; then
+    echo "error: version module not found: $version_file" >&2
+    return 1
+  fi
+  local version
+  version="$(sed -nE 's/^[[:space:]]*__version__[[:space:]]*=[[:space:]]*["'\'']([^"'\'']+)["'\''].*/\1/p' "$version_file" | head -n 1)"
+  if [[ -z "$version" ]]; then
+    echo "error: __version__ not found in $version_file" >&2
+    return 1
+  fi
+  printf '%s\n' "$version"
+}
+
+read_git_commit_short() {
+  local root_dir="$1"
+  if command -v git >/dev/null 2>&1; then
+    git -C "$root_dir" rev-parse --short HEAD 2>/dev/null || true
+  fi
+}
+
+resolve_linux_python() {
+  local root_dir="$1"
+  local venv_python=""
+  if [[ -n "${PYTHON_BIN:-}" ]]; then
+    venv_python="$PYTHON_BIN"
+  elif [[ -x "$root_dir/.venv-linux/bin/python" ]]; then
+    venv_python="$root_dir/.venv-linux/bin/python"
+  elif [[ -n "${VIRTUAL_ENV:-}" && -x "$VIRTUAL_ENV/bin/python" ]]; then
+    venv_python="$VIRTUAL_ENV/bin/python"
+  else
+    echo "error: expected Python interpreter at $root_dir/.venv-linux/bin/python (or set PYTHON_BIN or activate a virtualenv)" >&2
+    return 1
+  fi
+
+  if [[ ! -x "$venv_python" ]]; then
+    echo "error: Python interpreter is not executable: $venv_python" >&2
+    return 1
+  fi
+
+  printf '%s\n' "$venv_python"
+}
+
+check_linux_patchelf() {
+  # Nuitka 4.x flags patchelf 0.10 and 0.11 because they can break Qt plugins
+  if command -v patchelf >/dev/null 2>&1; then
+    local patchelf_output patchelf_version
+    patchelf_output="$(patchelf --version 2>&1)"
+    patchelf_version="${patchelf_output%%$'\n'*}"
+    echo "using patchelf: $patchelf_version"
+    if [[ "$patchelf_version" =~ (^|[^0-9])0\.(10|11)([^0-9]|$) ]]; then
+      echo "error: unsupported patchelf version ($patchelf_version). Nuitka 4.x requires patchelf != 0.10/0.11 (upgrade to >= 0.12)" >&2
+      return 1
+    fi
+  else
+    echo "note: patchelf not found in PATH. Nuitka may require or download a compatible version"
+  fi
+}
+
+find_torch_shm_manager() {
+  local venv_python="$1"
+  echo "checking for torch_shm_manager..." >&2
+  local shm_path
+  shm_path="$("$venv_python" -c 'import pathlib, torch; p = pathlib.Path(torch.__file__).resolve().parent / "bin" / "torch_shm_manager"; print(p if p.is_file() else "")')"
+  if [[ -z "$shm_path" || ! -f "$shm_path" ]]; then
+    echo "error: torch_shm_manager not found for $venv_python" >&2
+    return 1
+  fi
+  if [[ ! -x "$shm_path" ]]; then
+    echo "error: torch_shm_manager is not executable: $shm_path" >&2
+    return 1
+  fi
+  printf '%s\n' "$shm_path"
+}
+
+run_linux_nuitka_build() {
+  local root_dir
+  root_dir="$(textum_repo_root)"
+  cd "$root_dir"
+
+  local jobs=""
+  local version=""
+  local low_memory=0
+  local no_lto=0
+  local show_progress=0
+  local clean_build_dir=0
+
+  while [[ $# -gt 0 ]]; do
+    case "$1" in
+      --jobs)
+        jobs="$2"
+        shift 2
+        ;;
+      --jobs=*)
+        jobs="${1#*=}"
+        shift
+        ;;
+      --version)
+        version="$2"
+        shift 2
+        ;;
+      --version=*)
+        version="${1#*=}"
+        shift
+        ;;
+      --low-memory)
+        low_memory=1
+        shift
+        ;;
+      --no-lto)
+        no_lto=1
+        shift
+        ;;
+      --show-progress)
+        show_progress=1
+        shift
+        ;;
+      --clean-build-dir)
+        clean_build_dir=1
+        shift
+        ;;
+      *)
+        echo "error: unknown option: $1" >&2
+        return 1
+        ;;
+    esac
+  done
+
+  if [[ -z "$jobs" ]]; then
+    jobs="$(nproc 2>/dev/null || getconf _NPROCESSORS_ONLN)"
+  fi
+  if [[ -z "$version" ]]; then
+    version="$(read_default_version "$root_dir")"
+  fi
+
+  echo "using $jobs core(s)"
+  echo "target version: $version"
+
+  local venv_python
+  venv_python="$(resolve_linux_python "$root_dir")"
+  echo "using Python: $venv_python ($("$venv_python" --version))"
+
+  local nuitka_version_output nuitka_version
+  nuitka_version_output="$("$venv_python" -m nuitka --version)"
+  nuitka_version="${nuitka_version_output%%$'\n'*}"
+  echo "using Nuitka: $nuitka_version"
+
+  check_linux_patchelf
+
+  local torch_shm_manager
+  torch_shm_manager="$(find_torch_shm_manager "$venv_python")"
+  echo "Found torch_shm_manager at: $torch_shm_manager"
+
+  local common_args_file="$root_dir/packaging/nuitka-common-args.txt"
+  local exclusions_file="$root_dir/packaging/nuitka-exclusions.txt"
+  local resources_file="$root_dir/packaging/required-resources.txt"
+
+  for cfg_file in "$common_args_file" "$exclusions_file" "$resources_file"; do
+    if [[ ! -f "$cfg_file" ]]; then
+      echo "error: required packaging config missing: $cfg_file" >&2
+      return 1
+    fi
+  done
+
+  local required_resources=()
+  local rel_path
+  while IFS= read -r rel_path; do
+    required_resources+=("$rel_path")
+    if [[ ! -f "$root_dir/$rel_path" ]]; then
+      echo "error: required resource missing before build: $rel_path" >&2
+      return 1
+    fi
+  done < <(read_config_lines "$resources_file")
+
+  local dist_dir="$root_dir/dist"
+  mkdir -p "$dist_dir"
+  STAGE_DIR="$(mktemp -d "$dist_dir/.build-linux.XXXXXX")"
+  cleanup_linux_stage() {
+    if [[ -n "${STAGE_DIR:-}" && -d "$STAGE_DIR" ]]; then
+      rm -rf "$STAGE_DIR"
+    fi
+  }
+  trap cleanup_linux_stage EXIT
+
+  local git_commit
+  git_commit="$(read_git_commit_short "$root_dir")"
+  local build_info_file="$STAGE_DIR/build_info.json"
+  printf '{"version": "%s", "git_commit": "%s"}\n' "$version" "$git_commit" > "$build_info_file"
+  echo "stamped build metadata: version=$version git_commit=${git_commit:-none}"
+
+  local nuitka_args=(
+    "textum.py"
+    "--jobs=$jobs"
+    "--linux-icon=resources/branding/textum-T-icon.png"
+    "--file-version=$version"
+    "--product-version=$version"
+    "--output-dir=$STAGE_DIR"
+    "--report=nuitka-report.xml"
+    "--verbose-output=nuitka-verbose.txt"
+    "--include-data-files=${torch_shm_manager}=torch/bin/torch_shm_manager"
+    "--include-data-files=${build_info_file}=./resources/build_info.json"
+  )
+
+  local common_arg
+  while IFS= read -r common_arg; do
+    nuitka_args+=("$common_arg")
+  done < <(read_config_lines "$common_args_file")
+
+  if [[ "$low_memory" -eq 1 ]]; then
+    echo "enabling Nuitka --low-memory mode"
+    nuitka_args+=("--low-memory")
+  fi
+  if [[ "$no_lto" -eq 1 ]]; then
+    echo "disabling Nuitka LTO (--lto=no)"
+    nuitka_args+=("--lto=no")
+  fi
+  if [[ "$show_progress" -eq 1 ]]; then
+    echo "enabling Nuitka progress logging (--show-progress)"
+    nuitka_args+=("--show-progress")
+  fi
+
+  local exclusion_count=0
+  local module_name
+  while IFS= read -r module_name; do
+    nuitka_args+=("--nofollow-import-to=$module_name")
+    exclusion_count=$((exclusion_count + 1))
+  done < <(read_config_lines "$exclusions_file")
+  echo "loaded $exclusion_count module exclusions from packaging/nuitka-exclusions.txt"
+
+  time "$venv_python" -m nuitka "${nuitka_args[@]}"
+
+  if [[ "$clean_build_dir" -eq 1 && -d "$STAGE_DIR/textum.build" ]]; then
+    echo "removing intermediate Nuitka build directory: $STAGE_DIR/textum.build"
+    rm -rf "$STAGE_DIR/textum.build"
+  fi
+
+  # verify staged output before creating archive
+  local stage_dist="$STAGE_DIR/textum.dist"
+  if [[ ! -d "$stage_dist" ]]; then
+    echo "error: expected staged dist folder not found at: $stage_dist" >&2
+    return 1
+  fi
+
+  local built_bin=""
+  if [[ -x "$stage_dist/textum.bin" ]]; then
+    built_bin="$stage_dist/textum.bin"
+  elif [[ -x "$stage_dist/textum" ]]; then
+    built_bin="$stage_dist/textum"
+  else
+    echo "error: compiled Textum executable not found or not executable in $stage_dist" >&2
+    return 1
+  fi
+  echo "verified executable: $built_bin"
+
+  local stage_shm_manager="$stage_dist/torch/bin/torch_shm_manager"
+  if [[ ! -f "$stage_shm_manager" ]]; then
+    echo "error: torch_shm_manager missing from staged dist: $stage_shm_manager" >&2
+    return 1
+  fi
+  if [[ ! -x "$stage_shm_manager" ]]; then
+    echo "warning: torch_shm_manager lost executable bit during packaging, restoring +x" >&2
+    chmod +x "$stage_shm_manager"
+  fi
+  if [[ ! -x "$stage_shm_manager" ]]; then
+    echo "error: torch_shm_manager is not executable in staged dist: $stage_shm_manager" >&2
+    return 1
+  fi
+
+  for rel_path in "${required_resources[@]}"; do
+    if [[ ! -f "$stage_dist/$rel_path" ]]; then
+      echo "error: required resource missing from staged dist: $stage_dist/$rel_path" >&2
+      return 1
+    fi
+  done
+  if [[ ! -f "$stage_dist/resources/build_info.json" ]]; then
+    echo "error: build metadata missing from staged dist: $stage_dist/resources/build_info.json" >&2
+    return 1
+  fi
+
+  # create tar.gz archive in staging dir and publish only after verification succeeds
+  local platform_name="linux"
+  local tar_name="textum-dist-$platform_name.tar.gz"
+  local tmp_tar="$STAGE_DIR/$tar_name"
+  local final_dist="$dist_dir/textum.dist"
+  local final_tar="$dist_dir/$tar_name"
+
+  echo "creating tar.gz archive: $final_tar"
+  tar -C "$STAGE_DIR" -czf "$tmp_tar" textum.dist
+
+  local shm_tar_mode
+  shm_tar_mode="$(tar -tvzf "$tmp_tar" textum.dist/torch/bin/torch_shm_manager | awk 'NR==1 {print $1}')"
+  if [[ -z "$shm_tar_mode" || "$shm_tar_mode" != *x* ]]; then
+    echo "error: archived torch_shm_manager is missing or not executable (mode: ${shm_tar_mode:-missing})" >&2
+    return 1
+  fi
+  echo "verified archived torch_shm_manager mode: $shm_tar_mode"
+
+  rm -rf "$final_dist"
+  mv "$stage_dist" "$final_dist"
+  mv -f "$tmp_tar" "$final_tar"
+  echo "tar.gz archive created successfully: $final_tar"
+}
