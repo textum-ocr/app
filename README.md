@@ -768,11 +768,15 @@ installing ccache can help with build time. consider using the cluster build scr
 - creates versioned zip archive: `dist/textum-dist-windows-<VERSION>.zip`
 
 ### build scripts
-- `build.sh`: linux build script using nuitka with gcc
-- `build_and_run.ps1`: windows all-in-one script for install/build/run operations
-- `build.slurm`: slurm batch script for building on university cluster
-- `exec_build.sh`: syncs code to cluster via rsync and submits slurm job
-- `get_results.sh`: downloads built binaries from cluster via rsync
+- `app/__version__.py`: canonical fallback app version (builds prefer an exact Git semver tag such as `v0.3.0` when present, and stamp `resources/build_info.json` with version and short commit hash)
+- `packaging/nuitka-common-args.txt`: shared cross-platform Nuitka flags
+- `packaging/nuitka-exclusions.txt`: single module exclusion list (`--nofollow-import-to`) read by Linux and Windows builds
+- `packaging/required-resources.txt`: non-model resource files verified before and after packaging
+- `packaging/linux/common.sh` and `packaging/windows/common.ps1`: shared build helpers used by both local and CI entrypoints
+- `build.sh`: local Linux standalone build script (calls `packaging/linux/common.sh`)
+- `build_and_run.ps1`: local Windows install/build/run script (calls `packaging/windows/common.ps1`)
+- `.github/workflows/scripts/windows/`: CI Windows runner setup, venv install, build, archive inspection, and diagnostics scripts used by `.github/workflows/build-windows.yml`
+- `.github/workflows/scripts/linux/build-ci.sh`: CI Linux build entrypoint (calls `packaging/linux/common.sh`)
 
 ### a note on uv
 using a regular `python -m venv venv` is recommended because the build tool nuitka works best with it. there were some issues with nuitka + uv in the past.
@@ -800,12 +804,11 @@ using a regular `python -m venv venv` is recommended because the build tool nuit
 
 ### scripts/
 development and debugging utilities:
-- `block-imports.py`: runs python scripts with blocked module imports for dependency testing (used to evaluate which nuitka python module excludes work)
-- `blocklist.conf`: configuration file for module import blocklist
-- `debug_htr.py`: debug full HTR pipeline with visualization and detailed logging
-- `seed_jobs.py`: populates database with test jobs for UI dev
-- `test_stroke_enhancement.py`: tests stroke enhancement preprocessing
-- `txt2pickle.py`: converts text wordlists to pickle format for spell checking
+- `block-imports.py`: runs python scripts with blocked module imports for dependency testing (defaults to `packaging/nuitka-exclusions.txt`)
+- `fetch_models.py`: downloads pretrained model weights from Hugging Face
+- `seed_jobs.py`: seeds `jobs.db` (and optional v2 result JSONs + integrity sidecars) for UI development
+- `audit_broken_jobs.py`, `reset_jobs_with_final_truncation.py`, `summarize_integrity_manifest.py`, `migrate_job_schema_v1_to_v2.py`: offline job maintenance and audit tools
+- `check_ocr_resources.py`, `smoke_kosmos_synth.py`, `smoke_kosmos_truncation_recovery.py`: manual OCR diagnostics and smoke probes
 
 ### resources/
 - `models/`: pretrained model weights

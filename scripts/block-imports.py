@@ -49,7 +49,7 @@ def main():
         "--blocklist",
         "-b",
         help="Path to file with modules to block (one per line)",
-        default="blocklist.txt",
+        default="packaging/nuitka-exclusions.txt",
     )
     parser.add_argument("script", help="Target script to run")
     parser.add_argument("args", nargs=argparse.REMAINDER, help="Arguments for the script")

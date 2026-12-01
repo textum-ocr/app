@@ -1,0 +1,14 @@
+# Non-model runtime resource files verified before and after Nuitka packaging
+# One repository-relative path per line. Blank lines and # comments are ignored.
+
+resources/branding/textum-T-icon.png
+resources/check.txt
+resources/fonts/Inter-Bold.ttf
+resources/fonts/Inter-Medium.ttf
+resources/fonts/Inter-Regular.ttf
+resources/fonts/Inter-SemiBold.ttf
+resources/fonts/LICENSE.txt
+resources/sfx/mixkit-positive-notification-951.wav
+resources/words/ws_DE.txt
+resources/words/ws_EN.txt
+resources/words/ws_NL.txt

@@ -1,0 +1,24 @@
+# Shared cross-platform Nuitka flags for Linux and Windows standalone builds
+# One CLI argument per line. Blank lines and # comments are ignored.
+
+--mode=standalone
+--company-name=Textum
+--product-name=Textum
+--enable-plugin=pyside6
+--include-package=transformers.models.kosmos2_5
+--include-package=transformers.models.trocr
+--include-package=transformers.models.qwen2
+--include-package=transformers.models.qwen2_vl
+--include-package=transformers.models.qwen2_5_vl
+--include-module=PIL.Image
+--include-package-data=ultralytics
+--include-package-data=certifi
+--include-distribution-metadata=pillow
+--include-distribution-metadata=matplotlib
+--include-data-dir=./resources/branding=./resources/branding
+--include-data-dir=./resources/fonts=./resources/fonts
+--include-data-dir=./resources/sfx=./resources/sfx
+--include-data-dir=./resources/words=./resources/words
+--include-data-files=./resources/check.txt=./resources/check.txt
+--assume-yes-for-downloads
+--module-parameter=torch-disable-jit=yes

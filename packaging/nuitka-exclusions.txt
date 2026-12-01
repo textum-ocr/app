@@ -1,67 +1,13 @@
-# maybe: try if binary works with global PIL import in main.py. otherwise try to exclude
-#PIL.BlpImagePlugin
-#PIL.BufrStubImagePlugin
-#PIL.CurImagePlugin
-#PIL.DcxImagePlugin
-#PIL.DdsImagePlugin
-#PIL.EpsImagePlugin
-#PIL.FliImagePlugin
-#PIL.FpxImagePlugin
-#PIL.FtexImagePlugin
-#PIL.GbrImagePlugin
-#PIL.GimpGradientFile
-#PIL.GimpPaletteFile
-#PIL.GribStubImagePlugin
-#PIL.Hdf5StubImagePlugin
-#PIL.IcnsImagePlugin
-#PIL.IcoImagePlugin
-#PIL.ImImagePlugin
-#PIL.ImageChops
-#PIL.ImageCms
-#PIL.ImageFilter
-#PIL.ImageMath
-#PIL.ImageQt
-#PIL.ImageSequence
-#PIL.ImageShow
-#PIL.ImageTk
-#PIL.ImtImagePlugin
-#PIL.IptcImagePlugin
-#PIL.Jpeg2KImagePlugin
-#PIL.McIdasImagePlugin
-#PIL.MicImagePlugin
-#PIL.MpegImagePlugin
-#PIL.MpoImagePlugin
-#PIL.MspImagePlugin
-#PIL.PalmImagePlugin
-#PIL.PcdImagePlugin
-#PIL.PcxImagePlugin
-#PIL.PdfImagePlugin
-#PIL.PixarImagePlugin
-#PIL.PsdImagePlugin
-#PIL.QoiImagePlugin
-#PIL.SgiImagePlugin
-#PIL.SpiderImagePlugin
-#PIL.SunImagePlugin
-#PIL.TgaImagePlugin
-#PIL.WalImagePlugin
-#PIL.WmfImagePlugin
-#PIL.XVThumbImagePlugin
-#PIL.XbmImagePlugin
-#PIL.XpmImagePlugin
-IPython
-IPython.*
-PySide6.Qt3DCore
-PySide6.QtBluetooth
-PySide6.QtCharts
-PySide6.QtDataVisualization
-PySide6.QtLocation
-PySide6.QtPositioning
-PySide6.QtQml
-PySide6.QtQuick
-PySide6.QtSensors
-PySide6.QtSql
-PySide6.QtWebEngine
-PySide6.QtWebEngineWidgets
+# Nuitka module exclusions (single source of truth for Linux and Windows builds)
+# One module or package pattern per line. Blank lines and # comments are ignored.
+#
+# Required transformers families that must NOT be listed here:
+#   auto, encoder_decoder, vision_encoder_decoder, kosmos2_5, trocr, vit,
+#   roberta, qwen2, qwen2_vl, qwen2_5_vl
+#
+# Note: torchvision is excluded here (not bundled as bytecode). Keep aligned
+# with YOLO/Churro audits before changing.
+
 colorthief
 diffusers
 distutils
@@ -79,8 +25,11 @@ fitz.tools
 fitz.utils
 fitz.widget
 fitz.xml2text
+hf_xet
 huggingface_hub.inference
 huggingface_hub.tools
+IPython
+IPython.*
 jupyter
 jupyter.*
 nbformat
@@ -89,11 +38,24 @@ numpy.distutils
 numpy.matlib
 pkg_resources
 pymupdf.font
+PySide6.Qt3DCore
+PySide6.QtBluetooth
+PySide6.QtCharts
+PySide6.QtDataVisualization
+PySide6.QtLocation
+PySide6.QtPositioning
+PySide6.QtQml
+PySide6.QtQuick
+PySide6.QtSensors
+PySide6.QtSql
+PySide6.QtWebEngine
+PySide6.QtWebEngineWidgets
 setuptools
 torch.utils.benchmark
 torch.utils.cpp_extension
 torch.utils.mobile_optimizer
 torch.utils.tensorboard
+torchvision
 tqdm.notebook
 transformers.agents
 transformers.benchmark
