@@ -30,7 +30,7 @@ from app.controller.job import _job_output_paths
 from app.models.job_db import Job, JobDB, JobSummary
 from app.models.settings import Settings
 from app.utils.gpu_resource_manager import CPU_RETRY_REASON, NO_CUDA_REASON
-from app.views.card_style import create_card_description
+from app.views.card_style import create_card_description, place_primary_button_right
 from app.views.export_dialog import show_format_dialog
 from app.views.job_card_delegate import JobCardDelegate
 from app.views.job_list_model import JobListModel
@@ -125,11 +125,7 @@ class RenameJobDialog(MessageBoxBase):
         self.yesButton.setText("Use this Name")
         self.yesButton.setCursor(Qt.CursorShape.PointingHandCursor)
 
-        # Place Cancel on the left and Use this Name (primary) on the right.
-        self.buttonLayout.removeWidget(self.yesButton)
-        self.buttonLayout.removeWidget(self.cancelButton)
-        self.buttonLayout.addWidget(self.cancelButton, 1, Qt.AlignmentFlag.AlignVCenter)
-        self.buttonLayout.addWidget(self.yesButton, 1, Qt.AlignmentFlag.AlignVCenter)
+        place_primary_button_right(self)
 
         self.name_edit.setFocus()
 
@@ -858,10 +854,15 @@ class JobControlView(QWidget):
 
     def _confirm_delete(self, job) -> bool:
         """Ask the user to confirm job deletion."""
-        box = MessageBox("Confirm Deletion", f"Delete job with name '{job.name}' ?\nThis will move its result file, integrity metadata and processed images to the system trash.", self)
+        box = MessageBox(
+            "Confirm Deletion",
+            f"Delete job with name '{job.name}' ?\nThis will move its result file, integrity metadata and processed images to the system trash.",
+            self.window(),
+        )
         try:
             box.yesButton.setText("Delete")
             box.cancelButton.setText("Cancel")
+            place_primary_button_right(box)
         except Exception:
             pass
         return box.exec()

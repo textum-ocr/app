@@ -1,5 +1,6 @@
-"""Shared card typography and surface styling aligned with JobCardDelegate."""
+"""Shared card typography, surface styling, and dialog button layout helpers."""
 
+from PySide6.QtCore import Qt
 from PySide6.QtGui import QFont
 from qfluentwidgets import BodyLabel, CaptionLabel, CardWidget
 from qfluentwidgets.common import font as qfont
@@ -43,3 +44,19 @@ def create_card_meta(text: str, parent=None) -> CaptionLabel:
     label = CaptionLabel(text, parent)
     label.setStyleSheet(f"color: {CARD_SECONDARY_TEXT_RGB}; background: transparent; border: none;")
     return label
+
+
+def place_primary_button_right(dialog) -> None:
+    """Place cancelButton on the left and yesButton (affirmative/primary) on the right."""
+    layout = getattr(dialog, "buttonLayout", None)
+    yes_btn = getattr(dialog, "yesButton", None)
+    cancel_btn = getattr(dialog, "cancelButton", None)
+    if layout is None or yes_btn is None or cancel_btn is None:
+        return
+    try:
+        layout.removeWidget(yes_btn)
+        layout.removeWidget(cancel_btn)
+        layout.addWidget(cancel_btn, 1, Qt.AlignmentFlag.AlignVCenter)
+        layout.addWidget(yes_btn, 1, Qt.AlignmentFlag.AlignVCenter)
+    except Exception:
+        pass

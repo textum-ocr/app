@@ -23,6 +23,7 @@ from copy import deepcopy
 from app.models.settings import Settings
 from app.models.model_registry import validate_engine_ready
 from app.models.job_result import load_job, save_job, build_fresh_page_result, line_groups_to_line_map, line_map_to_line_groups, sync_live_line_groups, normalize_ocr_diagnostics
+from app.views.card_style import place_primary_button_right
 from app.views.export_dialog import choose_export_path_and_format
 from app.controller.export import export_single_page_data, export_pages_data, convert_review_pages_to_export_data
 from app.utils.resource_path import get_resource_path
@@ -537,9 +538,13 @@ class JobReviewWindow(FluentWindow):
         success, message = export_single_page_data(lines, path, fmt, include_markers)
         if success:
             box = MessageBox("Export complete", message, self)
+            box.cancelButton.hide()
+            place_primary_button_right(box)
             box.exec()
         else:
             box = MessageBox("Export failed", message, self)
+            box.cancelButton.hide()
+            place_primary_button_right(box)
             box.exec()
 
     def _export_all_pages(self) -> None:
@@ -554,9 +559,13 @@ class JobReviewWindow(FluentWindow):
         success, message = export_pages_data(pages_lines, path, fmt, include_markers)
         if success:
             box = MessageBox("Export complete", message, self)
+            box.cancelButton.hide()
+            place_primary_button_right(box)
             box.exec()
         else:
             box = MessageBox("Export failed", message, self)
+            box.cancelButton.hide()
+            place_primary_button_right(box)
             box.exec()
 
     def update_line_number_area(self, rect=None, dy: int = 0) -> None:
@@ -770,6 +779,7 @@ class JobReviewWindow(FluentWindow):
         try:
             box.yesButton.setText("Save")
             box.cancelButton.setText("Don't save")
+            place_primary_button_right(box)
         except Exception:
             pass
         if box.exec():
@@ -897,6 +907,7 @@ class JobReviewWindow(FluentWindow):
             message += "\n\nOCR will bypass automatic text screening for this page."
         box = MessageBox("Re-run OCR on this page?", message, self)
         box.yesButton.setText("Re-run OCR")
+        place_primary_button_right(box)
         if not box.exec():
             return
         try:
@@ -1017,6 +1028,8 @@ class JobReviewWindow(FluentWindow):
         if self._close_after_reprocess:
             return
         box = MessageBox("Page OCR failed", message, self)
+        box.cancelButton.hide()
+        place_primary_button_right(box)
         box.exec()
 
     def _show_cuda_restart_notice(self, reason):
@@ -1509,6 +1522,7 @@ class JobReviewWindow(FluentWindow):
         box = MessageBox("Review Help", message, self)
         box.cancelButton.setText("Don't show this again")
         box.yesButton.setText("OK")
+        place_primary_button_right(box)
 
         # connect the cancel button to disable future dialogs
         def on_dont_show_again():

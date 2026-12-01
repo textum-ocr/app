@@ -26,7 +26,13 @@ from app.models.model_registry import (
     validate_job_models,
 )
 from app.models.settings import Settings
-from app.views.card_style import create_card_description, create_card_meta, create_card_title, style_card
+from app.views.card_style import (
+    create_card_description,
+    create_card_meta,
+    create_card_title,
+    place_primary_button_right,
+    style_card,
+)
 from app.views.preview_widget import ImagePreviewWidget
 from app.utils.resource_path import get_resource_path, validate_installation
 
@@ -204,10 +210,7 @@ class StartJobDialog(MessageBoxBase):
         self.yesButton.setEnabled(False)
         self.start_btn = self.yesButton
 
-        self.buttonLayout.removeWidget(self.yesButton)
-        self.buttonLayout.removeWidget(self.cancelButton)
-        self.buttonLayout.addWidget(self.cancelButton, 1, Qt.AlignmentFlag.AlignVCenter)
-        self.buttonLayout.addWidget(self.yesButton, 1, Qt.AlignmentFlag.AlignVCenter)
+        place_primary_button_right(self)
 
     def validate(self) -> bool:
         """Validate that an input source is selected and capture the job name."""
@@ -526,11 +529,7 @@ class HomeView(QWidget):
         if self._open_model_hub is not None:
             box.yesButton.setText("Open Model Hub")
             box.cancelButton.setText("Close")
-            # Place Close on the left and Open Model Hub (primary) on the right.
-            box.buttonLayout.removeWidget(box.yesButton)
-            box.buttonLayout.removeWidget(box.cancelButton)
-            box.buttonLayout.addWidget(box.cancelButton, 1, Qt.AlignmentFlag.AlignVCenter)
-            box.buttonLayout.addWidget(box.yesButton, 1, Qt.AlignmentFlag.AlignVCenter)
+            place_primary_button_right(box)
             if box.exec():
                 self._open_model_hub()
         else:
