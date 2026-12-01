@@ -38,6 +38,7 @@ from app.models.model_registry import (
 )
 from app.models.settings import Settings
 from app.views.card_style import (
+    CARD_HEADLINE_SPACING,
     create_card_description,
     create_card_meta,
     create_card_title,
@@ -117,7 +118,7 @@ class ModelCardWidget(CardWidget):
 
         title_col = QVBoxLayout()
         title_col.setContentsMargins(0, 0, 0, 0)
-        title_col.setSpacing(6)
+        title_col.setSpacing(CARD_HEADLINE_SPACING)
 
         self.name_row = QHBoxLayout()
         self.name_row.setContentsMargins(0, 0, 0, 0)
@@ -367,7 +368,7 @@ class ModelHubView(QWidget):
 
         text_col = QVBoxLayout()
         text_col.setContentsMargins(0, 0, 0, 0)
-        text_col.setSpacing(4)
+        text_col.setSpacing(CARD_HEADLINE_SPACING)
         text_col.addWidget(create_card_title("Play notification sound when download finishes", self))
         desc = create_card_description("Uses the same notification chime as job completion.", self)
         text_col.addWidget(desc)
@@ -391,7 +392,7 @@ class ModelHubView(QWidget):
 
         text_col = QVBoxLayout()
         text_col.setContentsMargins(0, 0, 0, 0)
-        text_col.setSpacing(4)
+        text_col.setSpacing(CARD_HEADLINE_SPACING)
         text_col.addWidget(create_card_title("Model Storage", self))
         self.storage_summary_label = create_card_description("", self)
         text_col.addWidget(self.storage_summary_label)

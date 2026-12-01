@@ -7,6 +7,7 @@ from qfluentwidgets.common import font as qfont
 
 CARD_TITLE_PIXEL_SIZE = 16
 CARD_BODY_PIXEL_SIZE = 14
+CARD_HEADLINE_SPACING = 12
 CARD_PRIMARY_TEXT_RGB = "rgb(24, 24, 27)"
 CARD_SECONDARY_TEXT_RGB = "rgb(92, 92, 98)"
 
