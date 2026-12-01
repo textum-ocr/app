@@ -37,9 +37,3 @@ tracks remaining open verification gates and benchmark/revisit decisions.
   by default, and clearly labeled, without relaxing full-result enforcement or
   changing defaults without a decision. See the
   [accepted behavior](richard-wilhelm-integration.md#decisions-and-adaptations).
-
-- [ ] **Optional baseline debug-script cleanup — do not restore old fixtures.**
-  Unchanged `scripts/debug_htr.py` still hardcodes historical user/document
-  paths and `resources/TEST_HTR`. Modernize explicit input handling or remove
-  it if no longer needed, as the newer manual tools already accept
-  selected/generated inputs. No old JPEGs were restored by the integration.
