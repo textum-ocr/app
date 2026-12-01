@@ -126,6 +126,39 @@ class FluentDialogTests(unittest.TestCase):
             widget.close()
             widget.deleteLater()
 
+    def test_delete_confirmations_place_affirmative_button_on_right(self) -> None:
+        from types import SimpleNamespace
+        from app.views import job_control_view as jcv_mod
+        from app.views import model_hub_view as mh_mod
+
+        captured: list[list[str]] = []
+
+        def capture_exec(box_self):
+            captured.append(self._button_order(box_self))
+            return False
+
+        host = QWidget()
+        host.resize(1000, 700)
+        try:
+            # JobControlView._confirm_delete
+            dummy_jcv = SimpleNamespace(window=lambda: host)
+            with patch.object(jcv_mod.MessageBox, "exec", capture_exec):
+                result = jcv_mod.JobControlView._confirm_delete(
+                    dummy_jcv,
+                    SimpleNamespace(name="Test Job"),
+                )
+            self.assertFalse(result)
+            self.assertEqual(captured[-1], ["Cancel", "Delete"])
+
+            # ModelHubView._on_delete_clicked
+            dummy_mh = SimpleNamespace(window=lambda: host, controller=SimpleNamespace())
+            with patch.object(mh_mod.MessageBox, "exec", capture_exec):
+                mh_mod.ModelHubView._on_delete_clicked(dummy_mh, "kosmos-2.5")
+            self.assertEqual(captured[-1], ["Cancel", "Delete"])
+        finally:
+            host.close()
+            host.deleteLater()
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -37,7 +37,13 @@ from app.models.model_registry import (
     list_models,
 )
 from app.models.settings import Settings
-from app.views.card_style import create_card_description, create_card_meta, create_card_title, style_card
+from app.views.card_style import (
+    create_card_description,
+    create_card_meta,
+    create_card_title,
+    place_primary_button_right,
+    style_card,
+)
 
 
 def _format_eta(eta_seconds: float | None) -> str:
@@ -462,10 +468,11 @@ class ModelHubView(QWidget):
         box = MessageBox(
             "Delete Model",
             f"Delete '{name}' from disk?\nYou can re-download it from the Model Hub at any time.",
-            self,
+            self.window(),
         )
         box.yesButton.setText("Delete")
         box.cancelButton.setText("Cancel")
+        place_primary_button_right(box)
         if not box.exec():
             return
 

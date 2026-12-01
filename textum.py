@@ -19,6 +19,7 @@ from PySide6.QtWidgets import QApplication
 from PySide6.QtCore import QTimer
 from PySide6.QtGui import QIcon
 from qfluentwidgets import FluentWindow, FluentIcon, setTheme, Theme, MessageBox
+from app.views.card_style import place_primary_button_right
 from app.views.home_view import HomeView
 from app.views.job_control_view import JobControlView
 from app.views.migration_dialog import run_legacy_migration_if_needed
@@ -90,6 +91,7 @@ class MainWindow(FluentWindow):
                 box = MessageBox("Confirm App Exit", prompt, self)
                 box.yesButton.setText(yes_text)
                 box.cancelButton.setText("Don't exit")
+                place_primary_button_right(box)
                 box.cancelButton.setFocus()
                 if not box.exec():
                     event.ignore()

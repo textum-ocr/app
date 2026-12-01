@@ -15,6 +15,7 @@ from app.utils.app_paths import (
 )
 from app.utils.resource_path import get_resource_path
 from app.utils.ui_fonts import configure_platform_fonts
+from app.views.card_style import place_primary_button_right
 
 logger = logging.getLogger("MigrationDialog")
 
@@ -65,11 +66,7 @@ class MandatoryMigrationMessageBox(MessageBox):
         self._quit_requested = False
         self.yesButton.setText("Migrate Data")
         self.cancelButton.setText("Quit Textum")
-        # Place Quit Textum on the left and Migrate Data (primary) on the right.
-        self.buttonLayout.removeWidget(self.yesButton)
-        self.buttonLayout.removeWidget(self.cancelButton)
-        self.buttonLayout.addWidget(self.cancelButton, 1, Qt.AlignmentFlag.AlignVCenter)
-        self.buttonLayout.addWidget(self.yesButton, 1, Qt.AlignmentFlag.AlignVCenter)
+        place_primary_button_right(self)
         if hasattr(self, "setClosableOnMaskClicked"):
             self.setClosableOnMaskClicked(False)
 
