@@ -28,6 +28,7 @@ class Settings:
             "max_concurrent_jobs": 3,
             "show_review_help_dialog": True,
             "enable_notification_sound": True,
+            "enable_download_notification_sound": True,
             "use_churro3b": True,
         }
         
@@ -116,6 +117,15 @@ class Settings:
     @enable_notification_sound.setter
     def enable_notification_sound(self, value: bool) -> None:
         self.settings["enable_notification_sound"] = bool(value)
+        self.save()
+
+    @property
+    def enable_download_notification_sound(self) -> bool:
+        return self.settings.get("enable_download_notification_sound", True)
+
+    @enable_download_notification_sound.setter
+    def enable_download_notification_sound(self, value: bool) -> None:
+        self.settings["enable_download_notification_sound"] = bool(value)
         self.save()
 
     @property
