@@ -12,19 +12,6 @@ colorthief
 diffusers
 distutils
 evaluate
-fitz.annot
-fitz.font
-fitz.geometry
-fitz.link
-fitz.outline
-fitz.story
-fitz.table
-fitz.textpage
-fitz.textsearch
-fitz.tools
-fitz.utils
-fitz.widget
-fitz.xml2text
 hf_xet
 huggingface_hub.inference
 huggingface_hub.tools
@@ -37,7 +24,6 @@ notebook
 numpy.distutils
 numpy.matlib
 pkg_resources
-pymupdf.font
 PySide6.Qt3DCore
 PySide6.QtBluetooth
 PySide6.QtCharts

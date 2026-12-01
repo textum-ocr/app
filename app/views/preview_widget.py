@@ -13,7 +13,7 @@ from PIL import Image as PIL_Image
 from pathlib import Path
 import os
 import logging
-from fitz import open as fitz_open, csRGB as fitz_csRGB
+import pypdfium2 as pdfium
 
 from app.views.card_style import create_card_meta, create_card_title, style_card
 
@@ -210,20 +210,38 @@ class ImagePreviewWidget(CardWidget):
         self.original_image = self._load_image_rgba(self.input_path)
         self._update_preview()
         
+    @staticmethod
+    def _render_pdf_page_rgb(doc: pdfium.PdfDocument, index: int, dpi: int = 200) -> np.ndarray:
+        page = doc[index]
+        bitmap = None
+        try:
+            bitmap = page.render(scale=dpi / 72.0, rev_byteorder=True)
+            return bitmap.to_numpy().copy()
+        finally:
+            if bitmap is not None:
+                bitmap.close()
+            page.close()
+
     def _load_pdf_pages(self) -> None:
         self.available_pages = []
         
-        with fitz_open(self.input_path) as doc:
-            page_count = len(doc)
-            if page_count == 0:
+        try:
+            with pdfium.PdfDocument(self.input_path) as doc:
+                page_count = len(doc)
+                if page_count == 0:
+                    self.original_image = None
+                    self._set_page_combo_empty_state("PDF contains no pages")
+                    self._show_preview_message("PDF contains no pages")
+                    return
+                # preload first page only
+                self.available_pages.append(self._render_pdf_page_rgb(doc, 0, dpi=200))
+        except pdfium.PdfiumError as error:
+            if getattr(error, "err_code", None) == 0:
                 self.original_image = None
                 self._set_page_combo_empty_state("PDF contains no pages")
                 self._show_preview_message("PDF contains no pages")
                 return
-            # preload first page only
-            pix = doc[0].get_pixmap(dpi=200, colorspace=fitz_csRGB, alpha=False)
-            image = PIL_Image.frombytes("RGB", (pix.width, pix.height), pix.samples)
-            self.available_pages.append(np.array(image))
+            raise
         
         # fill remaining slots with None for lazy loading
         self.available_pages.extend([None] * (page_count - len(self.available_pages)))
@@ -282,10 +300,8 @@ class ImagePreviewWidget(CardWidget):
         """Load a page/image that was skipped during initial preload."""
         if self.input_type == "pdf":
             try:
-                with fitz_open(self.input_path) as doc:
-                    pix = doc[index].get_pixmap(dpi=200, colorspace=fitz_csRGB, alpha=False)
-                    image = PIL_Image.frombytes("RGB", (pix.width, pix.height), pix.samples)
-                    self.available_pages[index] = np.array(image)
+                with pdfium.PdfDocument(self.input_path) as doc:
+                    self.available_pages[index] = self._render_pdf_page_rgb(doc, index, dpi=200)
             except Exception as e:
                 logger.error(f"Failed to load PDF page {index}: {e}")
         elif self.input_type == "folder" and index < len(self._folder_image_files):

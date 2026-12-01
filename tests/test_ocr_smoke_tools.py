@@ -91,13 +91,18 @@ class SmokeToolTests(unittest.TestCase):
             synth.font(40, self.root / "missing.ttf")
 
     def test_generated_dense_pdf_page_count_and_physical_size(self):
-        import fitz
+        import pypdfium2 as pdfium
         target = self.root / "dense.pdf"
         recovery.make_pdf(target, 2)
-        with fitz.open(target) as document:
-            self.assertEqual(document.page_count, 2)
-            self.assertAlmostEqual(document[0].rect.width, 595.2, delta=1)
-            self.assertAlmostEqual(document[0].rect.height, 841.92, delta=1)
+        with pdfium.PdfDocument(target) as document:
+            self.assertEqual(len(document), 2)
+            page = document[0]
+            try:
+                width, height = page.get_size()
+            finally:
+                page.close()
+            self.assertAlmostEqual(width, 595.2, delta=1)
+            self.assertAlmostEqual(height, 841.92, delta=1)
         self.assertTrue((self.root / "dense_page_1.png").is_file())
         self.assertNotEqual(recovery.dense_lines(0), recovery.dense_lines(1))
         self.assertEqual(len(recovery.dense_lines(0)), 180)
