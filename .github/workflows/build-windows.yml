@@ -20,9 +20,9 @@ on:
         default: true
         type: boolean
       jobs:
-        description: 'Parallel Nuitka C compilation jobs (4 matches public windows-latest vCPUs)'
+        description: 'Parallel Nuitka C compilation jobs (2 avoids OOM during heavy modules like pymupdf)'
         required: false
-        default: '4'
+        default: '2'
         type: string
       fast_zip:
         description: 'Use fastest zip compression (much quicker for 3+ GB CUDA archives)'
@@ -45,9 +45,14 @@ jobs:
       CCACHE_MAXSIZE: '4G'
 
     steps:
-      - name: 'Configure D: temp directory, 48 GB SSD pagefile, and Defender exclusions'
+      - name: 'Configure D: temp, SSD pagefiles, CCACHE_DIR, and Defender exclusions'
         shell: pwsh
         run: |
+          $ccacheDir = Join-Path $env:LOCALAPPDATA 'Nuitka\ccache'
+          New-Item -ItemType Directory -Path $ccacheDir -Force | Out-Null
+          "CCACHE_DIR=$ccacheDir" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          Write-Host "Configured CCACHE_DIR: $ccacheDir"
+
           if (Test-Path 'D:\') {
             $dTemp = 'D:\temp'
             New-Item -ItemType Directory -Path $dTemp -Force | Out-Null
@@ -55,36 +60,53 @@ jobs:
             "TMP=$dTemp" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
             Write-Host "Configured TEMP and TMP on D: ($dTemp)"
 
-            # Expand Windows virtual memory onto the D: SSD as OOM safety (no reboot needed)
+            # Expand Windows virtual memory onto SSD as OOM safety (no reboot needed)
             try {
               $cs = Get-CimInstance -ClassName Win32_ComputerSystem
               if ($cs.AutomaticManagedPagefile) {
                 Set-CimInstance -InputObject $cs -Property @{ AutomaticManagedPagefile = $false }
                 Write-Host 'Disabled automatic pagefile management'
               }
-              $initialMB = [uint32]16384
-              $maxMB = [uint32]49152
+              $dInitialMB = [uint32]16384
+              $dMaxMB = [uint32]49152
               $dPageFile = Get-CimInstance -ClassName Win32_PageFileSetting -Filter "Name = 'D:\\pagefile.sys'" -ErrorAction SilentlyContinue
               if ($dPageFile) {
                 Set-CimInstance -InputObject $dPageFile -Property @{
-                  InitialSize = $initialMB
-                  MaximumSize = $maxMB
+                  InitialSize = $dInitialMB
+                  MaximumSize = $dMaxMB
                 }
-                Write-Host "Expanded existing D:\pagefile.sys to ${initialMB}-${maxMB} MB"
+                Write-Host "Expanded existing D:\pagefile.sys to ${dInitialMB}-${dMaxMB} MB"
               } else {
                 New-CimInstance -ClassName Win32_PageFileSetting -Property @{
                   Name = 'D:\pagefile.sys'
-                  InitialSize = $initialMB
-                  MaximumSize = $maxMB
+                  InitialSize = $dInitialMB
+                  MaximumSize = $dMaxMB
                 } | Out-Null
-                Write-Host "Created D:\pagefile.sys (${initialMB}-${maxMB} MB)"
+                Write-Host "Created D:\pagefile.sys (${dInitialMB}-${dMaxMB} MB)"
               }
+
+              # Create a secondary pagefile on C: if none exists yet for extra live commit headroom
+              $cPageFile = Get-CimInstance -ClassName Win32_PageFileSetting -Filter "Name = 'C:\\pagefile.sys'" -ErrorAction SilentlyContinue
+              if (-not $cPageFile) {
+                try {
+                  New-CimInstance -ClassName Win32_PageFileSetting -Property @{
+                    Name = 'C:\pagefile.sys'
+                    InitialSize = [uint32]8192
+                    MaximumSize = [uint32]16384
+                  } | Out-Null
+                  Write-Host 'Created secondary C:\pagefile.sys (8192-16384 MB)'
+                } catch {
+                  Write-Host "Could not create secondary C:\pagefile.sys (continuing): $_"
+                }
+              }
+
               Get-CimInstance -ClassName Win32_PageFileSetting | Format-Table Name, InitialSize, MaximumSize -AutoSize
               Get-CimInstance -ClassName Win32_PageFileUsage | Format-Table Name, AllocatedBaseSize, CurrentUsage, PeakUsage -AutoSize
             } catch {
-              Write-Host "Could not expand pagefile on D: (continuing with default virtual memory): $_"
+              Write-Host "Could not expand pagefiles (continuing with default virtual memory): $_"
             }
           }
+
           $exclusions = @(
             "${{ github.workspace }}",
             'D:\temp',
@@ -109,22 +131,23 @@ jobs:
           Get-PSDrive -PSProvider FileSystem | Format-Table Name, @{n='UsedGB';e={[math]::Round($_.Used/1GB,2)}}, @{n='FreeGB';e={[math]::Round($_.Free/1GB,2)}} -AutoSize
 
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: Set up Python 3.12.10
         id: setup-python
-        uses: actions/setup-python@v5
+        uses: actions/setup-python@v7
         with:
           python-version: '3.12.10'
           architecture: 'x64'
 
       - name: Set up uv for fast wheel downloads
-        uses: astral-sh/setup-uv@v5
+        uses: astral-sh/setup-uv@2a39bcff78b189a5800d31cfcf0205c7a3e8381e # v10.4.1
         with:
           enable-cache: false
 
-      - name: Cache Nuitka MinGW64 toolchain and ccache objects
-        uses: actions/cache@v4
+      - name: Restore Nuitka MinGW64 toolchain and ccache objects
+        id: nuitka-cache
+        uses: actions/cache/restore@v6
         with:
           path: ~/AppData/Local/Nuitka
           key: nuitka-win-py312-${{ hashFiles('requirements.txt', 'build_and_run.ps1') }}-${{ github.run_id }}
@@ -215,6 +238,7 @@ jobs:
           .\build_and_run.ps1 @buildArgs
 
       - name: Inspect built archive and write job summary
+        id: inspect-archive
         shell: pwsh
         env:
           INPUT_LOW_MEMORY: ${{ inputs.low_memory }}
@@ -222,10 +246,12 @@ jobs:
           INPUT_JOBS: ${{ inputs.jobs }}
           INPUT_FAST_ZIP: ${{ inputs.fast_zip }}
         run: |
-          $zips = Get-ChildItem -Path dist -Filter 'textum-dist-windows-*.zip'
-          if (-not $zips) {
+          $zips = @(Get-ChildItem -Path dist -Filter 'textum-dist-windows-*.zip' | Sort-Object LastWriteTime -Descending)
+          if ($zips.Count -eq 0) {
             throw 'No Windows distribution zip found under dist/'
           }
+          $primaryZip = $zips[0]
+          "zip-path=$($primaryZip.FullName)" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
           $summaryLines = @(
             '## Windows Build Summary',
             '',
@@ -266,10 +292,6 @@ jobs:
           $ccacheSummary = ''
           $ccacheExe = Get-ChildItem -Path "$env:LOCALAPPDATA\Nuitka" -Filter 'ccache.exe' -Recurse -ErrorAction SilentlyContinue | Select-Object -First 1
           if ($ccacheExe) {
-            $ccacheDir = Join-Path $env:LOCALAPPDATA 'Nuitka\Nuitka\Cache\ccache'
-            if (Test-Path $ccacheDir) {
-              $env:CCACHE_DIR = $ccacheDir
-            }
             $ccacheOut = & $ccacheExe.FullName -s 2>&1 | Out-String
             Write-Host $ccacheOut
             $ccacheSummary = $ccacheOut.Trim()
@@ -292,17 +314,23 @@ jobs:
           }
           $diagLines | Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Append -Encoding utf8
 
-      - name: Upload Windows distribution archive
-        uses: actions/upload-artifact@v4
+      - name: Save Nuitka MinGW64 toolchain and ccache objects
+        if: always()
+        uses: actions/cache/save@v6
         with:
-          name: textum-windows-dist
-          path: dist/textum-dist-windows-*.zip
-          compression-level: 0
+          path: ~/AppData/Local/Nuitka
+          key: nuitka-win-py312-${{ hashFiles('requirements.txt', 'build_and_run.ps1') }}-${{ github.run_id }}
+
+      - name: Upload Windows distribution archive
+        uses: actions/upload-artifact@v7
+        with:
+          path: ${{ steps.inspect-archive.outputs.zip-path }}
+          archive: false
           if-no-files-found: error
 
       - name: Upload Nuitka build logs
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: textum-windows-nuitka-logs
           path: |
