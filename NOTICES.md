@@ -24,6 +24,9 @@ only. The full license text is in the root `LICENSE` file.
 
 ### Bundled Assets
 
+- `resources/fonts/Inter-*.ttf` (Inter v4.1) — SIL Open Font License 1.1
+  Source: <https://github.com/rsms/inter>
+  License text: `resources/fonts/LICENSE.txt`
 - `resources/sfx/mixkit-positive-notification-951.wav`
   Source: Mixkit
   License page: <https://mixkit.co/license/#sfxFree>

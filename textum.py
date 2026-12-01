@@ -28,6 +28,7 @@ from app.views.home_view import HomeView
 from app.views.job_control_view import JobControlView
 from app.views.settings_view import SettingsView
 from app.utils.resource_path import get_resource_path
+from app.utils.ui_fonts import configure_platform_fonts
 import logging
 from logging.handlers import RotatingFileHandler
 from app.controller.job import JobController
@@ -124,6 +125,7 @@ if __name__ == "__main__":
     logging.getLogger("main").info(f"logging initialized (stdout, file: {log_path})")
 
     app = QApplication(sys.argv)
+    configure_platform_fonts(app)
 
     # maybe future feature app zoom?
     # allow: 14,16,18,?20 dropdown in settings with apply button. NOTETEXT: Changes will apply on application restart.
