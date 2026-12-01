@@ -763,16 +763,27 @@ if ($Build) {
       $tmpZipPath = Join-Path $stageDir "textum-dist-$platformName-$VERSION.tmp.zip"
       Write-Log "creating zip archive: $zipPath"
 
-      # Use .NET compression for reliable large file support
+      # Use .NET compression for reliable large file support (or multi-threaded 7z standard DEFLATE zip when -FastZip is enabled)
       Add-Type -AssemblyName System.IO.Compression.FileSystem
       if ($FastZip) {
-        Write-Log "using fastest zip compression level (-FastZip)"
-        [System.IO.Compression.ZipFile]::CreateFromDirectory(
-          $stageDist,
-          $tmpZipPath,
-          [System.IO.Compression.CompressionLevel]::Fastest,
-          $false
-        )
+        $sevenZip = Get-Command 7z -ErrorAction SilentlyContinue | Select-Object -ExpandProperty Source -First 1
+        if (-not $sevenZip -and (Test-Path -LiteralPath 'C:\Program Files\7-Zip\7z.exe')) {
+          $sevenZip = 'C:\Program Files\7-Zip\7z.exe'
+        }
+        if ($sevenZip) {
+          Write-Log "using multi-threaded 7z standard DEFLATE zip (-FastZip): $sevenZip"
+          $stageContents = Join-Path $stageDist '*'
+          & $sevenZip a -tzip -mm=Deflate -mx=1 -mmt=on $tmpZipPath $stageContents
+          Assert-LastExitCode "7z zip creation"
+        } else {
+          Write-Log "7z not found, falling back to .NET fastest zip compression (-FastZip)"
+          [System.IO.Compression.ZipFile]::CreateFromDirectory(
+            $stageDist,
+            $tmpZipPath,
+            [System.IO.Compression.CompressionLevel]::Fastest,
+            $false
+          )
+        }
       } else {
         [System.IO.Compression.ZipFile]::CreateFromDirectory($stageDist, $tmpZipPath)
       }
