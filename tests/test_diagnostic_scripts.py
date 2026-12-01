@@ -238,7 +238,7 @@ class AuditTests(unittest.TestCase):
 
     def test_default_root_reads_existing_preferences_without_creating_them(self):
         with patch.object(audit.Path, "home", return_value=self.root), patch.object(audit.sys, "platform", "darwin"):
-            expected = self.root / ".cache/textum-data"
+            expected = self.root / "Library" / "Application Support" / "textum-data"
             self.assertEqual(audit.default_data_root(), expected)
             self.assertFalse(expected.exists())
             expected.mkdir(parents=True)

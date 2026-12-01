@@ -33,8 +33,14 @@ def default_data_root():
     """Read existing settings without invoking Settings' mkdir/write behavior."""
     if sys.platform == "win32":
         base = Path(os.environ["LOCALAPPDATA"]) / "textum-data" if os.environ.get("LOCALAPPDATA") else Path.home() / ".textum-data"
+    elif sys.platform == "darwin":
+        base = Path.home() / "Library" / "Application Support" / "textum-data"
     else:
-        base = Path.home() / ".cache/textum-data"
+        xdg = os.environ.get("XDG_DATA_HOME")
+        if xdg and Path(xdg).expanduser().is_absolute():
+            base = Path(xdg).expanduser() / "textum-data"
+        else:
+            base = Path.home() / ".local" / "share" / "textum-data"
     settings = base / "settings.json"
     if settings.exists():
         data = json.loads(settings.read_text(encoding="utf-8"))

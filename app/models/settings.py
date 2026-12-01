@@ -1,25 +1,19 @@
 import os
 import json
 from pathlib import Path
-import platform
+
+from app.utils.app_paths import get_app_data_dir
+
 
 class Settings:
     def __init__(self) -> None:
         self.settings_file = self._get_settings_path()
         self.settings = self._load_settings()
-        
+
     def _get_settings_path(self) -> Path:
-        if platform.system() == "Windows":
-            local_app_data = os.environ.get("LOCALAPPDATA")
-            if local_app_data:
-                cache_dir = os.path.join(local_app_data, "textum-data")
-            else:
-                cache_dir = str(Path.home() / ".textum-data")
-        else:  # Linux and macOS
-            cache_dir = os.path.join(str(Path.home()), ".cache", "textum-data")
-            
-        os.makedirs(cache_dir, exist_ok=True)
-        return Path(cache_dir) / "settings.json"
+        data_dir = get_app_data_dir()
+        os.makedirs(data_dir, exist_ok=True)
+        return data_dir / "settings.json"
     
     def _load_settings(self) -> dict:
         if self.settings_file.exists():

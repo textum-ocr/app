@@ -41,7 +41,8 @@ def _default_jobs_dir() -> str:
         from app.models.settings import Settings
         return os.path.join(Settings().working_directory, "jobs")
     except Exception:
-        return os.path.expanduser("~/.cache/textum-data/jobs")
+        from app.utils.app_paths import get_app_data_dir
+        return str(get_app_data_dir() / "jobs")
 
 
 def _is_v1(data: object) -> bool:
