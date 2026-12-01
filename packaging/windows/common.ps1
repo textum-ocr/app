@@ -133,18 +133,32 @@ else:
   Assert-LastExitCode 'PyTorch CUDA 12.8 build verification'
 }
 
+function Assert-UvInstalled {
+  $uvCmd = Get-Command uv -ErrorAction SilentlyContinue
+  if (-not $uvCmd) {
+    throw 'uv is not installed or not on PATH. Please install uv from https://docs.astral.sh/uv/getting-started/installation/ and run again.'
+  }
+  Write-Log "using uv: $($uvCmd.Source)"
+}
+
 function Install-WindowsVenv {
   param(
     [string]$RepoRoot = (Get-TextumRepoRoot),
     [string]$Python = '',
-    [switch]$UseUv
+    [switch]$NoCache
   )
+  Assert-UvInstalled
+
   $venvPath = Join-Path $RepoRoot '.venv-windows'
   $venvPython = Join-Path $venvPath 'Scripts\python.exe'
   $requirements = Join-Path $RepoRoot 'requirements.txt'
+  $cudaRequirements = Join-Path $RepoRoot 'packaging\windows\requirements-cuda.txt'
 
   if (-not (Test-Path -LiteralPath $requirements -PathType Leaf)) {
     throw "requirements.txt not found at $requirements"
+  }
+  if (-not (Test-Path -LiteralPath $cudaRequirements -PathType Leaf)) {
+    throw "Windows CUDA requirements file not found at $cudaRequirements"
   }
 
   Push-Location $RepoRoot
@@ -177,35 +191,28 @@ function Install-WindowsVenv {
     }
     Assert-Python312 -PythonExecutable $venvPython -Context '.venv-windows'
 
-    if ($UseUv) {
-      Write-Log 'installing requirements.txt + PyTorch 2.8.0+cu128 and torchvision 0.23.0+cu128 via uv pip...'
-      & uv pip install --python $venvPython --no-cache `
-        --extra-index-url https://download.pytorch.org/whl/cu128 `
-        --index-strategy unsafe-best-match `
-        -r $requirements `
-        torch==2.8.0+cu128 torchvision==0.23.0+cu128
-      Assert-LastExitCode 'uv pip install'
-    } else {
-      Write-Log 'installing pip 25.0.1'
-      & $venvPython -m pip install pip==25.0.1
-      Assert-LastExitCode 'Installing pip 25.0.1'
-
-      Write-Log 'installing pip-tools'
-      & $venvPython -m pip install -q pip-tools
-      Assert-LastExitCode 'Installing pip-tools'
-
-      Write-Log 'syncing venv to requirements.txt...'
-      & $venvPython -m piptools sync $requirements
-      Assert-LastExitCode 'Syncing venv to requirements.txt'
-      Write-Log 'venv synced'
-
-      Write-Log 'installing pytorch with cuda 12.8 support for windows'
-      & $venvPython -m pip install torch==2.8.0+cu128 torchvision==0.23.0+cu128 --index-url https://download.pytorch.org/whl/cu128
-      Assert-LastExitCode 'Installing PyTorch CUDA 12.8 wheels'
+    Write-Log 'syncing venv to requirements.txt + Windows PyTorch CUDA 12.8 wheels via uv pip sync...'
+    $uvArgs = [System.Collections.Generic.List[string]]::new()
+    $uvArgs.Add('pip')
+    $uvArgs.Add('sync')
+    $uvArgs.Add('--python')
+    $uvArgs.Add($venvPython)
+    if ($NoCache) {
+      $uvArgs.Add('--no-cache')
     }
+    $uvArgs.Add('--extra-index-url')
+    $uvArgs.Add('https://download.pytorch.org/whl/cu128')
+    $uvArgs.Add('--index-strategy')
+    $uvArgs.Add('unsafe-best-match')
+    $uvArgs.Add($requirements)
+    $uvArgs.Add($cudaRequirements)
+
+    $uvArgArray = $uvArgs.ToArray()
+    & uv @uvArgArray
+    Assert-LastExitCode 'uv pip sync'
 
     Test-WindowsCudaSupport -VenvPython $venvPython
-    Write-Log 'dependencies installed successfully' -Color Green
+    Write-Log 'dependencies synced successfully' -Color Green
   } finally {
     Pop-Location
   }

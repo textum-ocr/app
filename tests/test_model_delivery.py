@@ -134,12 +134,19 @@ class ModelDeliveryTests(unittest.TestCase):
         ps1 = (ROOT / "packaging/windows/common.ps1").read_text(encoding="utf-8")
         self.assertIn("-3.12 -m venv", ps1)
         self.assertIn("Assert-Python312", ps1)
+        self.assertIn("Assert-UvInstalled", ps1)
+        self.assertIn("https://docs.astral.sh/uv/getting-started/installation/", ps1)
+        self.assertIn("requirements-cuda.txt", ps1)
         self.assertIn("torch==2.8.0+cu128", ps1)
         self.assertIn("torchvision==0.23.0+cu128", ps1)
         self.assertIn("torch.version.cuda != '12.8'", ps1)
         self.assertIn("Assert-LastExitCode", ps1)
         # Ensure here-string closing delimiter sits at column 0.
         self.assertRegex(ps1, r'(?m)^"@\s*$')
+
+        cuda_reqs = (ROOT / "packaging/windows/requirements-cuda.txt").read_text(encoding="utf-8")
+        self.assertIn("torch==2.8.0+cu128", cuda_reqs)
+        self.assertIn("torchvision==0.23.0+cu128", cuda_reqs)
 
         # Ensure app/__version__.py exists and build_and_run.ps1 keeps full flag parity.
         self.assertTrue((ROOT / "app/__version__.py").is_file())

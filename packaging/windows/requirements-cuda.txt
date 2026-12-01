@@ -1,0 +1,3 @@
+# Windows CUDA 12.8 PyTorch wheels synced alongside requirements.txt via uv pip sync
+torch==2.8.0+cu128
+torchvision==0.23.0+cu128

@@ -14,5 +14,5 @@ if ([string]::IsNullOrWhiteSpace($PythonExe)) {
 & $PythonExe --version
 Assert-LastExitCode 'Querying setup-python interpreter version'
 
-Install-WindowsVenv -RepoRoot $repoRoot -Python $PythonExe -UseUv
+Install-WindowsVenv -RepoRoot $repoRoot -Python $PythonExe -NoCache
 Show-DiskSpace
