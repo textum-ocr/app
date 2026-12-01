@@ -26,6 +26,7 @@ from PySide6.QtGui import QIcon
 from qfluentwidgets import FluentWindow, FluentIcon, setTheme, Theme, MessageBox
 from app.views.home_view import HomeView
 from app.views.job_control_view import JobControlView
+from app.views.migration_dialog import run_legacy_migration_if_needed
 from app.views.settings_view import SettingsView
 from app.utils.resource_path import get_resource_path
 from app.utils.ui_fonts import configure_platform_fonts
@@ -84,20 +85,10 @@ class MainWindow(FluentWindow):
         super().closeEvent(event)
 
 if __name__ == "__main__":
-    # initialize settings early to know working directory for logging
-    settings = Settings()
-
-    # configure root logging: stdout and file in working dir
-    try:
-        os.makedirs(settings.working_directory, exist_ok=True)
-    except Exception:
-        pass
-
+    # configure stdout logging early so pre-Settings startup events (such as data migration) are logged
     root_logger = logging.getLogger()
-    root_logger.setLevel(logging.DEBUG if settings.debug_logging else logging.INFO)
+    root_logger.setLevel(logging.INFO)
     formatter = logging.Formatter('[%(asctime)s] [%(job_scope)s] %(name)s %(levelname)s: %(message)s')
-
-    # stdout handler
     has_stdout = any(
         isinstance(h, logging.StreamHandler) and getattr(h, 'stream', None) is sys.stdout
         for h in root_logger.handlers
@@ -107,6 +98,27 @@ if __name__ == "__main__":
         stdout_handler.setFormatter(formatter)
         stdout_handler.addFilter(JobIdFilter())
         root_logger.addHandler(stdout_handler)
+
+    app = QApplication(sys.argv)
+    configure_platform_fonts(app)
+    # the qdialogs used for start job dialog, rename, export dialog are not themed, so force light
+    setTheme(Theme.LIGHT)
+
+    # Prompt and migrate legacy ~/.cache/textum-data on Linux/macOS before initializing Settings.
+    migration_ok, _migration_err = run_legacy_migration_if_needed()
+    if not migration_ok:
+        sys.exit(1)
+
+    # initialize settings early to know working directory for logging
+    settings = Settings()
+
+    # configure file logging in working dir and apply debug_logging level
+    try:
+        os.makedirs(settings.working_directory, exist_ok=True)
+    except Exception:
+        pass
+
+    root_logger.setLevel(logging.DEBUG if settings.debug_logging else logging.INFO)
 
     # rotating file handler (5 MB per file, keep 3 backups)
     log_path = os.path.join(settings.working_directory, 'log.txt')
@@ -124,9 +136,6 @@ if __name__ == "__main__":
     logging.getLogger("main").info(f"settings: {vars(settings)}")
     logging.getLogger("main").info(f"logging initialized (stdout, file: {log_path})")
 
-    app = QApplication(sys.argv)
-    configure_platform_fonts(app)
-
     # maybe future feature app zoom?
     # allow: 14,16,18,?20 dropdown in settings with apply button. NOTETEXT: Changes will apply on application restart.
     """
@@ -136,9 +145,6 @@ if __name__ == "__main__":
     RoundMenu, Action, SwitchButton, MessageBox { font-size: YYYYpx; }
     )
     """
-
-    # the qdialogs used for start job dialog, rename, export dialog are not themed, so force light
-    setTheme(Theme.LIGHT)
 
     # create interfaces and controller
     job_controller = JobController(settings)
