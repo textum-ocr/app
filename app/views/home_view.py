@@ -499,10 +499,19 @@ class HomeView(QWidget):
         if ready:
             return True
 
-        box = MessageBox(title or "Model Unavailable", message or "Please select and download a model.", self)
+        box = MessageBox(
+            title or "Model Unavailable",
+            message or "Please select and download a model.",
+            self.window(),
+        )
         if self._open_model_hub is not None:
             box.yesButton.setText("Open Model Hub")
             box.cancelButton.setText("Close")
+            # Place Close on the left and Open Model Hub (primary) on the right.
+            box.buttonLayout.removeWidget(box.yesButton)
+            box.buttonLayout.removeWidget(box.cancelButton)
+            box.buttonLayout.addWidget(box.cancelButton, 1, Qt.AlignmentFlag.AlignVCenter)
+            box.buttonLayout.addWidget(box.yesButton, 1, Qt.AlignmentFlag.AlignVCenter)
             if box.exec():
                 self._open_model_hub()
         else:

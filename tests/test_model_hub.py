@@ -405,6 +405,26 @@ class ModelHubUITests(unittest.TestCase):
                     view.handle_printed_job()
                     mock_dialog.assert_not_called()
                     self.assertIn("Model Not Found", mock_box.call_args.args[0])
+
+                # Real MessageBox places Close on the left and Open Model Hub on the right.
+                captured_order = []
+
+                def inspect_box_exec(box_self):
+                    captured_order.append(
+                        [
+                            box_self.buttonLayout.itemAt(i).widget()
+                            for i in range(box_self.buttonLayout.count())
+                        ]
+                    )
+                    self.assertEqual(box_self.cancelButton.text(), "Close")
+                    self.assertEqual(box_self.yesButton.text(), "Open Model Hub")
+                    return False
+
+                with patch.object(home_mod.MessageBox, "exec", inspect_box_exec):
+                    view.handle_printed_job()
+                self.assertEqual(len(captured_order), 1)
+                self.assertEqual(captured_order[0][0].text(), "Close")
+                self.assertEqual(captured_order[0][1].text(), "Open Model Hub")
             finally:
                 view.close()
                 view.deleteLater()
