@@ -71,16 +71,18 @@ class OCRIntegrityTests(unittest.TestCase):
         self.assertEqual(integrity.count_input_pages("single_image", image), 1)
         self.assertEqual(integrity.count_input_pages("folder", self.directory), 1)
         self.assertIsNone(integrity.count_input_pages("folder", image))
-        from fitz import open as open_pdf
+        import pypdfium2 as pdfium
         pdf = Path(self.directory) / "generated.pdf"
-        with open_pdf() as document:
-            document.new_page()
-            document.new_page()
-            document.save(pdf)
+        document = pdfium.PdfDocument.new()
+        try:
+            document.new_page(200, 200).close()
+            document.new_page(200, 200).close()
+            document.save(str(pdf))
+        finally:
+            document.close()
         self.assertEqual(integrity.count_input_pages("pdf", pdf), 2)
-        # Match preprocessing's installed MuPDF reader: it can also open an
-        # image as a one-page document, regardless of the input-type label.
-        self.assertEqual(integrity.count_input_pages("pdf", image), 1)
+        # PDFium is a strict PDF parser and rejects non-PDF image files.
+        self.assertIsNone(integrity.count_input_pages("pdf", image))
         self.assertIsNone(integrity.count_input_pages("pdf", image.with_suffix(".missing")))
 
     def test_generated_split_count_excludes_debug_or_unrelated_images(self):
@@ -176,7 +178,7 @@ class OCRIntegrityTests(unittest.TestCase):
     def test_all_six_real_worker_routes_record_independent_counts_and_sidecars(self):
         import importlib
         from PySide6.QtWidgets import QApplication
-        from fitz import open as open_pdf
+        import pypdfium2 as pdfium
         with patch.dict(os.environ, {"QT_QPA_PLATFORM": "offscreen", "YOLO_CONFIG_DIR": self.directory, "HF_HUB_OFFLINE": "1"}):
             app = QApplication.instance() or QApplication([])
             jobs = importlib.import_module("app.controller.job")
@@ -186,10 +188,13 @@ class OCRIntegrityTests(unittest.TestCase):
             for name in ("first.png", "second.png"):
                 image.save(inputs / name)
         pdf = inputs / "generated.pdf"
-        with open_pdf() as document:
-            document.new_page()
-            document.new_page()
-            document.save(pdf)
+        document = pdfium.PdfDocument.new()
+        try:
+            document.new_page(200, 200).close()
+            document.new_page(200, 200).close()
+            document.save(str(pdf))
+        finally:
+            document.close()
         for job_type, prefix in (("printed", "kosmos"), ("handwritten", "trocr")):
             for input_type, suffix, input_path, input_count in (
                 ("single_image", "single_image", inputs / "first.png", 1),

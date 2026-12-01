@@ -18,9 +18,9 @@ def count_input_pages(input_type, input_path):
             from app.modules.preprocessing import _list_image_files
             return len(_list_image_files(input_path))
         if input_type == "pdf":
-            from fitz import open as open_pdf
-            with open_pdf(input_path) as document:
-                return document.page_count
+            import pypdfium2 as pdfium
+            with pdfium.PdfDocument(input_path) as document:
+                return len(document)
     except Exception:
         pass
     return None
