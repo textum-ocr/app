@@ -30,7 +30,7 @@ only. The full license text is in the root `LICENSE` file.
 - `resources/sfx/mixkit-positive-notification-951.wav`
   Source: Mixkit
   License page: <https://mixkit.co/license/#sfxFree>
-- `resources/words/ws_DE.pkl`, `resources/words/ws_EN.pkl`, and `resources/words/ws_NL.pkl`
+- `resources/words/ws_DE.txt`, `resources/words/ws_EN.txt`, and `resources/words/ws_NL.txt`
   Source: <https://wortschatz.uni-leipzig.de/en>
 
 ## Third-Party Software
