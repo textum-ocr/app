@@ -1,10 +1,9 @@
 # CI Windows standalone Nuitka build entrypoint (reads workflow INPUT_* env vars)
 param(
-  [string]$Version = $env:INPUT_VERSION,
-  [string]$Jobs = $env:INPUT_JOBS,
   [string]$LowMemory = $env:INPUT_LOW_MEMORY,
   [string]$NoLto = $env:INPUT_NO_LTO,
-  [string]$FastZip = $env:INPUT_FAST_ZIP
+  [string]$FastZip = $env:INPUT_FAST_ZIP,
+  [string]$Jobs = $env:INPUT_JOBS
 )
 $ErrorActionPreference = 'Stop'
 
@@ -18,9 +17,6 @@ $buildParams = @{
   CleanVenvAfterBuild = $true
 }
 
-if (-not [string]::IsNullOrWhiteSpace($Version)) {
-  $buildParams['Version'] = $Version.Trim()
-}
 if ($LowMemory -eq 'true') {
   $buildParams['LowMemory'] = $true
 }

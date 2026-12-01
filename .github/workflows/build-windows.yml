@@ -4,31 +4,26 @@ name: Build Windows
 on:
   workflow_dispatch:
     inputs:
-      version:
-        description: 'Version override (leave empty to use exact Git tag or app/__version__.py)'
-        required: false
-        default: ''
-        type: string
       low_memory:
         description: 'Pass --low-memory to Nuitka (recommended on 16 GB runners)'
         required: false
         default: true
         type: boolean
       no_lto:
-        description: 'Disable LTO (--lto=no) for faster linking and lower peak RAM'
+        description: 'Disable LTO for faster linking and lower peak RAM'
+        required: false
+        default: true
+        type: boolean
+      fast_zip:
+        description: 'Use fastest zip DEFLATE compression'
         required: false
         default: true
         type: boolean
       jobs:
-        description: 'Parallel Nuitka C compilation jobs (2 avoids OOM during heavy modules like pymupdf)'
+        description: 'Parallel Nuitka C compilation jobs (2 avoids OOM during heavy modules)'
         required: false
         default: '2'
         type: string
-      fast_zip:
-        description: 'Use fastest zip compression (much quicker for 3+ GB CUDA archives)'
-        required: false
-        default: true
-        type: boolean
 
 permissions:
   contents: read
@@ -91,11 +86,10 @@ jobs:
       - name: Build Windows standalone executable with Nuitka
         shell: pwsh
         env:
-          INPUT_VERSION: ${{ inputs.version }}
           INPUT_LOW_MEMORY: ${{ inputs.low_memory }}
           INPUT_NO_LTO: ${{ inputs.no_lto }}
-          INPUT_JOBS: ${{ inputs.jobs }}
           INPUT_FAST_ZIP: ${{ inputs.fast_zip }}
+          INPUT_JOBS: ${{ inputs.jobs }}
         run: ./.github/workflows/scripts/windows/build-ci.ps1
 
       - name: Inspect built archive and write job summary
