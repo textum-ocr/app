@@ -8,7 +8,8 @@ param(
   [int]$Jobs = 0,
   [switch]$LowMemory,
   [switch]$CleanBuildDir,
-  [switch]$CleanVenvAfterBuild
+  [switch]$CleanVenvAfterBuild,
+  [switch]$FastZip
 )
 $ErrorActionPreference = 'Stop'
 
@@ -758,7 +759,17 @@ if ($Build) {
 
       # Use .NET compression for reliable large file support
       Add-Type -AssemblyName System.IO.Compression.FileSystem
-      [System.IO.Compression.ZipFile]::CreateFromDirectory($stageDist, $tmpZipPath)
+      if ($FastZip) {
+        Write-Log "using fastest zip compression level (-FastZip)"
+        [System.IO.Compression.ZipFile]::CreateFromDirectory(
+          $stageDist,
+          $tmpZipPath,
+          [System.IO.Compression.CompressionLevel]::Fastest,
+          $false
+        )
+      } else {
+        [System.IO.Compression.ZipFile]::CreateFromDirectory($stageDist, $tmpZipPath)
+      }
 
       # verify archive integrity and top-level executable before publishing
       $archive = [System.IO.Compression.ZipFile]::OpenRead($tmpZipPath)
