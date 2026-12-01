@@ -34,33 +34,49 @@ class ModelSettingsTests(unittest.TestCase):
         self.enterContext(patch.object(resources, "_cuda_fault_reason", None))
         self.enterContext(patch.object(resources.torch.cuda, "is_available", return_value=False))
 
-    def test_new_install_defaults_to_churro_and_retains_existing_settings(self):
+    def test_new_install_defaults_to_unselected_models_and_retains_existing_settings(self):
         settings = Settings()
-        self.assertTrue(settings.use_churro3b)
+        self.assertIsNone(settings.selected_handwritten_model)
+        self.assertIsNone(settings.selected_printed_model)
+        self.assertFalse(settings.use_churro3b)
         saved = json.loads(self.path.read_text())
-        self.assertIs(saved["use_churro3b"], True)
+        self.assertIsNone(saved["selected_handwritten_model"])
+        self.assertIsNone(saved["selected_printed_model"])
         self.assertEqual(saved["max_concurrent_jobs"], 3)
         self.assertIs(saved["auto_start_jobs"], True)
 
-    def test_existing_missing_key_defaults_to_churro_without_rewriting_preferences(self):
-        before = {"working_directory": self.directory, "max_concurrent_jobs": 7, "custom": "retained"}
+    def test_legacy_use_churro3b_maps_to_handwritten_model_without_rewriting_preferences(self):
+        before = {"working_directory": self.directory, "max_concurrent_jobs": 7, "use_churro3b": True, "custom": "retained"}
         self.path.write_text(json.dumps(before))
         settings = Settings()
+        self.assertEqual(settings.selected_handwritten_model, "churro3b")
         self.assertTrue(settings.use_churro3b)
         self.assertEqual(json.loads(self.path.read_text()), before)
         self.assertEqual(settings.max_concurrent_jobs, 7)
 
-    def test_explicit_false_selects_trocr_and_round_trips(self):
+        before["use_churro3b"] = False
+        self.path.write_text(json.dumps(before))
+        self.assertEqual(Settings().selected_handwritten_model, "trocr")
+
+    def test_selected_models_round_trip_and_generalize_boolean(self):
         settings = Settings()
-        settings.use_churro3b = False
+        settings.selected_handwritten_model = "trocr"
+        settings.selected_printed_model = "kosmos-2.5"
+        self.assertEqual(Settings().selected_handwritten_model, "trocr")
+        self.assertEqual(Settings().selected_printed_model, "kosmos-2.5")
         self.assertFalse(Settings().use_churro3b)
-        settings.use_churro3b = True
+
+        settings.selected_handwritten_model = "churro3b"
+        self.assertEqual(Settings().selected_handwritten_model, "churro3b")
         self.assertTrue(Settings().use_churro3b)
-        settings.use_churro3b = False
+
+        settings.selected_handwritten_model = None
+        settings.selected_printed_model = None
         reloaded = Settings()
         settings.reload()
-        self.assertFalse(reloaded.use_churro3b)
-        self.assertFalse(settings.use_churro3b)
+        self.assertIsNone(reloaded.selected_handwritten_model)
+        self.assertIsNone(reloaded.selected_printed_model)
+        self.assertIsNone(settings.selected_handwritten_model)
 
     def test_dropdown_shows_saved_model_and_saves_changes(self):
         settings = Settings()
@@ -80,10 +96,11 @@ class ModelSettingsTests(unittest.TestCase):
                 view.close()
                 view.deleteLater()
 
-    def test_dropdown_missing_key_selects_churro_without_saving_on_construction(self):
+    def test_dropdown_missing_key_leaves_preferences_unchanged_on_construction(self):
         Settings()
         data = json.loads(self.path.read_text())
-        del data["use_churro3b"]
+        data.pop("selected_handwritten_model", None)
+        data["use_churro3b"] = True
         self.path.write_text(json.dumps(data))
         view = self.view_module.SettingsView()
         try:
@@ -157,6 +174,7 @@ class ModelSettingsTests(unittest.TestCase):
     def test_controller_reloads_selection_and_snapshots_it_at_worker_start(self):
         settings = Settings()
         settings.auto_start_jobs = False
+        settings.selected_handwritten_model = "churro3b"
         rows = {name: SimpleNamespace(id=name, status="pending", input_type="single_image",
                                       input_path="unused", job_type="handwritten") for name in ("a", "b")}
         db = Mock()
@@ -168,19 +186,37 @@ class ModelSettingsTests(unittest.TestCase):
         db.update_job.side_effect = update
         worker_class = self.jobs.JobWorker
         with patch.object(worker_class, "start"), patch.object(self.jobs, "JobDB", return_value=db), \
+             patch.object(self.jobs, "validate_job_models", return_value=(True, None, None)), \
              patch.object(self.jobs, "JobWorker", side_effect=self.jobs.JobWorker) as constructor:
             controller = self.jobs.JobController(settings)
             # Actual workers/signals, but don't launch native OCR threads.
             with patch.object(worker_class, "start"):
                 self.assertTrue(controller.start_job("a"))
                 first = controller.workers["a"]
+                self.assertEqual(first.model_id, "churro3b")
                 self.assertTrue(first.use_churro3b)
+                self.assertEqual(controller.active_model_ids(), {"churro3b", "yolo"})
                 second_settings = Settings()
-                second_settings.use_churro3b = False
+                second_settings.selected_handwritten_model = "trocr"
                 self.assertTrue(controller.start_job("b"))
+                self.assertEqual(controller.workers["b"].model_id, "trocr")
                 self.assertFalse(controller.workers["b"].use_churro3b)
                 self.assertTrue(first.use_churro3b)
+                self.assertEqual(controller.active_model_ids(), {"churro3b", "trocr", "yolo"})
                 self.assertEqual(constructor.call_count, 2)
+
+    def test_controller_blocks_start_when_model_unselected_or_missing(self):
+        settings = Settings()
+        settings.auto_start_jobs = False
+        rows = {"a": SimpleNamespace(id="a", status="pending", input_type="single_image",
+                                     input_path="unused", job_type="printed")}
+        db = Mock()
+        db.get_job.side_effect = rows.get
+        db.list_jobs.side_effect = lambda: list(rows.values())
+        with patch.object(self.jobs, "JobDB", return_value=db):
+            controller = self.jobs.JobController(settings)
+            self.assertFalse(controller.start_job("a"))
+            self.assertEqual(controller.last_start_failure_reason[0], "No Model Selected")
 
 
 if __name__ == "__main__":

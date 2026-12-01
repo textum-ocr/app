@@ -32,6 +32,7 @@ class JobRestartTests(unittest.TestCase):
                                         max_concurrent_jobs=1, enable_notification_sound=False, reload=Mock())
         self.db = MemoryJobDB()
         self.enterContext(patch.object(self.jobs, "JobDB", return_value=self.db))
+        self.enterContext(patch.object(self.jobs, "validate_job_models", return_value=(True, None, None)))
         self.enterContext(patch.object(self.jobs, "cuda_is_available", return_value=False))
         self.controller = self.jobs.JobController(self.settings)
         self.job = SimpleNamespace(id="selected", status="error", input_path=str(self.source),

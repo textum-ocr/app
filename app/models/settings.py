@@ -18,7 +18,16 @@ class Settings:
     def _load_settings(self) -> dict:
         if self.settings_file.exists():
             with open(self.settings_file, "r") as f:
-                return json.load(f)
+                data = json.load(f)
+            if isinstance(data, dict) and "use_churro3b" in data:
+                # Migrate legacy boolean setting to explicit per-category model IDs.
+                if "selected_handwritten_model" not in data:
+                    data["selected_handwritten_model"] = "churro3b" if bool(data["use_churro3b"]) else "trocr"
+                data.setdefault("selected_printed_model", None)
+                data.pop("use_churro3b", None)
+                with open(self.settings_file, "w") as f:
+                    json.dump(data, f, indent=4)
+            return data
         
         # Default settings
         default_settings = {
@@ -29,7 +38,8 @@ class Settings:
             "show_review_help_dialog": True,
             "enable_notification_sound": True,
             "enable_download_notification_sound": True,
-            "use_churro3b": True,
+            "selected_handwritten_model": None,
+            "selected_printed_model": None,
         }
         
         # write default settings if not exists
@@ -138,11 +148,59 @@ class Settings:
         self.save()
 
     @property
+    def selected_handwritten_model(self) -> str | None:
+        """Selected handwritten model ID ('churro3b', 'trocr') or None if unset."""
+        if "selected_handwritten_model" in self.settings:
+            value = self.settings.get("selected_handwritten_model")
+            if value in ("churro3b", "trocr"):
+                return value
+            return None
+        # Backward compatibility for pre-Model-Hub installs that stored use_churro3b.
+        if "use_churro3b" in self.settings:
+            return "churro3b" if bool(self.settings["use_churro3b"]) else "trocr"
+        return None
+
+    @selected_handwritten_model.setter
+    def selected_handwritten_model(self, value: str | None) -> None:
+        normalized = value if value in ("churro3b", "trocr") else None
+        self.settings["selected_handwritten_model"] = normalized
+        self.settings.pop("use_churro3b", None)
+        self.save()
+
+    @property
+    def selected_printed_model(self) -> str | None:
+        """Selected printed model ID ('kosmos-2.5') or None if unset."""
+        value = self.settings.get("selected_printed_model")
+        if value == "kosmos-2.5":
+            return value
+        return None
+
+    @selected_printed_model.setter
+    def selected_printed_model(self, value: str | None) -> None:
+        normalized = value if value == "kosmos-2.5" else None
+        self.settings["selected_printed_model"] = normalized
+        self.save()
+
+    def get_selected_model(self, job_type: str) -> str | None:
+        """Return the selected model ID for *job_type* ('printed' or 'handwritten')."""
+        if job_type == "handwritten":
+            return self.selected_handwritten_model
+        if job_type == "printed":
+            return self.selected_printed_model
+        return None
+
+    def set_selected_model(self, job_type: str, model_id: str | None) -> None:
+        """Persist the selected model ID for *job_type* ('printed' or 'handwritten')."""
+        if job_type == "handwritten":
+            self.selected_handwritten_model = model_id
+        elif job_type == "printed":
+            self.selected_printed_model = model_id
+
+    @property
     def use_churro3b(self) -> bool:
-        """Missing keys in existing installs also select Churro."""
-        return self.settings.get("use_churro3b", True)
+        """Legacy compatibility shim delegating to selected_handwritten_model."""
+        return self.selected_handwritten_model == "churro3b"
 
     @use_churro3b.setter
     def use_churro3b(self, value: bool) -> None:
-        self.settings["use_churro3b"] = bool(value)
-        self.save()
+        self.selected_handwritten_model = "churro3b" if value else "trocr"

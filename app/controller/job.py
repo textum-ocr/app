@@ -2,6 +2,7 @@ import logging
 from PySide6.QtCore import QObject, QThread, Signal, Slot, QTimer
 from torch.cuda import is_available as cuda_is_available
 from app.models.job_db import JobDB
+from app.models.model_registry import validate_job_models
 from app.models.settings import Settings
 from app.modules.kosmos import run_kosmos_single_image, run_kosmos_image_folder, run_kosmos_pdf
 from app.modules.trocr import run_trocr_single_image, run_trocr_image_folder, run_trocr_pdf
@@ -96,7 +97,7 @@ class JobWorker(QThread):
     cpu_fallback = Signal(str, str, str)
     cuda_fault = Signal(str, str)
 
-    def __init__(self, job_id, input_type, input_path, cache_dir, images_out_dir, main_language="Unset", double_pages=False, selected_rotation=0, job_type="printed", use_churro3b=True):
+    def __init__(self, job_id, input_type, input_path, cache_dir, images_out_dir, main_language="Unset", double_pages=False, selected_rotation=0, job_type="printed", use_churro3b=None, model_id=None):
         super().__init__()
         self.job_id = job_id
         self.input_type = input_type
@@ -107,7 +108,14 @@ class JobWorker(QThread):
         self.double_pages = double_pages
         self.selected_rotation = selected_rotation
         self.job_type = job_type
-        self.use_churro3b = bool(use_churro3b)  # Snapshot at start, not a mid-job live setting.
+        # Snapshot chosen model at worker start, not a mid-job live setting.
+        if model_id is not None:
+            self.model_id = model_id
+        elif job_type == "handwritten":
+            self.model_id = "churro3b" if (True if use_churro3b is None else bool(use_churro3b)) else "trocr"
+        else:
+            self.model_id = "kosmos-2.5"
+        self.use_churro3b = self.model_id == "churro3b"
         self._should_stop = False
         self._cpu_fallback_history = []
 
@@ -165,15 +173,16 @@ class JobWorker(QThread):
             else:
                 logger.info("no user-specified rotation for job")
             
-            # route to appropriate engine based on job type
+            # route to appropriate engine based on job type and snapshotted model_id
             input_pages = count_input_pages(self.input_type, self.input_path)
             if self.job_type == "handwritten":
-                engine = "churro3b" if self.use_churro3b else "trocr"
+                engine = self.model_id if self.model_id in ("churro3b", "trocr") else ("churro3b" if self.use_churro3b else "trocr")
+                use_churro = engine == "churro3b"
                 routes = ({
                     "single_image": run_churro3b_single_image,
                     "folder": run_churro3b_image_folder,
                     "pdf": run_churro3b_pdf,
-                } if self.use_churro3b else {
+                } if use_churro else {
                     "single_image": run_trocr_single_image,
                     "folder": run_trocr_image_folder,
                     "pdf": run_trocr_pdf,
@@ -187,7 +196,7 @@ class JobWorker(QThread):
                     "selected_rotation": self.selected_rotation,
                     "should_stop_check": _should_stop_check,
                 }
-                if not self.use_churro3b:
+                if not use_churro:
                     options["enhance_contrast"] = "auto"
                 if self.input_type == "single_image":
                     options["page_num"] = 1
@@ -309,6 +318,7 @@ class JobController(QObject):
         self._published_cuda_fault = None
         self._bulk_restart_ids = None
         self._bulk_restart_summary = None
+        self.last_start_failure_reason = None
         logger.info("job controller initialized")
         self._recover_orphaned_running_jobs()
         self.try_start_pending_jobs()
@@ -429,7 +439,34 @@ class JobController(QObject):
         if self._cpu_fallback_notices.pop(job_id, None) is not None:
             self.cpu_fallback_changed.emit(job_id, ())
 
+    def resolve_selected_model(self, job_type: str) -> str | None:
+        """Return the currently configured model ID for *job_type*."""
+        if hasattr(self.settings, "get_selected_model"):
+            return self.settings.get_selected_model(job_type)
+        if job_type == "handwritten":
+            if hasattr(self.settings, "selected_handwritten_model"):
+                return self.settings.selected_handwritten_model
+            return "churro3b" if getattr(self.settings, "use_churro3b", True) else "trocr"
+        if job_type == "printed":
+            return getattr(self.settings, "selected_printed_model", "kosmos-2.5")
+        return None
+
+    def check_job_model_readiness(self, job_type: str) -> tuple[bool, str | None, str | None]:
+        """Validate that the selected model for *job_type* and YOLO are installed."""
+        selected = self.resolve_selected_model(job_type)
+        return validate_job_models(job_type, selected)
+
+    def active_model_ids(self) -> set[str]:
+        """Return model IDs currently in use by active OCR workers."""
+        if not self.workers:
+            return set()
+        models = {getattr(worker, "model_id", None) for worker in self.workers.values()}
+        models.discard(None)
+        models.add("yolo")
+        return models
+
     def start_job(self, job_id) -> bool:
+        self.last_start_failure_reason = None
         if self._shutting_down:
             return False
         logger.info(f"request to start job {job_id}")
@@ -443,16 +480,22 @@ class JobController(QObject):
         if getattr(job, 'status', None) == 'running':
             logger.info(f"job {job_id} is already marked running; not starting a duplicate.")
             return False
-        # enforce max concurrent jobs
-        # reload settings to pick up changes made from settings view
+        # reload settings to pick up changes made from Home / Settings
         try:
             self.settings.reload()
         except Exception:
             pass
+        job_type = getattr(job, 'job_type', 'printed') or 'printed'
+        ready, fail_title, fail_msg = self.check_job_model_readiness(job_type)
+        if not ready:
+            self.last_start_failure_reason = (fail_title or "Model Unavailable", fail_msg or "Model is not available.")
+            logger.warning("Cannot start job %s (%s): %s - %s", job_id, job_type, fail_title, fail_msg)
+            return False
         running_count = self._active_job_count(self.job_db.list_jobs())
         max_allowed = _effective_max_concurrent_jobs(self.settings.max_concurrent_jobs)
         self._publish_cuda_fault()
         if running_count >= max_allowed:
+            self.last_start_failure_reason = ("concurrency_limit", f"Concurrency limit reached ({running_count}/{max_allowed}).")
             logger.info(f"concurrency limit reached ({running_count}/{max_allowed}). Not starting job {job_id}.")
             return False
         self._clear_cpu_fallback(job_id)
@@ -468,8 +511,19 @@ class JobController(QObject):
         main_language = getattr(job, 'main_language', 'Unset') or 'Unset'
         double_pages = getattr(job, 'double_pages', False) or False
         selected_rotation = int(getattr(job, 'selected_rotation', 0) or 0)
-        job_type = getattr(job, 'job_type', 'printed') or 'printed'
-        worker = JobWorker(job_id, job.input_type, job.input_path, cache_dir, images_out_dir, main_language, double_pages, selected_rotation, job_type, getattr(self.settings, "use_churro3b", True))
+        selected_model = self.resolve_selected_model(job_type)
+        worker = JobWorker(
+            job_id,
+            job.input_type,
+            job.input_path,
+            cache_dir,
+            images_out_dir,
+            main_language,
+            double_pages,
+            selected_rotation,
+            job_type,
+            model_id=selected_model,
+        )
         self.workers[job_id] = worker
         worker.completed.connect(self._on_job_finished)
         worker.failed.connect(self._on_job_failed)

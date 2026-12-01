@@ -627,6 +627,15 @@ class JobControlView(QWidget):
         self._cleanup_invalid_review_windows()
         return any(window.is_reprocessing() for window in self._review_windows)
 
+    def active_review_models(self) -> set[str]:
+        """Return model IDs currently used by active page-reprocess workers in review windows."""
+        self._cleanup_invalid_review_windows()
+        models: set[str] = set()
+        for window in self._review_windows:
+            if hasattr(window, "active_reprocess_models"):
+                models |= set(window.active_reprocess_models())
+        return models
+
     def close_review_windows(self):
         self._cleanup_invalid_review_windows()
         for window in list(self._review_windows):
