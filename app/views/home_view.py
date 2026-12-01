@@ -13,6 +13,7 @@ from qfluentwidgets import (
     SwitchButton,
     StrongBodyLabel,
     SubtitleLabel,
+    CaptionLabel,
     ScrollArea,
     ImageLabel,
 )
@@ -20,6 +21,7 @@ from PySide6.QtCore import Qt, QSize, QUrl
 from PySide6.QtGui import QFont, QDesktopServices
 from pathlib import Path
 from datetime import datetime
+from app.__version__ import get_version_display
 from app.models.model_registry import (
     get_models_for_job_type,
     is_model_installed,
@@ -411,6 +413,12 @@ class HomeView(QWidget):
         
         main_layout.addLayout(doc_button_layout)
         main_layout.addStretch()
+
+        self.version_label = CaptionLabel(get_version_display(), self)
+        self.version_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.version_label.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+        self.version_label.setStyleSheet("color: rgb(130, 130, 138); background: transparent; border: none;")
+        main_layout.addWidget(self.version_label, alignment=Qt.AlignmentFlag.AlignCenter)
         
         self.printed_button.clicked.connect(self.handle_printed_job)
         self.handwritten_button.clicked.connect(self.handle_handwritten_job)
