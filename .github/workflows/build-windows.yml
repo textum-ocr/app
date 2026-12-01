@@ -45,7 +45,7 @@ jobs:
       CCACHE_MAXSIZE: '4G'
 
     steps:
-      - name: 'Configure D: temp directory, 64 GB SSD pagefile, and Defender exclusions'
+      - name: 'Configure D: temp directory, 48 GB SSD pagefile, and Defender exclusions'
         shell: pwsh
         run: |
           if (Test-Path 'D:\') {
@@ -55,25 +55,31 @@ jobs:
             "TMP=$dTemp" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
             Write-Host "Configured TEMP and TMP on D: ($dTemp)"
 
-            # Expand Windows virtual memory onto the 220 GB D: SSD as OOM safety (no reboot needed)
+            # Expand Windows virtual memory onto the D: SSD as OOM safety (no reboot needed)
             try {
               $cs = Get-CimInstance -ClassName Win32_ComputerSystem
               if ($cs.AutomaticManagedPagefile) {
                 Set-CimInstance -InputObject $cs -Property @{ AutomaticManagedPagefile = $false }
                 Write-Host 'Disabled automatic pagefile management'
               }
+              $initialMB = [uint32]16384
+              $maxMB = [uint32]49152
               $dPageFile = Get-CimInstance -ClassName Win32_PageFileSetting -Filter "Name = 'D:\\pagefile.sys'" -ErrorAction SilentlyContinue
               if ($dPageFile) {
-                Set-CimInstance -InputObject $dPageFile -Property @{ MaximumSize = 65536 }
-                Write-Host 'Expanded existing D:\pagefile.sys maximum size to 64 GB'
+                Set-CimInstance -InputObject $dPageFile -Property @{
+                  InitialSize = $initialMB
+                  MaximumSize = $maxMB
+                }
+                Write-Host "Expanded existing D:\pagefile.sys to ${initialMB}-${maxMB} MB"
               } else {
                 New-CimInstance -ClassName Win32_PageFileSetting -Property @{
                   Name = 'D:\pagefile.sys'
-                  InitialSize = 16384
-                  MaximumSize = 65536
+                  InitialSize = $initialMB
+                  MaximumSize = $maxMB
                 } | Out-Null
-                Write-Host 'Created D:\pagefile.sys (16 GB initial, 64 GB max)'
+                Write-Host "Created D:\pagefile.sys (${initialMB}-${maxMB} MB)"
               }
+              Get-CimInstance -ClassName Win32_PageFileSetting | Format-Table Name, InitialSize, MaximumSize -AutoSize
               Get-CimInstance -ClassName Win32_PageFileUsage | Format-Table Name, AllocatedBaseSize, CurrentUsage, PeakUsage -AutoSize
             } catch {
               Write-Host "Could not expand pagefile on D: (continuing with default virtual memory): $_"
@@ -155,19 +161,14 @@ jobs:
           }
           $venvPython = Join-Path $PWD '.venv-windows\Scripts\python.exe'
 
-          Write-Host 'Installing requirements.txt with uv pip...'
-          uv pip install --python $venvPython --no-cache -r requirements.txt
-          if ($LASTEXITCODE -ne 0) {
-            throw "uv pip install requirements.txt failed with exit code $LASTEXITCODE"
-          }
-
-          Write-Host 'Installing PyTorch 2.8.0+cu128 and torchvision 0.23.0+cu128 with uv pip...'
+          Write-Host 'Installing requirements.txt + PyTorch 2.8.0+cu128 and torchvision 0.23.0+cu128 with uv pip...'
           uv pip install --python $venvPython --no-cache `
             --extra-index-url https://download.pytorch.org/whl/cu128 `
             --index-strategy unsafe-best-match `
+            -r requirements.txt `
             torch==2.8.0+cu128 torchvision==0.23.0+cu128
           if ($LASTEXITCODE -ne 0) {
-            throw "uv pip install torch cu128 failed with exit code $LASTEXITCODE"
+            throw "uv pip install failed with exit code $LASTEXITCODE"
           }
 
           Get-PSDrive -PSProvider FileSystem | Format-Table Name, @{n='UsedGB';e={[math]::Round($_.Used/1GB,2)}}, @{n='FreeGB';e={[math]::Round($_.Free/1GB,2)}} -AutoSize

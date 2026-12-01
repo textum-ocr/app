@@ -8,6 +8,7 @@ import re
 import shutil
 import stat
 import subprocess
+import sys
 import tarfile
 import tempfile
 import unittest
@@ -111,6 +112,7 @@ class ModelDeliveryTests(unittest.TestCase):
         self.assertRegex(ps1, r'(?m)^"@\s*$')
 
 
+@unittest.skipIf(sys.platform == "win32", "build.sh tests require a POSIX shell")
 class LinuxBuildScriptTests(unittest.TestCase):
     """Exercise build.sh staging, patchelf guard, and failure safety with mocked binaries."""
 
