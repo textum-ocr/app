@@ -15,7 +15,12 @@ from qfluentwidgets import (
     ScrollArea,
 )
 from app.models.settings import Settings
-from app.views.card_style import create_card_description, create_card_title, style_card
+from app.views.card_style import (
+    CARD_HEADLINE_SPACING,
+    create_card_description,
+    create_card_title,
+    style_card,
+)
 from pathlib import Path
 
 
@@ -104,7 +109,7 @@ class SettingsView(QWidget):
 
         text_layout = QVBoxLayout()
         text_layout.setContentsMargins(0, 0, 0, 0)
-        text_layout.setSpacing(4)
+        text_layout.setSpacing(CARD_HEADLINE_SPACING)
 
         title_label = create_card_title("Working Directory", self)
         desc_label = create_card_description(
@@ -134,7 +139,7 @@ class SettingsView(QWidget):
 
         text_layout = QVBoxLayout()
         text_layout.setContentsMargins(0, 0, 0, 0)
-        text_layout.setSpacing(4)
+        text_layout.setSpacing(CARD_HEADLINE_SPACING)
 
         title = create_card_title("Auto-start new jobs", self)
         desc = create_card_description("When enabled, newly created jobs will start automatically.", self)
@@ -160,7 +165,7 @@ class SettingsView(QWidget):
 
         text_layout = QVBoxLayout()
         text_layout.setContentsMargins(0, 0, 0, 0)
-        text_layout.setSpacing(4)
+        text_layout.setSpacing(CARD_HEADLINE_SPACING)
 
         title = create_card_title("Maximum number of concurrent jobs", self)
         desc = create_card_description("Maximum number of jobs allowed to run at the same time. Default is 3.", self)
@@ -208,7 +213,7 @@ class SettingsView(QWidget):
 
         text_layout = QVBoxLayout()
         text_layout.setContentsMargins(0, 0, 0, 0)
-        text_layout.setSpacing(4)
+        text_layout.setSpacing(CARD_HEADLINE_SPACING)
 
         title = create_card_title("Application Log", self)
         desc = create_card_description("Open the log file (log.txt) from the working directory in your default text editor.", self)
@@ -245,7 +250,7 @@ class SettingsView(QWidget):
 
         text_layout = QVBoxLayout()
         text_layout.setContentsMargins(0, 0, 0, 0)
-        text_layout.setSpacing(4)
+        text_layout.setSpacing(CARD_HEADLINE_SPACING)
 
         title = create_card_title("Review Help Dialog", self)
         desc = create_card_description("Reset the review help dialog to show again on next review session.", self)
@@ -282,7 +287,7 @@ class SettingsView(QWidget):
 
         text_layout = QVBoxLayout()
         text_layout.setContentsMargins(0, 0, 0, 0)
-        text_layout.setSpacing(4)
+        text_layout.setSpacing(CARD_HEADLINE_SPACING)
 
         title = create_card_title("Notification Sound", self)
         desc = create_card_description("Play a sound when jobs complete successfully.", self)
@@ -309,7 +314,7 @@ class SettingsView(QWidget):
 
         text_layout = QVBoxLayout()
         text_layout.setContentsMargins(0, 0, 0, 0)
-        text_layout.setSpacing(4)
+        text_layout.setSpacing(CARD_HEADLINE_SPACING)
 
         title = create_card_title("Debug Logging", self)
         desc = create_card_description("Enable verbose debug-level logging. Includes per-image memory stats and internal algorithm details.", self)
