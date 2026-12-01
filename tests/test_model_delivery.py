@@ -52,7 +52,7 @@ class ModelDeliveryTests(unittest.TestCase):
                     fetch_models.fetch_all(Path(directory))
         self.assertNotIn("All models downloaded successfully", output.getvalue())
 
-    def test_builds_include_required_qwen_and_resources_without_conflicting_exclusions(self):
+    def test_builds_include_required_qwen_and_non_model_resources_without_conflicting_exclusions(self):
         for filename in ("build.sh", "build_and_run.ps1"):
             with self.subTest(filename=filename):
                 source = (ROOT / filename).read_text()
@@ -63,7 +63,16 @@ class ModelDeliveryTests(unittest.TestCase):
                     excluded |= set(re.findall(r"^\s*'transformers.models.(\w+)',?\s*$", source, re.M))
                 self.assertTrue(REQUIRED_QWEN <= included)
                 self.assertFalse(REQUIRED_QWEN & excluded)
-                self.assertIn("--include-data-dir=./resources/=./resources/", source)
+                # Model weights are downloaded via Model Hub, never bundled in dist archives.
+                self.assertNotIn("--include-data-dir=./resources/=./resources/", source)
+                self.assertNotIn("resources/models", source)
+                self.assertIn("--include-data-dir=./resources/branding=./resources/branding", source)
+                self.assertIn("--include-data-dir=./resources/fonts=./resources/fonts", source)
+                self.assertIn("--include-data-dir=./resources/sfx=./resources/sfx", source)
+                self.assertIn("--include-data-dir=./resources/words=./resources/words", source)
+                self.assertIn("--include-data-files=./resources/check.txt=./resources/check.txt", source)
+                self.assertIn("--include-package-data=certifi", source)
+                self.assertIn("hf_xet", source)
                 self.assertIn("qwen3", excluded)
 
     def test_blocklist_retains_unneeded_families_only(self):
