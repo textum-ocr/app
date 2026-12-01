@@ -7,7 +7,7 @@ from torch.cuda import is_available as cuda_is_available, empty_cache as cuda_em
 from torch import float16, float32, no_grad
 from PIL import Image as PIL_Image
 from transformers import TrOCRProcessor, VisionEncoderDecoderModel
-from app.utils.resource_path import get_resource_path
+from app.models.model_registry import get_model_dir
 from app.utils.model_lock import acquire_model_lock_with_cancellation
 from app.utils.gpu_resource_manager import (
     select_model_device, report_cuda_fault, ensure_device_usable, safe_cuda_cleanup,
@@ -28,8 +28,8 @@ def _load_trocr_model_and_processor(should_stop_check=None, *, fallback_callback
     """load trocr model for handwritten text recognition"""
     environ.setdefault("HF_HUB_DISABLE_PROGRESS_BARS", "1")
 
-    # use local finetuned trocr model files
-    repo = get_resource_path("resources/models/trocr/")
+    # use local finetuned trocr model files downloaded via Model Hub
+    repo = str(get_model_dir("trocr"))
 
     logger.info("acquiring model load lock...")
     acquired = acquire_model_lock_with_cancellation(_model_load_lock, should_stop_check)

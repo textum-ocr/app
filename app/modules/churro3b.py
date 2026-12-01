@@ -21,8 +21,8 @@ from app.utils.gpu_resource_manager import (
     cuda_fault_reason, is_cuda_error,
 )
 from app.utils.log_context import set_page_id, reset_page_id
+from app.models.model_registry import get_model_dir
 from app.utils.model_lock import acquire_model_lock_with_cancellation
-from app.utils.resource_path import get_resource_path
 from .postprocessing import apply_language_processing
 from .preprocessing import (
     preprocess_single_image, preprocess_image_folder, preprocess_pdf_file,
@@ -72,7 +72,7 @@ def _load_churro3b_model_and_processor(should_stop_check=None, *, force_cpu=Fals
     if should_stop_check and should_stop_check():
         return None
     environ.setdefault("HF_HUB_DISABLE_PROGRESS_BARS", "1")
-    repo = get_resource_path("resources/models/churro3b/")
+    repo = str(get_model_dir("churro3b"))
     if not acquire_model_lock_with_cancellation(_model_load_lock, should_stop_check):
         return None
     model = processor = device = None
@@ -80,9 +80,8 @@ def _load_churro3b_model_and_processor(should_stop_check=None, *, force_cpu=Fals
     try:
         if not Path(repo).is_dir():
             raise FileNotFoundError(
-                f"Churro model directory is missing: {repo}. "
-                "Run python scripts/fetch_models.py -p resources before launching, "
-                "or select TrOCR in Settings."
+                f"Churro3B model directory is missing: {repo}. "
+                "Please download Churro3B in the Model Hub, or select another handwritten model on Home."
             )
         device, _ = select_model_device("churro3b", force_cpu=force_cpu)
         ensure_device_usable(device)

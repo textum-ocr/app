@@ -48,7 +48,7 @@ class ChurroTests(unittest.TestCase):
         self.pages = [{"page_id": "1.1", "image_path": self.path},
                       {"page_id": "1.2", "image_path": self.path}]
         self.enterContext(patch.object(resources, "_cuda_fault_reason", None))
-        self.enterContext(patch.object(self.churro, "get_resource_path", return_value=self.directory))
+        self.enterContext(patch.object(self.churro, "get_model_dir", return_value=Path(self.directory)))
         self.policy = self.enterContext(patch.object(self.churro, "select_model_device", return_value=("cpu", None)))
         self.model = Mock()
         self.model.generate.return_value = torch.tensor([[9, 8, 1, 2]])
@@ -196,8 +196,8 @@ class ChurroTests(unittest.TestCase):
         self.construct.assert_not_called()
 
     def test_missing_model_resources_fail_clearly_without_download_or_silent_trocr_switch(self):
-        with patch.object(self.churro, "get_resource_path", return_value=self.directory + "/missing"):
-            with self.assertRaisesRegex(FileNotFoundError, "fetch_models.py.*TrOCR"):
+        with patch.object(self.churro, "get_model_dir", return_value=Path(self.directory) / "missing"):
+            with self.assertRaisesRegex(FileNotFoundError, "Model Hub"):
                 self.churro._load_churro3b_model_and_processor()
         self.construct.assert_not_called()
         self.assertTrue(self.churro._model_load_lock.acquire(blocking=False))
@@ -407,7 +407,7 @@ class ChurroTests(unittest.TestCase):
         # Replace setUp mocks with original Auto methods; exercise the real app loader.
         with patch.object(self.churro.AutoModelForImageTextToText, "from_pretrained", new=self.real_model_load), \
              patch.object(self.churro.AutoProcessor, "from_pretrained", new=self.real_processor_load), \
-             patch.object(self.churro, "get_resource_path", return_value=str(checkpoint)):
+             patch.object(self.churro, "get_model_dir", return_value=checkpoint):
             restored_model, restored_processor, device, dtype = self.churro._load_churro3b_model_and_processor()
         self.assertEqual((device, dtype), ("cpu", torch.bfloat16))
         self.assertEqual(restored_processor.image_processor.size["longest_edge"], 2048 * 28 * 28)

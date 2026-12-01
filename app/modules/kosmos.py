@@ -8,7 +8,7 @@ from threading import Lock
 from numbers import Integral
 from math import isfinite
 from contextlib import ExitStack
-from app.utils.resource_path import get_resource_path
+from app.models.model_registry import get_model_dir
 from app.utils.model_lock import acquire_model_lock_with_cancellation
 from app.utils.gpu_resource_manager import (
     select_model_device, report_cuda_fault, ensure_device_usable, safe_cuda_cleanup,
@@ -128,7 +128,7 @@ def _load_kosmos_model_and_processor(should_stop_check=None, *, fallback_callbac
     # reduce noisy progress bars during local shard loading
     environ.setdefault("HF_HUB_DISABLE_PROGRESS_BARS", "1")
 
-    repo = get_resource_path("resources/models/kosmos-2.5/")
+    repo = str(get_model_dir("kosmos-2.5"))
 
     logger.info("acquiring model load lock...")
     acquired = acquire_model_lock_with_cancellation(_model_load_lock, should_stop_check)
