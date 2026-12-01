@@ -1,7 +1,14 @@
 param(
   [switch]$Install,
   [switch]$Build,
-  [switch]$Run
+  [switch]$Run,
+  [switch]$Yes,
+  [string]$Version = '',
+  [string]$Python = '',
+  [int]$Jobs = 0,
+  [switch]$LowMemory,
+  [switch]$CleanBuildDir,
+  [switch]$CleanVenvAfterBuild
 )
 $ErrorActionPreference = 'Stop'
 
@@ -16,10 +23,20 @@ function Write-Log {
   }
 }
 
+function Assert-LastExitCode {
+  param([string]$StepName)
+  if ($LASTEXITCODE -ne 0) {
+    throw "$StepName failed with exit code $LASTEXITCODE"
+  }
+}
+
 ########################################################
 # VERSION used for metadata and artifact naming
 $VERSION = '0.3.0'
 ########################################################
+if (-not [string]::IsNullOrWhiteSpace($Version)) {
+  $VERSION = $Version.Trim()
+}
 
 $root = Split-Path -Parent $MyInvocation.MyCommand.Path
 $venvPath = Join-Path $root '.venv-windows'
@@ -38,12 +55,18 @@ if ($Run) {
 if ($Install) {
   if (-not (Test-Path $venvPath)) {
     Write-Log "creating venv at $venvPath"
-    $py = Get-Command py -ErrorAction SilentlyContinue
-    if ($py) {
-      & $py.Path -3 -m venv $venvPath
+    if (-not [string]::IsNullOrWhiteSpace($Python)) {
+      Write-Log "using explicit python executable: $Python"
+      & $Python -m venv $venvPath
     } else {
-      & python -m venv $venvPath
+      $py = Get-Command py -ErrorAction SilentlyContinue
+      if ($py) {
+        & $py.Path -3 -m venv $venvPath
+      } else {
+        & python -m venv $venvPath
+      }
     }
+    Assert-LastExitCode "python -m venv"
   } else {
     Write-Log "venv already exists, skipping creation"
   }
@@ -54,6 +77,7 @@ if ($Install) {
 
   Write-Log "installing pip 25.0.1"
   & $venvPython -m pip install pip==25.0.1
+  Assert-LastExitCode "pip install pip==25.0.1"
   
   # sync venv to match requirements.txt exactly (installs all packages and removes unwanted ones)
   if (-not (Test-Path $requirements)) {
@@ -63,14 +87,17 @@ if ($Install) {
   
   Write-Log "installing pip-tools"
   & $venvPython -m pip install -q pip-tools
+  Assert-LastExitCode "pip install pip-tools"
   
   Write-Log "syncing venv to requirements.txt..."
   & $venvPython -m piptools sync $requirements
+  Assert-LastExitCode "piptools sync"
   Write-Log "venv synced"
   
   # install windows-specific torch/torchvision from cuda index
   Write-Log "installing pytorch with cuda 12.8 support for windows"
   & $venvPython -m pip install torch==2.8.0 torchvision==0.23.0 --index-url https://download.pytorch.org/whl/cu128
+  Assert-LastExitCode "pip install torch cu128"
   
   Write-Log "dependencies installed successfully" -Color Green
   exit 0
@@ -95,10 +122,14 @@ else:
 if ($Build) {
   # confirm version before proceeding
   Write-Log "Current VERSION: $VERSION" -Color Yellow
-  $confirm = Read-Host "Is this version correct? (y/N)"
-  if ($confirm -ne 'y' -and $confirm -ne 'Y') {
-      Write-Log "Please update the VERSION variable and run the script again." -Color Red
-      exit 1
+  if (-not $Yes) {
+    $confirm = Read-Host "Is this version correct? (y/N)"
+    if ($confirm -ne 'y' -and $confirm -ne 'Y') {
+        Write-Log "Please update the VERSION variable and run the script again." -Color Red
+        exit 1
+    }
+  } else {
+    Write-Log "Non-interactive build confirmed (-Yes)" -Color Yellow
   }
 
   $buildStart = Get-Date
@@ -134,10 +165,13 @@ if ($Build) {
 # just not compiled to C code, it stays as Python bytecode
 #     '--low-memory', # try this if build fails with memory error
 
+  $jobCount = if ($Jobs -gt 0) { $Jobs } else { [System.Environment]::ProcessorCount }
+  Write-Log "using $jobCount parallel build job(s)"
+
   $nuitkaArgs = @(
     'textum.py',
     '--mingw64',
-    "--jobs=$([System.Environment]::ProcessorCount)",
+    "--jobs=$jobCount",
     '--file-description="Textum: handwritten and printed text recognition"',
     '--standalone',
     '--assume-yes-for-downloads',
@@ -170,6 +204,11 @@ if ($Build) {
     "--verbose-output=$verbosePath",
     '--module-parameter=torch-disable-jit=yes'
   )
+
+  if ($LowMemory) {
+    Write-Log "enabling Nuitka --low-memory mode" -Color Yellow
+    $nuitkaArgs += '--low-memory'
+  }
 
   # add basic exclusions
   $basicExclusions = @(
@@ -597,7 +636,23 @@ if ($Build) {
     $nuitkaArgs += "--nofollow-import-to=$exclusion"
   }
   & $venvPython -m nuitka @nuitkaArgs
-  
+  Assert-LastExitCode "nuitka build"
+
+  if ($CleanBuildDir) {
+    $buildDir = Join-Path $distDir 'textum.build'
+    if (Test-Path $buildDir) {
+      Write-Log "removing intermediate Nuitka build directory: $buildDir"
+      Remove-Item -Recurse -Force $buildDir
+    }
+  }
+
+  if ($CleanVenvAfterBuild) {
+    if (Test-Path $venvPath) {
+      Write-Log "removing build venv before archiving: $venvPath"
+      Remove-Item -Recurse -Force $venvPath
+    }
+  }
+
   # create archive of the dist folder
   $distFolder = Join-Path $distDir 'textum.dist'
   if (Test-Path $distFolder) {
@@ -618,7 +673,7 @@ if ($Build) {
     [System.IO.Compression.ZipFile]::CreateFromDirectory($distFolder, $zipPath)
     Write-Log "zip archive created successfully: $zipPath" -Color Green
   } else {
-    Write-Warning "dist folder not found at: $distFolder"
+    throw "dist folder not found at: $distFolder"
   }
   
   $buildEnd = Get-Date

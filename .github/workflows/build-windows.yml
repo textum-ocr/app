@@ -1,0 +1,179 @@
+# Manual Windows standalone Nuitka build workflow
+name: Build Windows
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: 'Version override (leave empty to use VERSION in build_and_run.ps1)'
+        required: false
+        default: ''
+        type: string
+      low_memory:
+        description: 'Pass --low-memory to Nuitka (recommended on 16 GB runners)'
+        required: false
+        default: true
+        type: boolean
+      jobs:
+        description: 'Parallel Nuitka C compilation jobs (2 is safer on 16 GB RAM)'
+        required: false
+        default: '2'
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  build-windows:
+    name: Build Windows standalone archive
+    runs-on: windows-latest
+    timeout-minutes: 180
+    env:
+      PIP_NO_CACHE_DIR: '1'
+      PYTHONUNBUFFERED: '1'
+
+    steps:
+      - name: Free runner disk space
+        shell: pwsh
+        run: |
+          function Show-DiskSpace {
+            param([string]$Label)
+            Write-Host "=== Disk space ($Label) ==="
+            Get-PSDrive -PSProvider FileSystem | Format-Table Name, @{n='UsedGB';e={[math]::Round($_.Used/1GB,2)}}, @{n='FreeGB';e={[math]::Round($_.Free/1GB,2)}} -AutoSize
+          }
+          Show-DiskSpace "before cleanup"
+          $pathsToRemove = @(
+            'C:\Android',
+            'C:\Program Files (x86)\Android',
+            'C:\SeleniumWebDrivers',
+            'C:\hostedtoolcache\windows\CodeQL',
+            'C:\Program Files\Microsoft SDKs\Azure',
+            'C:\Program Files\PostgreSQL',
+            'C:\Program Files\MySQL'
+          )
+          foreach ($path in $pathsToRemove) {
+            if (Test-Path $path) {
+              Write-Host "Removing $path ..."
+              Remove-Item -Recurse -Force -ErrorAction SilentlyContinue $path
+            }
+          }
+          Show-DiskSpace "after cleanup"
+
+      - name: Configure Windows Defender exclusions for Nuitka and Scons
+        shell: pwsh
+        run: |
+          $exclusions = @(
+            "${{ github.workspace }}",
+            "$env:TEMP",
+            "$env:LOCALAPPDATA\Nuitka",
+            "$env:USERPROFILE\AppData\Local\Temp"
+          )
+          foreach ($dir in $exclusions) {
+            try {
+              Add-MpPreference -ExclusionPath $dir -ErrorAction Stop
+              Write-Host "Added Defender exclusion: $dir"
+            } catch {
+              Write-Host "Could not add Defender exclusion for ${dir}: $_"
+            }
+          }
+          try {
+            Set-MpPreference -DisableRealtimeMonitoring $true -ErrorAction Stop
+            Write-Host "Disabled Defender realtime monitoring for build"
+          } catch {
+            Write-Host "Could not disable Defender realtime monitoring: $_"
+          }
+
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.12.10
+        id: setup-python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12.10'
+          architecture: 'x64'
+
+      - name: Ensure Microsoft Visual C++ Redistributable (x64)
+        shell: pwsh
+        run: |
+          $installer = Join-Path $env:TEMP 'vc_redist.x64.exe'
+          Invoke-WebRequest -Uri 'https://aka.ms/vs/16/release/vc_redist.x64.exe' -OutFile $installer
+          $proc = Start-Process -FilePath $installer -ArgumentList '/install', '/quiet', '/norestart' -Wait -PassThru
+          Remove-Item -Force -ErrorAction SilentlyContinue $installer
+          if ($proc.ExitCode -notin @(0, 1638, 3010)) {
+            throw "vc_redist.x64.exe failed with exit code $($proc.ExitCode)"
+          }
+          Write-Host "VC++ Redistributable ready (exit code: $($proc.ExitCode))"
+
+      - name: Install Windows dependencies (standard venv + CUDA 12.8 PyTorch)
+        shell: pwsh
+        env:
+          PYTHON_EXE: ${{ steps.setup-python.outputs.python-path }}
+        run: |
+          & $env:PYTHON_EXE --version
+          .\build_and_run.ps1 -Install -Python $env:PYTHON_EXE
+          Get-PSDrive -PSProvider FileSystem | Format-Table Name, @{n='UsedGB';e={[math]::Round($_.Used/1GB,2)}}, @{n='FreeGB';e={[math]::Round($_.Free/1GB,2)}} -AutoSize
+
+      - name: Run build delivery contract checks
+        shell: pwsh
+        run: |
+          .\.venv-windows\Scripts\python.exe -m unittest discover -s tests -p "test_model_delivery.py" -v
+
+      - name: Build Windows standalone executable with Nuitka
+        shell: pwsh
+        env:
+          INPUT_VERSION: ${{ inputs.version }}
+          INPUT_LOW_MEMORY: ${{ inputs.low_memory }}
+          INPUT_JOBS: ${{ inputs.jobs }}
+        run: |
+          $buildArgs = @{
+            Build = $true
+            Yes = $true
+            CleanBuildDir = $true
+            CleanVenvAfterBuild = $true
+          }
+          if (-not [string]::IsNullOrWhiteSpace($env:INPUT_VERSION)) {
+            $buildArgs['Version'] = $env:INPUT_VERSION
+          }
+          if ($env:INPUT_LOW_MEMORY -eq 'true') {
+            $buildArgs['LowMemory'] = $true
+          }
+          if (-not [string]::IsNullOrWhiteSpace($env:INPUT_JOBS)) {
+            $parsedJobs = 0
+            if ([int]::TryParse($env:INPUT_JOBS, [ref]$parsedJobs) -and $parsedJobs -gt 0) {
+              $buildArgs['Jobs'] = $parsedJobs
+            }
+          }
+          .\build_and_run.ps1 @buildArgs
+
+      - name: Inspect built archive and compute SHA-256
+        shell: pwsh
+        run: |
+          $zips = Get-ChildItem -Path dist -Filter 'textum-dist-windows-*.zip'
+          if (-not $zips) {
+            throw 'No Windows distribution zip found under dist/'
+          }
+          foreach ($zip in $zips) {
+            $sizeGiB = [math]::Round($zip.Length / 1GB, 2)
+            $hash = (Get-FileHash -Path $zip.FullName -Algorithm SHA256).Hash
+            Write-Host "Archive: $($zip.Name) ($sizeGiB GiB)"
+            Write-Host "SHA256:  $hash"
+          }
+
+      - name: Upload Windows distribution archive
+        uses: actions/upload-artifact@v4
+        with:
+          name: textum-windows-dist
+          path: dist/textum-dist-windows-*.zip
+          compression-level: 0
+          if-no-files-found: error
+
+      - name: Upload Nuitka build logs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: textum-windows-nuitka-logs
+          path: |
+            nuitka-report.xml
+            nuitka-verbose.txt
+          if-no-files-found: ignore
