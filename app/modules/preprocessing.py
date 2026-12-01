@@ -818,27 +818,3 @@ def enhance_contrast_for_ocr(image: PIL_Image.Image, method: str = "auto") -> PI
         img_rgb = img_rgb.convert("RGB")
     
     return img_rgb
-
-
-def enhance_contrast_for_ocr_array(image: np.ndarray, method: str = "auto") -> PIL_Image.Image:
-    """
-    enhance contrast for numpy array image (convenience function)
-    
-    Args:
-        image: numpy array (BGR, RGB, or grayscale)
-        method: enhancement method - "auto", "clahe", "autocontrast", or "none"
-        
-    Returns:
-        PIL Image in RGB format with enhanced contrast
-    """
-    # convert numpy array to PIL
-    if len(image.shape) == 3:
-        # assume BGR from cv2 or RGB from other sources
-        # try to detect if it's BGR (most common from cv2)
-        # for safety, just convert to PIL and let PIL handle it
-        img = PIL_Image.fromarray(image)
-    else:
-        img = PIL_Image.fromarray(image, mode='L')
-    
-    # apply enhancement
-    return enhance_contrast_for_ocr(img, method=method)

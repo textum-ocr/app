@@ -7,14 +7,12 @@ from app.models.settings import Settings
 from app.modules.kosmos import run_kosmos_single_image, run_kosmos_image_folder, run_kosmos_pdf
 from app.modules.trocr import run_trocr_single_image, run_trocr_image_folder, run_trocr_pdf
 from app.modules.churro3b import run_churro3b_single_image, run_churro3b_image_folder, run_churro3b_pdf
-from app.utils.file_io import atomic_write_json
 from app.utils.log_context import set_job_id, reset_job_id
 from app.utils.gpu_resource_manager import cpu_fallback_notifications, cuda_fault_reason, report_cuda_fault, ocr_execution_slot
 from app.utils.sound import play_notification_sound
 from app.models.job_result import save_job, build_fresh_page_result, normalize_ocr_diagnostics
 from app.utils.ocr_integrity import count_input_pages, count_generated_pages
 import os
-import json
 import shutil
 from pathlib import Path
 from datetime import datetime

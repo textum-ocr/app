@@ -876,7 +876,6 @@ def run_kosmos_pdf(pdf_path: str, output_dir: str, language: str = "Unset", doub
         results = []
         import gc
         import psutil
-        import os
         process = psutil.Process(getpid())
         
         # track object counts to detect leaks

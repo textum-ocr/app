@@ -195,15 +195,19 @@ class ImagePreviewWidget(CardWidget):
         self.page_combo.setEnabled(True)
         self.page_combo.setPlaceholderText("Select page")
             
+    @staticmethod
+    def _load_image_rgba(path: str) -> np.ndarray:
+        """Open an image file and return its first frame as an RGBA numpy array."""
+        with PIL_Image.open(path) as img:
+            if getattr(img, "is_animated", False):
+                try:
+                    img.seek(0)
+                except Exception:
+                    pass
+            return np.array(img.convert("RGBA"))
+
     def _load_single_image(self) -> None:
-        img = PIL_Image.open(self.input_path)
-        if getattr(img, "is_animated", False):
-            try:
-                img.seek(0)
-            except Exception:
-                pass
-        img = img.convert("RGBA")
-        self.original_image = np.array(img)
+        self.original_image = self._load_image_rgba(self.input_path)
         self._update_preview()
         
     def _load_pdf_pages(self) -> None:
@@ -256,14 +260,7 @@ class ImagePreviewWidget(CardWidget):
         # preload first image only
         if self._folder_image_files:
             try:
-                img = PIL_Image.open(self._folder_image_files[0])
-                if getattr(img, "is_animated", False):
-                    try:
-                        img.seek(0)
-                    except Exception:
-                        pass
-                img = img.convert("RGBA")
-                self.available_pages[0] = np.array(img)
+                self.available_pages[0] = self._load_image_rgba(self._folder_image_files[0])
             except Exception as e:
                 logger.warning(f"Failed to load image {self._folder_image_files[0]}: {e}")
                 
@@ -293,14 +290,7 @@ class ImagePreviewWidget(CardWidget):
                 logger.error(f"Failed to load PDF page {index}: {e}")
         elif self.input_type == "folder" and index < len(self._folder_image_files):
             try:
-                img = PIL_Image.open(self._folder_image_files[index])
-                if getattr(img, "is_animated", False):
-                    try:
-                        img.seek(0)
-                    except Exception:
-                        pass
-                img = img.convert("RGBA")
-                self.available_pages[index] = np.array(img)
+                self.available_pages[index] = self._load_image_rgba(self._folder_image_files[index])
             except Exception as e:
                 logger.error(f"Failed to load image {self._folder_image_files[index]}: {e}")
 

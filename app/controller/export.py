@@ -1,7 +1,6 @@
-import json
 import os
 import re
-from typing import Any, List
+from typing import List
 from PySide6.QtGui import QTextDocument
 from PySide6.QtPrintSupport import QPrinter
 from app.models.job_result import load_job

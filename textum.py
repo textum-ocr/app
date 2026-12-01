@@ -126,7 +126,7 @@ if __name__ == "__main__":
 
     app = QApplication(sys.argv)
     configure_platform_fonts(app)
-    # the qdialogs used for start job dialog, rename, export dialog are not themed, so force light
+    # Force light theme to match Textum's light UI palette and custom card styling.
     setTheme(Theme.LIGHT)
 
     # Prompt and migrate legacy ~/.cache/textum-data on Linux/macOS before initializing Settings.
