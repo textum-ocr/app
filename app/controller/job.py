@@ -1,26 +1,22 @@
 import logging
-from PySide6.QtCore import QObject, QThread, Signal, Slot, QUrl, QTimer
+from PySide6.QtCore import QObject, QThread, Signal, Slot, QTimer
 from torch.cuda import is_available as cuda_is_available
 from app.models.job_db import JobDB
 from app.models.settings import Settings
 from app.modules.kosmos import run_kosmos_single_image, run_kosmos_image_folder, run_kosmos_pdf
 from app.modules.trocr import run_trocr_single_image, run_trocr_image_folder, run_trocr_pdf
 from app.modules.churro3b import run_churro3b_single_image, run_churro3b_image_folder, run_churro3b_pdf
-from app.utils.resource_path import get_resource_path
 from app.utils.file_io import atomic_write_json
 from app.utils.log_context import set_job_id, reset_job_id
 from app.utils.gpu_resource_manager import cpu_fallback_notifications, cuda_fault_reason, report_cuda_fault, ocr_execution_slot
+from app.utils.sound import play_notification_sound
 from app.models.job_result import save_job, build_fresh_page_result, normalize_ocr_diagnostics
 from app.utils.ocr_integrity import count_input_pages, count_generated_pages
 import os
 import json
-import platform
 import shutil
 from pathlib import Path
 from datetime import datetime
-
-if platform.system() == "Windows":
-    import winsound
 
 logger = logging.getLogger("JobController")
 
@@ -311,7 +307,6 @@ class JobController(QObject):
         self._shutting_down = False
         self._cpu_fallback_notices = {}
         self._published_cuda_fault = None
-        self._notification_sound = None
         self._bulk_restart_ids = None
         self._bulk_restart_summary = None
         logger.info("job controller initialized")
@@ -641,29 +636,4 @@ class JobController(QObject):
         """play notification sound when job completes"""
         if not self.settings.enable_notification_sound:
             return
-            
-        try:
-            sound_path = get_resource_path("resources/sfx/mixkit-positive-notification-951.wav")
-
-            # On Windows, avoid QtMultimedia crashes (native DLL) and use winsound.
-            if platform.system() == "Windows":
-                if os.path.exists(sound_path):
-                    winsound.PlaySound(sound_path, winsound.SND_FILENAME | winsound.SND_ASYNC | winsound.SND_NODEFAULT)
-                else:
-                    winsound.MessageBeep()
-                return
-
-            # Non-Windows: keep Qt sound effect with lazy import and full guarding.
-            if self._notification_sound is None:
-                from PySide6.QtMultimedia import QSoundEffect
-
-                self._notification_sound = QSoundEffect()
-                if os.path.exists(sound_path):
-                    self._notification_sound.setSource(QUrl.fromLocalFile(sound_path))
-                else:
-                    self._notification_sound.setSource(QUrl.fromLocalFile(""))
-
-            if self._notification_sound.source().isValid():
-                self._notification_sound.play()
-        except Exception as e:
-            logger.warning(f"Failed to play notification sound: {e}")
+        play_notification_sound()
