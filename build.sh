@@ -27,9 +27,14 @@ time python -m nuitka textum.py \
   --include-package=transformers.models.qwen2_5_vl \
   --include-module=PIL.Image \
   --include-package-data=ultralytics \
+  --include-package-data=certifi \
   --include-distribution-metadata=pillow \
   --include-distribution-metadata=matplotlib \
-  --include-data-dir=./resources/=./resources/ \
+  --include-data-dir=./resources/branding=./resources/branding \
+  --include-data-dir=./resources/fonts=./resources/fonts \
+  --include-data-dir=./resources/sfx=./resources/sfx \
+  --include-data-dir=./resources/words=./resources/words \
+  --include-data-files=./resources/check.txt=./resources/check.txt \
   --assume-yes-for-downloads \
   --report=nuitka-report.xml \
   --verbose-output=nuitka-verbose.txt \
@@ -52,6 +57,7 @@ time python -m nuitka textum.py \
   --nofollow-import-to=fitz.utils \
   --nofollow-import-to=fitz.widget \
   --nofollow-import-to=fitz.xml2text \
+  --nofollow-import-to=hf_xet \
   --nofollow-import-to=huggingface_hub.inference \
   --nofollow-import-to=huggingface_hub.tools \
   --nofollow-import-to=IPython \
