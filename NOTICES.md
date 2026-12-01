@@ -11,8 +11,14 @@ only. The full license text is in the root `LICENSE` file.
   Source: <https://huggingface.co/microsoft/kosmos-2.5>
 - `microsoft/trocr-base-handwritten` — MIT.
   Source: <https://huggingface.co/microsoft/trocr-base-handwritten>
-- `resources/models/trocr/` contains custom TrOCR weights derived from
-  `microsoft/trocr-base-handwritten`.
+- `textum-org/trocr-diaries-poc` (downloaded via Model Hub) contains custom
+  TrOCR weights derived from `microsoft/trocr-base-handwritten`.
+
+### Stanford OVAL / Qwen Models
+
+- `stanford-oval/churro-3B` (downloaded via Model Hub from `textum-org/churro3b`) — `qwen-research` license (Qwen Research License Agreement, inherited from base model `Qwen/Qwen2.5-VL-3B-Instruct`).
+  Source: <https://huggingface.co/stanford-oval/churro-3B>
+  Base model: <https://huggingface.co/Qwen/Qwen2.5-VL-3B-Instruct>
 
 ### Riksarkivet Models
 
@@ -62,7 +68,6 @@ only. The full license text is in the root `LICENSE` file.
 | fonttools                  | 4.60.1      | MIT                                                              | Just van Rossum                                                                                                                                 | http://github.com/fonttools/fonttools                                |
 | fsspec                     | 2025.9.0    | BSD-3-Clause                                                     | UNKNOWN                                                                                                                                         | https://github.com/fsspec/filesystem_spec                            |
 | greenlet                   | 3.2.4       | MIT AND Python-2.0                                               | Alexey Borzenkov                                                                                                                                | https://greenlet.readthedocs.io/                                     |
-| hf-xet                     | 1.1.9       | Apache-2.0                                                       | UNKNOWN                                                                                                                                         | https://github.com/huggingface/xet-core                              |
 | huggingface-hub            | 0.34.4      | Apache Software License                                          | Hugging Face, Inc.                                                                                                                              | https://github.com/huggingface/huggingface_hub                       |
 | idna                       | 3.10        | BSD License                                                      | Kim Davies <kim+pypi@gumleaf.org>                                                                                                               | https://github.com/kjd/idna                                          |
 | imageio                    | 2.37.0      | BSD License                                                      | imageio contributors                                                                                                                            | https://github.com/imageio/imageio                                   |
