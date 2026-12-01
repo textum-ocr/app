@@ -32,7 +32,7 @@ class ModelSpec:
 MODEL_CATALOG: tuple[ModelSpec, ...] = (
     ModelSpec(
         model_id="yolo",
-        display_name="YOLO Layout & Line Segmentation",
+        display_name="YOLO Segmentation",
         repo_id="textum-org/yolo-riksarkivet",
         revision="main",
         category="required",
