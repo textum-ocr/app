@@ -11,7 +11,7 @@ import torch
 from PIL import Image as PIL_Image
 from ultralytics import YOLO
 
-from app.utils.resource_path import get_resource_path
+from app.models.model_registry import get_model_dir
 from app.utils.gpu_resource_manager import (
     select_model_device, report_cuda_fault, ensure_device_usable, is_cuda_error, safe_cuda_cleanup,
 )
@@ -37,10 +37,13 @@ def _get_result_label(names, class_id, prefix):
 def _load_yolo_model(model_name: str, *, fallback_callback=None, force_cpu: bool = False):
     """load yolo model for region or line detection using ultralytics"""
     
-    model_path = get_resource_path(f"resources/models/yolo/{model_name}")
-    
+    model_path = str(get_model_dir("yolo") / model_name)
+
     if not exists(model_path):
-        raise FileNotFoundError(f"model file not found: {model_path}")
+        raise FileNotFoundError(
+            f"YOLO model file not found: {model_path}. "
+            "Please download the YOLO Layout & Line Segmentation model in the Model Hub."
+        )
     
     device, _ = select_model_device("yolo", fallback_callback, force_cpu=force_cpu)
     try:
