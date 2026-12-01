@@ -94,7 +94,17 @@ class ModelRegistryTests(unittest.TestCase):
         self.assertFalse(ok)
         self.assertEqual(title, "Model Not Found")
 
-        # Install trocr required files only -> still missing YOLO.
+        # Install kosmos-2.5 without YOLO -> printed jobs do NOT require YOLO.
+        kosmos_dir = self.tmp / "kosmos-2.5"
+        kosmos_dir.mkdir(parents=True)
+        for rel in registry.get_model_spec("kosmos-2.5").required_files:
+            (kosmos_dir / rel).write_bytes(b"ok")
+        ok, title, msg = registry.validate_job_models("printed", "kosmos-2.5", models_root=self.tmp)
+        self.assertTrue(ok)
+        self.assertIsNone(title)
+        self.assertIsNone(msg)
+
+        # Install trocr required files only -> handwritten still requires YOLO.
         trocr_dir = self.tmp / "trocr"
         trocr_dir.mkdir(parents=True)
         for rel in registry.get_model_spec("trocr").required_files:
@@ -307,6 +317,97 @@ class ModelDownloaderTests(unittest.TestCase):
             settings.enable_download_notification_sound = False
             controller._on_worker_completed("yolo")
             play.assert_called_once()
+
+
+class ModelHubUITests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+        cls.app = QApplication.instance() or QApplication([])
+
+    def setUp(self):
+        self.tmp = Path(self.enterContext(tempfile.TemporaryDirectory(prefix="textum-hub-ui-")))
+        self.settings_path = self.tmp / "settings.json"
+        from app.models.settings import Settings
+        self.enterContext(patch.object(Settings, "_get_settings_path", return_value=self.settings_path))
+
+    def test_model_hub_view_renders_sound_switch_and_all_four_model_cards(self):
+        from app.models.settings import Settings
+        from app.views import model_hub_view
+
+        settings = Settings()
+        controller = downloader.ModelHubController(settings=settings, models_root=self.tmp / "models")
+        with patch.object(model_hub_view.InfoBar, "success"):
+            view = model_hub_view.ModelHubView(model_hub_controller=controller, settings=settings)
+            try:
+                self.assertEqual(set(view.cards.keys()), {"yolo", "kosmos-2.5", "churro3b", "trocr"})
+                self.assertTrue(view.download_sound_switch.isChecked())
+                view.download_sound_switch.setChecked(False)
+                self.assertFalse(Settings().enable_download_notification_sound)
+                self.assertIn(
+                    "Trained on small dataset of german/dutch diaries, does not generalize well",
+                    view.cards["trocr"].desc_label.text(),
+                )
+                kosmos_card = view.cards["kosmos-2.5"]
+                self.assertEqual(kosmos_card.category_badge.height(), 24)
+                self.assertEqual(kosmos_card.status_badge.height(), 24)
+                self.assertEqual(kosmos_card.size_label.text(), "Download Size: ~5.1 GB")
+                self.assertEqual(kosmos_card.size_label.font().pixelSize(), 14)
+                header_widgets = [
+                    kosmos_card.name_row.itemAt(i).widget()
+                    for i in range(kosmos_card.name_row.count())
+                    if kosmos_card.name_row.itemAt(i).widget() is not None
+                ]
+                self.assertEqual(
+                    header_widgets,
+                    [
+                        kosmos_card.name_label,
+                        kosmos_card.size_label,
+                        kosmos_card.category_badge,
+                        kosmos_card.status_badge,
+                    ],
+                )
+                self.assertEqual(kosmos_card.repo_url, "https://huggingface.co/textum-org/kosmos2.5")
+                self.assertNotIn("·", view.storage_summary_label.text())
+                self.assertIn(". Free disk space:", view.storage_summary_label.text())
+            finally:
+                view.close()
+                view.deleteLater()
+
+    def test_home_view_warns_when_unselected_or_missing_and_offers_model_hub(self):
+        from app.models.settings import Settings
+        from app.views import home_view as home_mod
+
+        settings = Settings()
+        controller = downloader.ModelHubController(settings=settings, models_root=self.tmp / "models")
+        opened = []
+
+        with patch.object(home_mod, "validate_installation", return_value=(True, "ok")):
+            view = home_mod.HomeView(
+                model_hub_controller=controller,
+                open_model_hub=lambda: opened.append(True),
+            )
+            try:
+                # Unselected printed model -> warns and opens Model Hub when confirmed.
+                with patch.object(home_mod, "MessageBox") as mock_box, \
+                     patch.object(view, "show_start_job_dialog") as mock_dialog:
+                    mock_box.return_value.exec.return_value = True
+                    view.handle_printed_job()
+                    mock_dialog.assert_not_called()
+                    self.assertIn("No Model Selected", mock_box.call_args.args[0])
+                    self.assertEqual(opened, [True])
+
+                # Select printed model that isn't downloaded -> warns "Model Not Found".
+                settings.selected_printed_model = "kosmos-2.5"
+                with patch.object(home_mod, "MessageBox") as mock_box, \
+                     patch.object(view, "show_start_job_dialog") as mock_dialog:
+                    mock_box.return_value.exec.return_value = False
+                    view.handle_printed_job()
+                    mock_dialog.assert_not_called()
+                    self.assertIn("Model Not Found", mock_box.call_args.args[0])
+            finally:
+                view.close()
+                view.deleteLater()
 
 
 if __name__ == "__main__":

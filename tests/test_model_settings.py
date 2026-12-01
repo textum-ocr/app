@@ -25,6 +25,7 @@ class ModelSettingsTests(unittest.TestCase):
                                      "YOLO_OFFLINE": "true", "HF_HUB_OFFLINE": "1"}):
             cls.app = QApplication.instance() or QApplication([])
             cls.view_module = importlib.import_module("app.views.settings_view")
+            cls.home_module = importlib.import_module("app.views.home_view")
             cls.jobs = importlib.import_module("app.controller.job")
 
     def setUp(self):
@@ -45,18 +46,24 @@ class ModelSettingsTests(unittest.TestCase):
         self.assertEqual(saved["max_concurrent_jobs"], 3)
         self.assertIs(saved["auto_start_jobs"], True)
 
-    def test_legacy_use_churro3b_maps_to_handwritten_model_without_rewriting_preferences(self):
+    def test_legacy_use_churro3b_migrates_to_explicit_model_keys(self):
         before = {"working_directory": self.directory, "max_concurrent_jobs": 7, "use_churro3b": True, "custom": "retained"}
         self.path.write_text(json.dumps(before))
         settings = Settings()
         self.assertEqual(settings.selected_handwritten_model, "churro3b")
+        self.assertIsNone(settings.selected_printed_model)
         self.assertTrue(settings.use_churro3b)
-        self.assertEqual(json.loads(self.path.read_text()), before)
+        saved = json.loads(self.path.read_text())
+        self.assertNotIn("use_churro3b", saved)
+        self.assertEqual(saved["selected_handwritten_model"], "churro3b")
+        self.assertIsNone(saved["selected_printed_model"])
+        self.assertEqual(saved["custom"], "retained")
         self.assertEqual(settings.max_concurrent_jobs, 7)
 
-        before["use_churro3b"] = False
-        self.path.write_text(json.dumps(before))
-        self.assertEqual(Settings().selected_handwritten_model, "trocr")
+        self.path.write_text(json.dumps({"working_directory": self.directory, "use_churro3b": False}))
+        migrated_trocr = Settings()
+        self.assertEqual(migrated_trocr.selected_handwritten_model, "trocr")
+        self.assertNotIn("use_churro3b", json.loads(self.path.read_text()))
 
     def test_selected_models_round_trip_and_generalize_boolean(self):
         settings = Settings()
@@ -78,37 +85,53 @@ class ModelSettingsTests(unittest.TestCase):
         self.assertIsNone(reloaded.selected_printed_model)
         self.assertIsNone(settings.selected_handwritten_model)
 
-    def test_dropdown_shows_saved_model_and_saves_changes(self):
+    def test_model_selectors_moved_out_of_settings_and_into_home_view(self):
         settings = Settings()
-        settings.use_churro3b = False
-        with patch.object(self.view_module.InfoBar, "success"):
-            view = self.view_module.SettingsView()
-            try:
-                self.assertIn("handwritten_model", view.cards)
-                self.assertEqual(view.ocr_model_switch.count(), 2)
-                self.assertEqual(view.ocr_model_switch.currentText(), "TrOCR")
-                view.ocr_model_switch.setCurrentText("Churro3B")
-                self.assertTrue(Settings().use_churro3b)
-                view.ocr_model_switch.setCurrentText("TrOCR")
-                self.assertFalse(Settings().use_churro3b)
-                self.assertIn("Running jobs keep their model", view.ocr_model_switch.toolTip())
-            finally:
-                view.close()
-                view.deleteLater()
+        settings.selected_handwritten_model = "trocr"
+        settings.selected_printed_model = "kosmos-2.5"
 
-    def test_dropdown_missing_key_leaves_preferences_unchanged_on_construction(self):
+        settings_view = self.view_module.SettingsView()
+        try:
+            self.assertNotIn("handwritten_model", settings_view.cards)
+            self.assertFalse(hasattr(settings_view, "_browse_directory"))
+            self.assertEqual(settings_view.open_working_dir_btn.text(), "Open Folder")
+        finally:
+            settings_view.close()
+            settings_view.deleteLater()
+
+        with patch.object(self.home_module, "validate_installation", return_value=(True, "ok")):
+            home_view = self.home_module.HomeView()
+            try:
+                self.assertEqual(home_view.handwritten_model_label.text(), "Model to use")
+                self.assertEqual(home_view.printed_model_label.text(), "Model to use")
+                self.assertEqual(home_view.handwritten_model_combo.currentData(), "trocr")
+                self.assertEqual(home_view.printed_model_combo.currentData(), "kosmos-2.5")
+
+                idx_churro = home_view.handwritten_model_combo.findData("churro3b")
+                home_view.handwritten_model_combo.setCurrentIndex(idx_churro)
+                self.assertEqual(Settings().selected_handwritten_model, "churro3b")
+
+                home_view.printed_model_combo.setCurrentIndex(0)  # No model selected
+                self.assertIsNone(Settings().selected_printed_model)
+            finally:
+                home_view.close()
+                home_view.deleteLater()
+
+    def test_home_selectors_leave_preferences_unchanged_on_construction(self):
         Settings()
         data = json.loads(self.path.read_text())
-        data.pop("selected_handwritten_model", None)
-        data["use_churro3b"] = True
+        data["selected_handwritten_model"] = "churro3b"
+        data["selected_printed_model"] = None
         self.path.write_text(json.dumps(data))
-        view = self.view_module.SettingsView()
-        try:
-            self.assertEqual(view.ocr_model_switch.currentText(), "Churro3B")
-            self.assertEqual(json.loads(self.path.read_text()), data)
-        finally:
-            view.close()
-            view.deleteLater()
+        with patch.object(self.home_module, "validate_installation", return_value=(True, "ok")):
+            home_view = self.home_module.HomeView()
+            try:
+                self.assertEqual(home_view.handwritten_model_combo.currentData(), "churro3b")
+                self.assertIsNone(home_view.printed_model_combo.currentData())
+                self.assertEqual(json.loads(self.path.read_text()), data)
+            finally:
+                home_view.close()
+                home_view.deleteLater()
 
     def test_settings_scrolls_without_compressing_lower_cards(self):
         view = self.view_module.SettingsView()
@@ -120,14 +143,12 @@ class ModelSettingsTests(unittest.TestCase):
             self.assertGreater(scrollbar.maximum(), 0)
             scrollbar.setValue(scrollbar.maximum())
             self.app.processEvents()
-            for name in ("working_directory", "review_help_dialog", "handwritten_model"):
+            for name in ("working_directory", "review_help_dialog"):
                 card = view.cards[name]
                 self.assertGreaterEqual(card.height(), card.minimumSizeHint().height())
                 for label in card.findChildren(self.view_module.BodyLabel):
                     if label.wordWrap():
                         self.assertGreaterEqual(label.height(), label.heightForWidth(label.width()))
-            self.assertTrue(view.scroll_area.viewport().rect().contains(
-                view.ocr_model_switch.mapTo(view.scroll_area.viewport(), view.ocr_model_switch.rect().center())))
         finally:
             view.close()
             view.deleteLater()

@@ -761,6 +761,10 @@ class JobControlView(QWidget):
         if started:
             InfoBar.success(title="Job Started", content=f"Job '{job.name}' started.", position=InfoBarPosition.TOP, parent=self, duration=5000)
         else:
+            failure = getattr(self.job_controller, "last_start_failure_reason", None)
+            if failure and failure[0] != "concurrency_limit":
+                InfoBar.warning(title=failure[0], content=failure[1], position=InfoBarPosition.TOP, duration=7000, parent=self)
+                return
             try:
                 self.settings.reload()
             except Exception:
@@ -797,7 +801,11 @@ class JobControlView(QWidget):
         elif self.job_db.get_job(job_id).status == "running":
             InfoBar.success(title="Job Restarted", content=f"Job '{job.name}' restarted. Previous generated results and edits were discarded.", position=InfoBarPosition.TOP, parent=self, duration=5000)
         else:
-            InfoBar.info(title="Job Pending", content="Previous generated results and edits were discarded. Start the job when a slot is available, or enable automatic starting.", position=InfoBarPosition.TOP, duration=5000, parent=self)
+            failure = getattr(self.job_controller, "last_start_failure_reason", None)
+            if failure and failure[0] != "concurrency_limit":
+                InfoBar.warning(title=failure[0], content=failure[1], position=InfoBarPosition.TOP, duration=7000, parent=self)
+            else:
+                InfoBar.info(title="Job Pending", content="Previous generated results and edits were discarded. Start the job when a slot is available, or enable automatic starting.", position=InfoBarPosition.TOP, duration=5000, parent=self)
 
     def restart_all_cancelled_jobs(self) -> None:
         """Richard's bulk action includes failed jobs, not just visible rows."""
