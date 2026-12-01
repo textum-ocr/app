@@ -14,6 +14,11 @@ on:
         required: false
         default: true
         type: boolean
+      no_lto:
+        description: 'Disable LTO (--lto=no) for faster linking and lower peak RAM'
+        required: false
+        default: true
+        type: boolean
       jobs:
         description: 'Parallel Nuitka C compilation jobs (4 matches public windows-latest vCPUs)'
         required: false
@@ -32,42 +37,51 @@ jobs:
   build-windows:
     name: Build Windows standalone archive
     runs-on: windows-latest
-    timeout-minutes: 180
+    # 360 minutes (6 hours) is the maximum job duration on GitHub-hosted runners
+    timeout-minutes: 360
     env:
       PIP_NO_CACHE_DIR: '1'
       PYTHONUNBUFFERED: '1'
       CCACHE_MAXSIZE: '4G'
 
     steps:
-      - name: Free runner disk space
+      - name: 'Configure D: temp directory, 64 GB SSD pagefile, and Defender exclusions'
         shell: pwsh
         run: |
-          function Show-DiskSpace {
-            param([string]$Label)
-            Write-Host "=== Disk space ($Label) ==="
-            Get-PSDrive -PSProvider FileSystem | Format-Table Name, @{n='UsedGB';e={[math]::Round($_.Used/1GB,2)}}, @{n='FreeGB';e={[math]::Round($_.Free/1GB,2)}} -AutoSize
-          }
-          Show-DiskSpace "before cleanup"
-          $pathsToRemove = @(
-            'C:\Android',
-            'C:\Program Files (x86)\Android',
-            'C:\SeleniumWebDrivers',
-            'C:\hostedtoolcache\windows\CodeQL',
-            'C:\Program Files\Microsoft SDKs\Azure'
-          )
-          foreach ($path in $pathsToRemove) {
-            if (Test-Path $path) {
-              Write-Host "Removing $path ..."
-              cmd /c "rmdir /s /q `"$path`"" 2>$null
+          if (Test-Path 'D:\') {
+            $dTemp = 'D:\temp'
+            New-Item -ItemType Directory -Path $dTemp -Force | Out-Null
+            "TEMP=$dTemp" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+            "TMP=$dTemp" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+            Write-Host "Configured TEMP and TMP on D: ($dTemp)"
+
+            # Expand Windows virtual memory onto the 220 GB D: SSD as OOM safety (no reboot needed)
+            try {
+              $cs = Get-CimInstance -ClassName Win32_ComputerSystem
+              if ($cs.AutomaticManagedPagefile) {
+                Set-CimInstance -InputObject $cs -Property @{ AutomaticManagedPagefile = $false }
+                Write-Host 'Disabled automatic pagefile management'
+              }
+              $dPageFile = Get-CimInstance -ClassName Win32_PageFileSetting -Filter "Name = 'D:\\pagefile.sys'" -ErrorAction SilentlyContinue
+              if ($dPageFile) {
+                Set-CimInstance -InputObject $dPageFile -Property @{ MaximumSize = 65536 }
+                Write-Host 'Expanded existing D:\pagefile.sys maximum size to 64 GB'
+              } else {
+                New-CimInstance -ClassName Win32_PageFileSetting -Property @{
+                  Name = 'D:\pagefile.sys'
+                  InitialSize = 16384
+                  MaximumSize = 65536
+                } | Out-Null
+                Write-Host 'Created D:\pagefile.sys (16 GB initial, 64 GB max)'
+              }
+              Get-CimInstance -ClassName Win32_PageFileUsage | Format-Table Name, AllocatedBaseSize, CurrentUsage, PeakUsage -AutoSize
+            } catch {
+              Write-Host "Could not expand pagefile on D: (continuing with default virtual memory): $_"
             }
           }
-          Show-DiskSpace "after cleanup"
-
-      - name: Configure Windows Defender exclusions for Nuitka and Scons
-        shell: pwsh
-        run: |
           $exclusions = @(
             "${{ github.workspace }}",
+            'D:\temp',
             "$env:TEMP",
             "$env:LOCALAPPDATA\Nuitka",
             "$env:USERPROFILE\AppData\Local\Temp"
@@ -86,6 +100,7 @@ jobs:
           } catch {
             Write-Host "Could not disable Defender realtime monitoring: $_"
           }
+          Get-PSDrive -PSProvider FileSystem | Format-Table Name, @{n='UsedGB';e={[math]::Round($_.Used/1GB,2)}}, @{n='FreeGB';e={[math]::Round($_.Free/1GB,2)}} -AutoSize
 
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -167,6 +182,7 @@ jobs:
         env:
           INPUT_VERSION: ${{ inputs.version }}
           INPUT_LOW_MEMORY: ${{ inputs.low_memory }}
+          INPUT_NO_LTO: ${{ inputs.no_lto }}
           INPUT_JOBS: ${{ inputs.jobs }}
           INPUT_FAST_ZIP: ${{ inputs.fast_zip }}
         run: |
@@ -181,6 +197,9 @@ jobs:
           }
           if ($env:INPUT_LOW_MEMORY -eq 'true') {
             $buildArgs['LowMemory'] = $true
+          }
+          if ($env:INPUT_NO_LTO -eq 'true') {
+            $buildArgs['NoLto'] = $true
           }
           if ($env:INPUT_FAST_ZIP -eq 'true') {
             $buildArgs['FastZip'] = $true
