@@ -80,6 +80,52 @@ class FluentDialogTests(unittest.TestCase):
             host.close()
             host.deleteLater()
 
+    def test_preview_widget_paints_checkerboard_and_preserves_alpha(self) -> None:
+        from app.views.preview_widget import (
+            ImagePreviewWidget,
+            _CHECKER_DARK,
+            _CHECKER_LIGHT,
+            _CHECKER_TILE_SIZE,
+        )
+
+        widget = ImagePreviewWidget()
+        widget.resize(560, 420)
+        try:
+            # Empty state paints both checkerboard tile colors behind the preview frame.
+            empty_grab = widget.image_label.grab().toImage()
+            x_light = _CHECKER_TILE_SIZE * 2 + 3
+            y_tile = _CHECKER_TILE_SIZE * 2 + 3
+            self.assertEqual(empty_grab.pixelColor(x_light, y_tile), _CHECKER_LIGHT)
+            self.assertEqual(
+                empty_grab.pixelColor(x_light + _CHECKER_TILE_SIZE, y_tile),
+                _CHECKER_DARK,
+            )
+
+            # Loading a transparent PNG preserves alpha and lets the checkerboard show through.
+            with TemporaryDirectory() as tmp:
+                png_path = str(Path(tmp) / "transparent.png")
+                rgba = Image.new("RGBA", (120, 80), (0, 0, 0, 0))
+                for x in range(10, 40):
+                    for y in range(10, 40):
+                        rgba.putpixel((x, y), (20, 90, 200, 255))
+                rgba.save(png_path)
+
+                widget.set_input("single_image", png_path)
+                pixmap = widget.image_label.pixmap()
+                self.assertIsNotNone(pixmap)
+                self.assertFalse(pixmap.isNull())
+                self.assertTrue(pixmap.hasAlphaChannel())
+
+                # Rotating preserves valid pixmap and updates rotation angle.
+                widget._rotate_left()
+                self.assertEqual(widget.current_rotation, 90)
+                rotated = widget.image_label.pixmap()
+                self.assertIsNotNone(rotated)
+                self.assertFalse(rotated.isNull())
+        finally:
+            widget.close()
+            widget.deleteLater()
+
 
 if __name__ == "__main__":
     unittest.main()

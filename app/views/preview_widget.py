@@ -1,13 +1,11 @@
 from PySide6.QtWidgets import QWidget, QVBoxLayout, QHBoxLayout, QLabel, QSizePolicy
-from PySide6.QtCore import Qt, QSize, Signal
-from PySide6.QtGui import QPixmap, QImage
+from PySide6.QtCore import Qt, QRectF, QSize, Signal
+from PySide6.QtGui import QBrush, QColor, QImage, QPainter, QPainterPath, QPen, QPixmap
 from qfluentwidgets import (
     CardWidget,
     PushButton,
     ComboBox,
-    StrongBodyLabel,
     CaptionLabel,
-    CaptionLabel
 )
 import cv2
 import numpy as np
@@ -17,7 +15,57 @@ import os
 import logging
 from fitz import open as fitz_open, csRGB as fitz_csRGB
 
+from app.views.card_style import create_card_meta, create_card_title, style_card
+
 logger = logging.getLogger("PreviewWidget")
+
+_CHECKER_TILE_SIZE = 10
+_CHECKER_LIGHT = QColor(255, 255, 255)
+_CHECKER_DARK = QColor(230, 230, 234)
+_PREVIEW_BORDER_COLOR = QColor(0, 0, 0, 28)
+_PREVIEW_RADIUS = 6.0
+
+
+def _build_checker_brush(tile_size: int = _CHECKER_TILE_SIZE) -> QBrush:
+    """Create a tiled checkerboard brush indicating transparency."""
+    tile = QPixmap(tile_size * 2, tile_size * 2)
+    tile.fill(_CHECKER_LIGHT)
+    painter = QPainter(tile)
+    painter.fillRect(tile_size, 0, tile_size, tile_size, _CHECKER_DARK)
+    painter.fillRect(0, tile_size, tile_size, tile_size, _CHECKER_DARK)
+    painter.end()
+    return QBrush(tile)
+
+
+class _CheckeredPreviewLabel(QLabel):
+    """QLabel that paints a transparency checkerboard behind the preview image."""
+
+    def __init__(self, parent=None) -> None:
+        super().__init__(parent)
+        self._checker_brush = _build_checker_brush()
+        self.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.setStyleSheet(
+            "QLabel { background: transparent; border: none; color: rgb(92, 92, 98); }"
+        )
+
+    def paintEvent(self, event) -> None:
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+        rect = QRectF(self.rect()).adjusted(0.5, 0.5, -0.5, -0.5)
+        clip_path = QPainterPath()
+        clip_path.addRoundedRect(rect, _PREVIEW_RADIUS, _PREVIEW_RADIUS)
+        painter.setClipPath(clip_path)
+        painter.fillRect(rect, self._checker_brush)
+        painter.end()
+
+        super().paintEvent(event)
+
+        border_painter = QPainter(self)
+        border_painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+        border_painter.setPen(QPen(_PREVIEW_BORDER_COLOR, 1.0))
+        border_painter.setBrush(Qt.BrushStyle.NoBrush)
+        border_painter.drawRoundedRect(rect, _PREVIEW_RADIUS, _PREVIEW_RADIUS)
+        border_painter.end()
 
 
 class ImagePreviewWidget(CardWidget):
@@ -31,31 +79,36 @@ class ImagePreviewWidget(CardWidget):
         self.input_type = None
         self.input_path = None
         self.original_image = None  # original image as numpy array
-        self.available_pages = []  # for pdf/folder inputs; None entries are not yet loaded
+        self.available_pages = []  # for pdf/folder inputs, None entries are not yet loaded
         self._folder_image_files = []  # file paths for lazy folder loading
         
-        self.setMinimumHeight(400)  # reduced to work better with scroll area
-        self.setMinimumWidth(600)
+        style_card(self)
+        self.setMinimumHeight(400)
         self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding)
         
         self._setup_ui()
         
     def _setup_ui(self) -> None:
         layout = QVBoxLayout(self)
+        layout.setContentsMargins(16, 14, 16, 14)
         layout.setSpacing(10)
         
         # title
-        title_label = StrongBodyLabel("Preview & Orientation", self)
+        title_label = create_card_title("Preview & Orientation", self)
         layout.addWidget(title_label)
 
         # explanatory text
-        explanation_label = CaptionLabel("Your orientation correction will be applied to the whole document. If it contains outliers, please fix them manually before.", self)
+        explanation_label = create_card_meta(
+            "Your orientation correction will be applied to the whole document. If it contains outliers, please fix them manually before.",
+            self,
+        )
         explanation_label.setWordWrap(True)
         layout.addWidget(explanation_label)
 
         # page selection (hidden by default)
         page_layout = QHBoxLayout()
-        self.page_label = CaptionLabel("Select page:", self)
+        page_layout.setContentsMargins(0, 0, 0, 0)
+        self.page_label = create_card_meta("Select page:", self)
         self.page_combo = ComboBox(self)
         self.page_combo.currentIndexChanged.connect(self._on_page_changed)
         self.page_combo.setCursor(Qt.CursorShape.PointingHandCursor)
@@ -69,10 +122,8 @@ class ImagePreviewWidget(CardWidget):
         self.page_widget.hide()
         layout.addWidget(self.page_widget)
         
-        # image preview
-        self.image_label = QLabel(self)
-        self.image_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        self.image_label.setStyleSheet("QLabel { border: 1px solid #e0e0e0; background-color: white; }")
+        # image preview with checkered transparency background
+        self.image_label = _CheckeredPreviewLabel(self)
         self.image_label.setMinimumHeight(300)
         self.image_label.setText("No image selected")
         layout.addWidget(self.image_label)
@@ -151,7 +202,7 @@ class ImagePreviewWidget(CardWidget):
                 img.seek(0)
             except Exception:
                 pass
-        img = img.convert("RGB")
+        img = img.convert("RGBA")
         self.original_image = np.array(img)
         self._update_preview()
         
@@ -211,7 +262,7 @@ class ImagePreviewWidget(CardWidget):
                         img.seek(0)
                     except Exception:
                         pass
-                img = img.convert("RGB")
+                img = img.convert("RGBA")
                 self.available_pages[0] = np.array(img)
             except Exception as e:
                 logger.warning(f"Failed to load image {self._folder_image_files[0]}: {e}")
@@ -248,7 +299,7 @@ class ImagePreviewWidget(CardWidget):
                         img.seek(0)
                     except Exception:
                         pass
-                img = img.convert("RGB")
+                img = img.convert("RGBA")
                 self.available_pages[index] = np.array(img)
             except Exception as e:
                 logger.error(f"Failed to load image {self._folder_image_files[index]}: {e}")
@@ -295,15 +346,24 @@ class ImagePreviewWidget(CardWidget):
             img = cv2.rotate(img, cv2.ROTATE_90_CLOCKWISE)
             
         # convert to QPixmap and scale to fit
+        img = np.ascontiguousarray(img)
         h, w = img.shape[:2]
-        bytes_per_line = 3 * w
-        q_img = QImage(img.data, w, h, bytes_per_line, QImage.Format.Format_RGB888)
-        
+        channels = img.shape[2] if img.ndim == 3 else 1
+        if channels == 4:
+            q_img = QImage(img.data, w, h, 4 * w, QImage.Format.Format_RGBA8888)
+        else:
+            q_img = QImage(img.data, w, h, 3 * w, QImage.Format.Format_RGB888)
+
         # scale to fit preview area while maintaining aspect ratio
-        preview_size = QSize(500, 280)
+        preview_w = max(480, min(620, self.image_label.width() - 16))
+        preview_size = QSize(preview_w, 280)
         pixmap = QPixmap.fromImage(q_img)
-        scaled_pixmap = pixmap.scaled(preview_size, Qt.AspectRatioMode.KeepAspectRatio, Qt.TransformationMode.SmoothTransformation)
-        
+        scaled_pixmap = pixmap.scaled(
+            preview_size,
+            Qt.AspectRatioMode.KeepAspectRatio,
+            Qt.TransformationMode.SmoothTransformation,
+        )
+
         self.image_label.setPixmap(scaled_pixmap)
         
     def _update_rotation_display(self) -> None:
