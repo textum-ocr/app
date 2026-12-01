@@ -8,6 +8,7 @@ param(
   [int]$Jobs = 0,
   [switch]$LowMemory,
   [switch]$NoLto,
+  [switch]$ShowProgress,
   [switch]$CleanBuildDir,
   [switch]$CleanVenvAfterBuild,
   [switch]$FastZip
@@ -286,6 +287,12 @@ if ($Build) {
   if ($NoLto) {
     Write-Log "disabling Nuitka LTO (--lto=no)" -Color Yellow
     $nuitkaArgs += '--lto=no'
+  }
+
+  if ($ShowProgress) {
+    Write-Log "enabling Nuitka progress and memory logging (--show-progress --show-memory)" -Color Yellow
+    $nuitkaArgs += '--show-progress'
+    $nuitkaArgs += '--show-memory'
   }
 
   # add basic exclusions
@@ -773,7 +780,7 @@ if ($Build) {
         if ($sevenZip) {
           Write-Log "using multi-threaded 7z standard DEFLATE zip (-FastZip): $sevenZip"
           $stageContents = Join-Path $stageDist '*'
-          & $sevenZip a -tzip -mm=Deflate -mx=1 -mmt=on $tmpZipPath $stageContents
+          & $sevenZip a -tzip -mm=Deflate -mx=1 -mmt=on -bso1 -bsp0 $tmpZipPath $stageContents
           Assert-LastExitCode "7z zip creation"
         } else {
           Write-Log "7z not found, falling back to .NET fastest zip compression (-FastZip)"
