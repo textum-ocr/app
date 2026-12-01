@@ -159,6 +159,37 @@ class FluentDialogTests(unittest.TestCase):
             host.close()
             host.deleteLater()
 
+    def test_export_format_dialog_uses_fluent_messagebox_base_and_button_order(self) -> None:
+        from app.views.export_dialog import ExportFormatDialog
+
+        host = QWidget()
+        host.resize(1000, 700)
+        try:
+            dlg = ExportFormatDialog(host)
+            self.assertIsInstance(dlg, MessageBoxBase)
+            self.assertEqual(dlg.title_label.text(), "Choose export format")
+            self.assertEqual(self._button_order(dlg), ["Cancel", "Export"])
+            self.assertTrue(dlg.radio_txt.isChecked())
+            self.assertFalse(dlg.include_markers_check.isChecked())
+
+            dlg.radio_docx.setChecked(True)
+            dlg.include_markers_check.setChecked(True)
+            self.assertTrue(dlg.validate())
+            self.assertEqual(dlg.chosen_format, "docx")
+
+            with patch.object(ExportFormatDialog, "exec", return_value=True):
+                result = dlg.get_format_and_markers()
+            self.assertEqual(result, ("docx", True))
+
+            dlg.radio_pdf.setChecked(True)
+            dlg.include_markers_check.setChecked(False)
+            self.assertTrue(dlg.validate())
+            self.assertEqual(dlg.chosen_format, "pdf")
+            dlg.close()
+        finally:
+            host.close()
+            host.deleteLater()
+
 
 if __name__ == "__main__":
     unittest.main()
