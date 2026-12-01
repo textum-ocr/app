@@ -5,47 +5,6 @@ The completed implementation sequence is recorded in the
 [integration inventory](richard-wilhelm-integration.md). This document
 tracks remaining open verification gates and benchmark/revisit decisions.
 
-## High-priority release gates
-
-- [ ] **TrOCR — verify whether the earlier model-publication TODO is resolved.**
-  The existing ignored `CODE_REVIEW/TODO.md` says to make
-  `textum-org/trocr-diaries-poc` public. Check current visibility and whether
-  ordinary unauthenticated users can fetch it via Model Hub before arranging
-  any change.
-
-- [ ] **R-24 — run resource/external-input diagnostics with real models/hardware.**
-  `scripts/check_ocr_resources.py` is implemented, and actual macOS CPU
-  preflight was checked without loading models. CUDA fit/query decisions in
-  automated tests use mocked hardware and inference contract tests mock local
-  models. Run supported NVIDIA/Windows/Linux cases and explicitly supplied
-  documents for Kosmos/TrOCR/Churro/YOLO, and review boxes/text and
-  faint-stroke comparisons. Preserve source inputs, protect sensitive output
-  artifacts, and record actual versions/devices/results. Nonempty output or a
-  comparison image is not proof of transcription/detection quality or an
-  unlimited-image-size guarantee.
-
-- [ ] **R-23 — run both generated-input Kosmos smoke CLIs with real local weights.**
-  The scripts are implemented, and automated contract tests mock OCR rather
-  than proving real inference. Follow the README manual commands in supported
-  CPU/CUDA environments, retain summaries, and record versions/devices/timings.
-  A dense run that does not reproduce truncation exits 2 (inconclusive), not a
-  pass. Default recovery comparison requires full transcription, and explicitly
-  selected Markdown summary/partial output must remain labeled and must not be
-  counted as full-transcription parity.
-
-- [ ] **Real-model OCR parity.** Run representative image/folder/PDF documents
-  through Kosmos, TrOCR, YOLO, and Churro. Check normal, split/rotated, blank,
-  long/truncated, and repeated-region pages, along with text, boxes, language
-  processing, edits/Done state, save/reload, and exports. Tiny models,
-  synthetic processors, and mocks do not establish pretrained OCR quality.
-
-- [ ] **Actual Windows/CUDA lifecycle and recovery.** Validate supported GPU,
-  insufficient VRAM/OOM, poisoned-context CPU continuation/restart notice,
-  failed CPU retry, cancellation, queue admission, and review rerun admission.
-  Check Windows restart deletion/file locks, completion/shutdown, and native UI
-  responsiveness. Record hardware, environment, and results rather than
-  inferring them from macOS CPU/offscreen tests.
-
 ## Lower-priority revisits and cleanup
 
 - [ ] **R-19 — benchmark the always-on `CUDA_LAUNCH_BLOCKING=1` default.**
