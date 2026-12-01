@@ -31,17 +31,23 @@ sadly, we do not have hosting for the compiled binaries yet, because it's quite 
 
 ## setup environment
 
-### linux
-- create a new venv: `python -m venv .venv-linux` with python 3.13
+Install [uv](https://docs.astral.sh/uv/getting-started/installation/) first. We keep standard `python -m venv` virtual environments (not `uv venv`) for Nuitka compatibility, and use `uv pip sync` to install and sync exact dependencies into them.
+
+### linux / macos
+- create a vanilla venv: `python -m venv .venv-linux` (Python 3.12 or 3.13 on Linux, `.venv-macos` on macOS)
 - activate venv: `source .venv-linux/bin/activate`
-- install deps: `pip install -r requirements.txt`
+- sync deps with `uv`: `uv pip sync requirements.txt`
 - download models: `python scripts/fetch_models.py -p resources`
 - run app: `python textum.py` in dev env
 
 ### windows
-for windows a script is provided that handles setup:
-- make sure your system python is 3.12 or override the relevant section in the script.
-- `.\build_and_run.ps1 -Install` to setup venv and install dependencies
+for windows a script is provided that handles setup (requires [uv](https://docs.astral.sh/uv/getting-started/installation/) on `PATH`):
+- make sure Python 3.12 is installed (or pass `-Python <path-to-python312.exe>`).
+- `.\build_and_run.ps1 -Install` to create a vanilla `.venv-windows` and sync dependencies via `uv pip sync`
+- or sync manually into an existing `.venv-windows`:
+  ```powershell
+  uv pip sync --python .\.venv-windows\Scripts\python.exe --extra-index-url https://download.pytorch.org/whl/cu128 --index-strategy unsafe-best-match requirements.txt packaging\windows\requirements-cuda.txt
+  ```
 - `python scripts/fetch_models.py -p resources` to download the required models into `resources/models/`
 - `.\build_and_run.ps1 -Run` to run in dev env
 
@@ -779,7 +785,7 @@ installing ccache can help with build time. consider using the cluster build scr
 - `.github/workflows/scripts/linux/build-ci.sh`: CI Linux build entrypoint (calls `packaging/linux/common.sh`)
 
 ### a note on uv
-using a regular `python -m venv venv` is recommended because the build tool nuitka works best with it. there were some issues with nuitka + uv in the past.
+Create virtual environments with regular `python -m venv` (not `uv venv`) because Nuitka works most reliably with standard Python venvs, then use `uv pip sync` to install and keep dependencies in sync. Install `uv` from https://docs.astral.sh/uv/getting-started/installation/.
 
 ## project structure
 
