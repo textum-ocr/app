@@ -51,6 +51,7 @@ class JobNoticeTests(unittest.TestCase):
                                         reload=Mock())
         self.db = MemoryJobDB()
         self.enterContext(patch.object(self.jobs, "JobDB", return_value=self.db))
+        self.enterContext(patch.object(self.jobs, "validate_job_models", return_value=(True, None, None)))
         self.enterContext(patch.object(self.jobs, "JobWorker", side_effect=ControlledWorker))
         self.enterContext(patch.object(self.jobs, "cuda_is_available", return_value=False))
         self.controller = self.jobs.JobController(self.settings)

@@ -38,7 +38,7 @@ class ControlledWorker(QObject):
     cuda_fault = Signal(str, str)
     finished = Signal()  # Actual QThread exit, distinct from OCR outcome.
 
-    def __init__(self, job_id, *args):
+    def __init__(self, job_id, *args, **kwargs):
         super().__init__()
         self.job_id = job_id
         self.running = False
@@ -73,6 +73,7 @@ class JobSchedulingTests(unittest.TestCase):
                                         reload=Mock())
         self.db = MemoryJobDB()
         self.enterContext(patch.object(self.jobs_module, "JobDB", return_value=self.db))
+        self.enterContext(patch.object(self.jobs_module, "validate_job_models", return_value=(True, None, None)))
         self.construct = self.enterContext(patch.object(self.jobs_module, "JobWorker",
                                                         side_effect=ControlledWorker))
         self.cuda = self.enterContext(patch.object(self.jobs_module, "cuda_is_available",
@@ -308,8 +309,8 @@ class JobSchedulingTests(unittest.TestCase):
                 thread.completed.emit(thread.job_id)
                 gate.wait(timeout=5)
 
-        def construct(job_id, *args):
-            return HeldThread(job_id, *args) if job_id == "a" else ControlledWorker(job_id, *args)
+        def construct(job_id, *args, **kwargs):
+            return HeldThread(job_id, *args, **kwargs) if job_id == "a" else ControlledWorker(job_id, *args, **kwargs)
 
         self.enterContext(patch.object(self.jobs_module, "JobWorker", side_effect=construct))
         self.add("a")

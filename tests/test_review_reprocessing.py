@@ -58,6 +58,7 @@ class ReviewReprocessingTests(unittest.TestCase):
             self.enterContext(patch.object(MacFramelessWindowBase, "setSystemTitleBarButtonVisible"))
         settings = SimpleNamespace(working_directory=self.directory, editor_font_size=12, show_review_help_dialog=False)
         self.enterContext(patch.object(self.review, "Settings", return_value=settings))
+        self.enterContext(patch.object(self.review, "validate_engine_ready", return_value=(True, None, None)))
         self.dialog = self.enterContext(patch.object(self.review, "MessageBox"))
         self.dialog.return_value.exec.return_value = True
         self.view = self.review.JobReviewWindow(self.path, main_language="German", job_type="printed")

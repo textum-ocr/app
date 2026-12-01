@@ -20,6 +20,7 @@ from PySide6.QtCore import Qt, QSize, QRegularExpression, QTimer, QThread, Signa
 import os
 from copy import deepcopy
 from app.models.settings import Settings
+from app.models.model_registry import validate_engine_ready
 from app.models.job_result import load_job, save_job, build_fresh_page_result, line_groups_to_line_map, line_map_to_line_groups, sync_live_line_groups, normalize_ocr_diagnostics
 from app.views.export_dialog import choose_export_path_and_format
 from app.controller.export import export_single_page_data, export_pages_data, convert_review_pages_to_export_data
@@ -852,14 +853,21 @@ class JobReviewWindow(FluentWindow):
         self.save_btn.setEnabled(not locked)
         self.mark_done_btn.setEnabled(not locked)
 
+    def active_reprocess_models(self) -> set[str]:
+        """Return model IDs currently used by an active page reprocess worker."""
+        if self._reprocess_worker is None or not self._reprocess_worker.isRunning():
+            return set()
+        engine = getattr(self._reprocess_worker, "engine", None)
+        return ({engine, "yolo"} if engine else {"yolo"})
+
     def _page_ocr_engine(self, page):
         engine = (page.get("ocr_diagnostics") or {}).get("engine")
         if engine:
             return engine
         job_type = self._job_type or ((self._job or {}).get("ocr_diagnostics") or {}).get("job_type")
         if job_type == "handwritten":
-            return "churro3b" if Settings().use_churro3b else "trocr"
-        return "kosmos-2.5"
+            return getattr(Settings(), "selected_handwritten_model", None)
+        return getattr(Settings(), "selected_printed_model", None) or "kosmos-2.5"
 
     def _treat_current_page_as_text(self):
         if self._reprocess_worker is not None or not self._pages:
@@ -870,6 +878,10 @@ class JobReviewWindow(FluentWindow):
             self._show_reprocess_error("The processed page image could not be found.")
             return
         engine = self._page_ocr_engine(page)
+        ready, fail_title, fail_msg = validate_engine_ready(engine)
+        if not ready:
+            self._show_reprocess_error(f"{fail_title}: {fail_msg}")
+            return
         message = ("If OCR succeeds, it will replace this page's text, including any manual edits, "
                    "and its bounding boxes. It will also clear the page's Done state. "
                    "The editor for this page will be locked until the run finishes. "
