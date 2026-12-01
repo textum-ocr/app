@@ -1,5 +1,5 @@
 import logging
-from PySide6.QtWidgets import QWidget, QVBoxLayout, QHBoxLayout, QFileDialog, QSizePolicy, QFrame, QLayout
+from PySide6.QtWidgets import QWidget, QVBoxLayout, QHBoxLayout, QSizePolicy, QFrame, QLayout
 from PySide6.QtCore import Qt, QUrl
 from PySide6.QtGui import QDesktopServices
 from qfluentwidgets import (
@@ -12,10 +12,10 @@ from qfluentwidgets import (
     SwitchButton,
     StrongBodyLabel,
     BodyLabel,
-    ComboBox,
     ScrollArea,
 )
 from app.models.settings import Settings
+from app.views.card_style import create_card_description, create_card_title, style_card
 from pathlib import Path
 
 
@@ -39,7 +39,8 @@ class SettingsView(QWidget):
         self.scroll_area.setWidget(content)
         layout = QVBoxLayout(content)
         layout.setSizeConstraint(QLayout.SizeConstraint.SetMinimumSize)
-        layout.setSpacing(20)
+        layout.setContentsMargins(20, 16, 20, 20)
+        layout.setSpacing(14)
         
         # card order config
         card_order = [
@@ -52,7 +53,6 @@ class SettingsView(QWidget):
             "divider_advanced",  # divider before advanced options
             "working_directory",
             "review_help_dialog",
-            "handwritten_model",
         ]
         
         # create all cards
@@ -91,88 +91,53 @@ class SettingsView(QWidget):
         # debug logging card
         self.cards["debug_logging"] = self._create_debug_logging_card()
 
-        self.cards["handwritten_model"] = self._create_handwritten_model_card()
-        
         # advanced options divider
         self.cards["divider_advanced"] = self._create_advanced_divider()
     
     def _create_working_directory_card(self) -> CardWidget:
         """create working directory card"""
         card = CardWidget(self)
-        layout = QVBoxLayout(card)
-        layout.setContentsMargins(12, 8, 12, 8)
-        layout.setSpacing(4)
-        
-        # title
-        title_label = StrongBodyLabel("Working Directory", self)
-        layout.addWidget(title_label)
-        
-        # description
-        desc_label = BodyLabel("This is where your jobs and their results will be stored. If you don't know what you're doing, don't change this!\nAfter changing, please restart the app.", self)
-        desc_label.setWordWrap(True)
-        layout.addWidget(desc_label)
-        
-        # directory selection
-        dir_layout = QHBoxLayout()
-        self.dir_edit = LineEdit(self)
-        self.dir_edit.setText(self.settings.working_directory)
-        self.dir_edit.setReadOnly(True)
-        dir_layout.addWidget(self.dir_edit)
-        
-        browse_btn = PushButton("Browse", self)
-        browse_btn.setIcon(FluentIcon.FOLDER)
-        browse_btn.setCursor(Qt.CursorShape.PointingHandCursor)
-        browse_btn.clicked.connect(self._browse_directory)
-        dir_layout.addWidget(browse_btn)
-        
-        layout.addLayout(dir_layout)
-        return card
-
-    def _create_handwritten_model_card(self) -> CardWidget:
-        card = CardWidget(self)
+        style_card(card)
         layout = QHBoxLayout(card)
-        layout.setContentsMargins(12, 8, 12, 8)
+        layout.setContentsMargins(16, 14, 16, 14)
         layout.setSpacing(12)
+
         text_layout = QVBoxLayout()
         text_layout.setContentsMargins(0, 0, 0, 0)
-        text_layout.setSpacing(2)
-        text_layout.addWidget(StrongBodyLabel("Handwritten Model Selection", self))
-        desc = BodyLabel("Choose the model for newly started handwritten jobs. Printed jobs still use Kosmos.", self)
-        desc.setWordWrap(True)
-        text_layout.addWidget(desc)
-        self.ocr_model_switch = ComboBox(self)
-        self.ocr_model_switch.addItems(["Churro3B", "TrOCR"])
-        self.ocr_model_switch.setCurrentText("Churro3B" if self.settings.use_churro3b else "TrOCR")
-        self.ocr_model_switch.setToolTip(
-            "Churro3B is the default and requires resources/models/churro3b/. "
-            "TrOCR uses resources/models/trocr/. Running jobs keep their model; "
-            "queued or restarted handwritten jobs use the selection when started."
-        )
-        self.ocr_model_switch.currentTextChanged.connect(self._on_ocr_model_changed)
-        layout.addLayout(text_layout, 1)
-        layout.addWidget(self.ocr_model_switch)
-        return card
+        text_layout.setSpacing(4)
 
-    def _on_ocr_model_changed(self, model_name: str) -> None:
-        self.settings.use_churro3b = model_name == "Churro3B"
-        InfoBar.success(title="Settings Updated",
-                        content=f"New handwritten jobs will use {model_name}.",
-                        position=InfoBarPosition.TOP, parent=self, duration=5000)
+        title_label = create_card_title("Working Directory", self)
+        desc_label = create_card_description(
+            f"This is where your jobs, results, logs, and downloaded models are stored.\n{self.settings.working_directory}",
+            self,
+        )
+        text_layout.addWidget(title_label)
+        text_layout.addWidget(desc_label)
+
+        self.open_working_dir_btn = PushButton("Open Folder", self)
+        self.open_working_dir_btn.setIcon(FluentIcon.FOLDER)
+        self.open_working_dir_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.open_working_dir_btn.clicked.connect(self._open_working_directory)
+
+        layout.addLayout(text_layout, 1)
+        layout.addWidget(self.open_working_dir_btn, 0, Qt.AlignmentFlag.AlignVCenter)
+        return card
     
     def _create_auto_start_card(self) -> CardWidget:
         """create auto-start jobs card"""
         card = CardWidget(self)
+        style_card(card)
         card.setSizePolicy(QSizePolicy.Preferred, QSizePolicy.Fixed)
         layout = QHBoxLayout(card)
-        layout.setContentsMargins(12, 8, 12, 8)
+        layout.setContentsMargins(16, 14, 16, 14)
         layout.setSpacing(12)
 
         text_layout = QVBoxLayout()
         text_layout.setContentsMargins(0, 0, 0, 0)
-        text_layout.setSpacing(2)
+        text_layout.setSpacing(4)
 
-        title = StrongBodyLabel("Auto-start new jobs", self)
-        desc = BodyLabel("When enabled, newly created jobs will start automatically.", self)
+        title = create_card_title("Auto-start new jobs", self)
+        desc = create_card_description("When enabled, newly created jobs will start automatically.", self)
 
         text_layout.addWidget(title)
         text_layout.addWidget(desc)
@@ -181,24 +146,24 @@ class SettingsView(QWidget):
         self.auto_start_switch.setToolTip("Start jobs automatically after creation")
         self.auto_start_switch.setChecked(self.settings.auto_start_jobs)
         self.auto_start_switch.checkedChanged.connect(self._on_auto_start_changed)
-        layout.addLayout(text_layout)
-        layout.addStretch()
+        layout.addLayout(text_layout, 1)
         layout.addWidget(self.auto_start_switch, 0, Qt.AlignVCenter)
         return card
     
     def _create_max_jobs_card(self) -> CardWidget:
         """create max concurrent jobs card"""
         card = CardWidget(self)
+        style_card(card)
         layout = QHBoxLayout(card)
-        layout.setContentsMargins(12, 8, 12, 8)
+        layout.setContentsMargins(16, 14, 16, 14)
         layout.setSpacing(12)
 
         text_layout = QVBoxLayout()
         text_layout.setContentsMargins(0, 0, 0, 0)
-        text_layout.setSpacing(2)
+        text_layout.setSpacing(4)
 
-        title = StrongBodyLabel("Maximum number of concurrent jobs", self)
-        desc = BodyLabel("Maximum number of jobs allowed to run at the same time. Default is 3.", self)
+        title = create_card_title("Maximum number of concurrent jobs", self)
+        desc = create_card_description("Maximum number of jobs allowed to run at the same time. Default is 3.", self)
         text_layout.addWidget(title)
         text_layout.addWidget(desc)
 
@@ -228,8 +193,7 @@ class SettingsView(QWidget):
 
         apply_btn.clicked.connect(apply_max)
 
-        layout.addLayout(text_layout)
-        layout.addStretch()
+        layout.addLayout(text_layout, 1)
         layout.addWidget(self.max_jobs_edit)
         layout.addWidget(apply_btn)
         return card
@@ -237,16 +201,17 @@ class SettingsView(QWidget):
     def _create_log_card(self) -> CardWidget:
         """create application log card"""
         card = CardWidget(self)
+        style_card(card)
         layout = QHBoxLayout(card)
-        layout.setContentsMargins(12, 8, 12, 8)
+        layout.setContentsMargins(16, 14, 16, 14)
         layout.setSpacing(12)
 
         text_layout = QVBoxLayout()
         text_layout.setContentsMargins(0, 0, 0, 0)
-        text_layout.setSpacing(2)
+        text_layout.setSpacing(4)
 
-        title = StrongBodyLabel("Application Log", self)
-        desc = BodyLabel("Open the log file (log.txt) from the working directory in your default text editor.", self)
+        title = create_card_title("Application Log", self)
+        desc = create_card_description("Open the log file (log.txt) from the working directory in your default text editor.", self)
         text_layout.addWidget(title)
         text_layout.addWidget(desc)
 
@@ -266,24 +231,24 @@ class SettingsView(QWidget):
 
         open_btn.clicked.connect(open_log)
 
-        layout.addLayout(text_layout)
-        layout.addStretch()
+        layout.addLayout(text_layout, 1)
         layout.addWidget(open_btn)
         return card
     
     def _create_help_dialog_card(self) -> CardWidget:
         """create review help dialog card"""
         card = CardWidget(self)
+        style_card(card)
         layout = QHBoxLayout(card)
-        layout.setContentsMargins(12, 8, 12, 8)
+        layout.setContentsMargins(16, 14, 16, 14)
         layout.setSpacing(12)
 
         text_layout = QVBoxLayout()
         text_layout.setContentsMargins(0, 0, 0, 0)
-        text_layout.setSpacing(2)
+        text_layout.setSpacing(4)
 
-        title = StrongBodyLabel("Review Help Dialog", self)
-        desc = BodyLabel("Reset the review help dialog to show again on next review session.", self)
+        title = create_card_title("Review Help Dialog", self)
+        desc = create_card_description("Reset the review help dialog to show again on next review session.", self)
         text_layout.addWidget(title)
         text_layout.addWidget(desc)
 
@@ -303,24 +268,24 @@ class SettingsView(QWidget):
 
         reset_btn.clicked.connect(reset_help_dialog)
 
-        layout.addLayout(text_layout)
-        layout.addStretch()
+        layout.addLayout(text_layout, 1)
         layout.addWidget(reset_btn)
         return card
     
     def _create_notification_sound_card(self) -> CardWidget:
         """create notification sound card"""
         card = CardWidget(self)
+        style_card(card)
         layout = QHBoxLayout(card)
-        layout.setContentsMargins(12, 8, 12, 8)
+        layout.setContentsMargins(16, 14, 16, 14)
         layout.setSpacing(12)
 
         text_layout = QVBoxLayout()
         text_layout.setContentsMargins(0, 0, 0, 0)
-        text_layout.setSpacing(2)
+        text_layout.setSpacing(4)
 
-        title = StrongBodyLabel("Notification Sound", self)
-        desc = BodyLabel("Play a sound when jobs complete successfully.", self)
+        title = create_card_title("Notification Sound", self)
+        desc = create_card_description("Play a sound when jobs complete successfully.", self)
         text_layout.addWidget(title)
         text_layout.addWidget(desc)
 
@@ -329,25 +294,25 @@ class SettingsView(QWidget):
         self.notification_sound_switch.setChecked(self.settings.enable_notification_sound)
         self.notification_sound_switch.checkedChanged.connect(self._on_notification_sound_changed)
 
-        layout.addLayout(text_layout)
-        layout.addStretch()
+        layout.addLayout(text_layout, 1)
         layout.addWidget(self.notification_sound_switch, 0, Qt.AlignVCenter)
         return card
 
     def _create_debug_logging_card(self) -> CardWidget:
         """create debug logging card"""
         card = CardWidget(self)
+        style_card(card)
         card.setSizePolicy(QSizePolicy.Preferred, QSizePolicy.Fixed)
         layout = QHBoxLayout(card)
-        layout.setContentsMargins(12, 8, 12, 8)
+        layout.setContentsMargins(16, 14, 16, 14)
         layout.setSpacing(12)
 
         text_layout = QVBoxLayout()
         text_layout.setContentsMargins(0, 0, 0, 0)
-        text_layout.setSpacing(2)
+        text_layout.setSpacing(4)
 
-        title = StrongBodyLabel("Debug Logging", self)
-        desc = BodyLabel("Enable verbose debug-level logging. Includes per-image memory stats and internal algorithm details.", self)
+        title = create_card_title("Debug Logging", self)
+        desc = create_card_description("Enable verbose debug-level logging. Includes per-image memory stats and internal algorithm details.", self)
 
         text_layout.addWidget(title)
         text_layout.addWidget(desc)
@@ -357,8 +322,7 @@ class SettingsView(QWidget):
         self.debug_logging_switch.setChecked(self.settings.debug_logging)
         self.debug_logging_switch.checkedChanged.connect(self._on_debug_logging_changed)
 
-        layout.addLayout(text_layout)
-        layout.addStretch()
+        layout.addLayout(text_layout, 1)
         layout.addWidget(self.debug_logging_switch, 0, Qt.AlignVCenter)
         return card
 
@@ -382,25 +346,20 @@ class SettingsView(QWidget):
         
         return container
     
-    def _browse_directory(self) -> None:
-        """Open directory browser dialog."""
-        dir_path = QFileDialog.getExistingDirectory(
-            self,
-            "Select Working Directory",
-            self.settings.working_directory
-        )
-        
-        if dir_path:
-            self.settings.working_directory = dir_path
-            self.dir_edit.setText(dir_path)
-            
-            InfoBar.success(
-                title="Settings Updated",
-                content="Working directory has been updated.",
+    def _open_working_directory(self) -> None:
+        """Open the working directory in the system file manager."""
+        dir_path = Path(self.settings.working_directory)
+        try:
+            dir_path.mkdir(parents=True, exist_ok=True)
+            QDesktopServices.openUrl(QUrl.fromLocalFile(str(dir_path)))
+        except Exception as exc:
+            InfoBar.error(
+                title="Open Failed",
+                content=str(exc),
                 position=InfoBarPosition.TOP,
                 parent=self,
-                duration=5000
-            ) 
+                duration=5000,
+            )
 
     def _on_auto_start_changed(self, is_checked: bool) -> None:
         self.settings.auto_start_jobs = is_checked

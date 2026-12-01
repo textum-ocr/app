@@ -6,6 +6,7 @@ from qfluentwidgets import (
     InfoBar,
     InfoBarPosition,
     CardWidget,
+    MessageBox,
     PrimaryPushButton,
     LineEdit,
     ComboBox,
@@ -18,7 +19,13 @@ from PySide6.QtCore import Qt, QSize, QUrl
 from PySide6.QtGui import QFont, QIcon, QDesktopServices
 from pathlib import Path
 from datetime import datetime
+from app.models.model_registry import (
+    get_models_for_job_type,
+    is_model_installed,
+    validate_job_models,
+)
 from app.models.settings import Settings
+from app.views.card_style import create_card_meta, create_card_title, style_card
 from app.views.preview_widget import ImagePreviewWidget
 from app.utils.resource_path import get_resource_path, validate_installation
 
@@ -64,8 +71,10 @@ class StartJobDialog(QDialog):
         
         # Job name section
         name_section = CardWidget(self)
+        style_card(name_section)
         name_layout = QVBoxLayout(name_section)
-        name_label = StrongBodyLabel("Job Name:", self)
+        name_layout.setContentsMargins(16, 14, 16, 14)
+        name_label = create_card_title("Job Name", self)
         name_layout.addWidget(name_label)
         
         self.name_edit = LineEdit(self)
@@ -76,8 +85,10 @@ class StartJobDialog(QDialog):
         
         # Input type section
         input_section = CardWidget(self)
+        style_card(input_section)
         input_layout = QVBoxLayout(input_section)
-        input_label = StrongBodyLabel("Input Type:", self)
+        input_layout.setContentsMargins(16, 14, 16, 14)
+        input_label = create_card_title("Input Type", self)
         input_layout.addWidget(input_label)
         
         # Horizontal buttons for input type
@@ -114,11 +125,13 @@ class StartJobDialog(QDialog):
         
         # Language and options section
         options_section = CardWidget(self)
+        style_card(options_section)
         options_layout = QVBoxLayout(options_section)
+        options_layout.setContentsMargins(16, 14, 16, 14)
         
         # Main language dropdown
         lang_layout = QHBoxLayout()
-        lang_label = StrongBodyLabel("Main Language:", self)
+        lang_label = create_card_title("Main Language", self)
         lang_layout.addWidget(lang_label)
         
         self.language_combo = ComboBox(self)
@@ -130,14 +143,14 @@ class StartJobDialog(QDialog):
         options_layout.addLayout(lang_layout)
         
         # Note about Unset option
-        lang_note_label = CaptionLabel("Using option 'Unset' disables all unknown words recognition and highlighting.", self)
+        lang_note_label = create_card_meta("Using option 'Unset' disables all unknown words recognition and highlighting.", self)
         options_layout.addWidget(lang_note_label)
         
         options_layout.addSpacing(20)
 
         # Double pages toggle
         double_layout = QHBoxLayout()
-        double_label = StrongBodyLabel("Scan consists of double pages:", self)
+        double_label = create_card_title("Scan consists of double pages", self)
         self.double_pages_switch = SwitchButton(self)
         self.double_pages_switch.checkedChanged.connect(self.on_double_pages_changed)
         double_layout.addWidget(double_label)
@@ -146,7 +159,7 @@ class StartJobDialog(QDialog):
         options_layout.addLayout(double_layout)
         
         # Note about double pages option
-        pages_note_label3 = CaptionLabel("Input files must be consistent. Do not mix single-page and double-page scans within the same file.\nThe automatic splitting may fail if:\n - The binding seam is not clearly visible.\n - The page contains vertical lines or other patterns that could resemble a binding seam.\nIf a page is not split correctly, please split it manually.", self)
+        pages_note_label3 = create_card_meta("Input files must be consistent. Do not mix single-page and double-page scans within the same file.\nThe automatic splitting may fail if:\n - The binding seam is not clearly visible.\n - The page contains vertical lines or other patterns that could resemble a binding seam.\nIf a page is not split correctly, please split it manually.", self)
         options_layout.addWidget(pages_note_label3)
         
         content_layout.addWidget(options_section)
@@ -252,12 +265,20 @@ class StartJobDialog(QDialog):
 
 
 class HomeView(QWidget):
-    def __init__(self, job_control_view=None, job_controller=None) -> None:
+    def __init__(
+        self,
+        job_control_view=None,
+        job_controller=None,
+        model_hub_controller=None,
+        open_model_hub=None,
+    ) -> None:
         super().__init__()
         self.setObjectName("homeView")
         self.setStyleSheet("#homeView { background-color: transparent; }")
         self.job_control_view = job_control_view
         self.job_controller = job_controller
+        self.model_hub_controller = model_hub_controller
+        self._open_model_hub = open_model_hub
         self.settings = Settings()
 
         main_layout = QVBoxLayout(self)
@@ -284,7 +305,7 @@ class HomeView(QWidget):
         self.handwritten_button.setFixedSize(320, 96)
         self.printed_button.setFixedSize(320, 96)
         font = QFont(self.handwritten_button.font())
-        font.setPointSize(12)
+        font.setPixelSize(16)
         self.handwritten_button.setFont(font)
         self.printed_button.setFont(font)
 
@@ -299,9 +320,60 @@ class HomeView(QWidget):
 
         main_layout.addSpacing(40)
         main_layout.addLayout(button_layout)
+
+        # centered "Model to use" selectors directly below Start buttons
+        main_layout.addSpacing(18)
+        selectors_layout = QHBoxLayout()
+        selectors_layout.addStretch()
+
+        handwritten_selector_box = QWidget(self)
+        handwritten_selector_box.setFixedWidth(320)
+        handwritten_selector_layout = QVBoxLayout(handwritten_selector_box)
+        handwritten_selector_layout.setContentsMargins(0, 0, 0, 0)
+        handwritten_selector_layout.setSpacing(6)
+        self.handwritten_model_label = StrongBodyLabel("Model to use", handwritten_selector_box)
+        self.handwritten_model_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.handwritten_model_combo = ComboBox(handwritten_selector_box)
+        self.handwritten_model_combo.setFixedWidth(260)
+        self.handwritten_model_combo.setToolTip(
+            "Model to use for newly started handwritten jobs. Download models in Model Hub."
+        )
+        handwritten_selector_layout.addWidget(self.handwritten_model_label, alignment=Qt.AlignmentFlag.AlignCenter)
+        handwritten_selector_layout.addWidget(self.handwritten_model_combo, alignment=Qt.AlignmentFlag.AlignCenter)
+
+        printed_selector_box = QWidget(self)
+        printed_selector_box.setFixedWidth(320)
+        printed_selector_layout = QVBoxLayout(printed_selector_box)
+        printed_selector_layout.setContentsMargins(0, 0, 0, 0)
+        printed_selector_layout.setSpacing(6)
+        self.printed_model_label = StrongBodyLabel("Model to use", printed_selector_box)
+        self.printed_model_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.printed_model_combo = ComboBox(printed_selector_box)
+        self.printed_model_combo.setFixedWidth(260)
+        self.printed_model_combo.setToolTip(
+            "Model to use for newly started printed jobs. Download models in Model Hub."
+        )
+        printed_selector_layout.addWidget(self.printed_model_label, alignment=Qt.AlignmentFlag.AlignCenter)
+        printed_selector_layout.addWidget(self.printed_model_combo, alignment=Qt.AlignmentFlag.AlignCenter)
+
+        selectors_layout.addWidget(handwritten_selector_box)
+        selectors_layout.addSpacing(60)
+        selectors_layout.addWidget(printed_selector_box)
+        selectors_layout.addStretch()
+        main_layout.addLayout(selectors_layout)
+
+        self.refresh_model_selectors()
+        self.handwritten_model_combo.currentIndexChanged.connect(
+            lambda _idx: self._on_model_selection_changed("handwritten")
+        )
+        self.printed_model_combo.currentIndexChanged.connect(
+            lambda _idx: self._on_model_selection_changed("printed")
+        )
+        if self.model_hub_controller is not None:
+            self.model_hub_controller.models_changed.connect(self.refresh_model_selectors)
         
-        # add documentation button below start buttons
-        main_layout.addSpacing(40)
+        # add documentation button below model selectors
+        main_layout.addSpacing(32)
         
         doc_button_layout = QHBoxLayout()
         self.doc_button = PushButton("Open documentation", self)
@@ -381,7 +453,71 @@ class HomeView(QWidget):
         
         return None
 
+    def _models_root(self) -> Path | None:
+        if self.model_hub_controller is not None:
+            return self.model_hub_controller.get_models_root()
+        return None
+
+    def _populate_combo(self, combo: ComboBox, job_type: str, selected_id: str | None) -> None:
+        models_root = self._models_root()
+        was_blocked = combo.blockSignals(True)
+        try:
+            combo.clear()
+            combo.addItem("No model selected", userData=None)
+            for spec in get_models_for_job_type(job_type):
+                installed = is_model_installed(spec.model_id, models_root=models_root)
+                label = spec.display_name if installed else f"{spec.display_name} (not downloaded)"
+                combo.addItem(label, userData=spec.model_id)
+
+            target_idx = combo.findData(selected_id) if selected_id else 0
+            combo.setCurrentIndex(target_idx if target_idx >= 0 else 0)
+        finally:
+            combo.blockSignals(was_blocked)
+
+    def refresh_model_selectors(self) -> None:
+        """Reload model dropdowns and installation labels without mutating settings."""
+        try:
+            self.settings.reload()
+        except Exception:
+            pass
+        self._populate_combo(self.handwritten_model_combo, "handwritten", self.settings.selected_handwritten_model)
+        self._populate_combo(self.printed_model_combo, "printed", self.settings.selected_printed_model)
+
+    def _on_model_selection_changed(self, job_type: str) -> None:
+        combo = self.handwritten_model_combo if job_type == "handwritten" else self.printed_model_combo
+        model_id = combo.currentData()
+        self.settings.set_selected_model(job_type, model_id)
+
+    def _ensure_model_ready_for_job(self, job_type: str) -> bool:
+        """Validate model selection, model installation, and YOLO before starting a job."""
+        try:
+            self.settings.reload()
+        except Exception:
+            pass
+        selected = self.settings.get_selected_model(job_type)
+        ready, title, message = validate_job_models(job_type, selected, models_root=self._models_root())
+        if ready:
+            return True
+
+        box = MessageBox(title or "Model Unavailable", message or "Please select and download a model.", self)
+        if self._open_model_hub is not None:
+            box.yesButton.setText("Open Model Hub")
+            box.cancelButton.setText("Close")
+            if box.exec():
+                self._open_model_hub()
+        else:
+            box.yesButton.setText("OK")
+            box.cancelButton.hide()
+            box.exec()
+        return False
+
+    def showEvent(self, event) -> None:
+        super().showEvent(event)
+        self.refresh_model_selectors()
+
     def handle_printed_job(self) -> None:
+        if not self._ensure_model_ready_for_job("printed"):
+            return
         result = self.show_start_job_dialog("printed")
         if not result:
             return
@@ -407,17 +543,27 @@ class HomeView(QWidget):
                         duration=5000
                     )
                 else:
-                    try:
-                        self.settings.reload()
-                    except Exception:
-                        pass
-                    InfoBar.info(
-                        title="Maximum number of concurrent jobs reached",
-                        content=f"You can manually start the job later from the Jobs tab.",
-                        position=InfoBarPosition.TOP,
-                        duration=5000,
-                        parent=self
-                    )
+                    failure = getattr(self.job_controller, "last_start_failure_reason", None)
+                    if failure and failure[0] != "concurrency_limit":
+                        InfoBar.warning(
+                            title=failure[0],
+                            content=failure[1],
+                            position=InfoBarPosition.TOP,
+                            duration=7000,
+                            parent=self,
+                        )
+                    else:
+                        try:
+                            self.settings.reload()
+                        except Exception:
+                            pass
+                        InfoBar.info(
+                            title="Maximum number of concurrent jobs reached",
+                            content="You can manually start the job later from the Jobs tab.",
+                            position=InfoBarPosition.TOP,
+                            duration=5000,
+                            parent=self
+                        )
             else:
                 InfoBar.info(
                     title="Job Created",
@@ -428,6 +574,8 @@ class HomeView(QWidget):
                 )
 
     def handle_handwritten_job(self) -> None:
+        if not self._ensure_model_ready_for_job("handwritten"):
+            return
         result = self.show_start_job_dialog("handwritten")
         if not result:
             return
@@ -453,17 +601,27 @@ class HomeView(QWidget):
                         duration=5000
                     )
                 else:
-                    try:
-                        self.settings.reload()
-                    except Exception:
-                        pass
-                    InfoBar.info(
-                        title="Maximum number of concurrent jobs reached",
-                        content=f"You can manually start the job later from the Jobs tab.",
-                        position=InfoBarPosition.TOP,
-                        duration=5000,
-                        parent=self
-                    )
+                    failure = getattr(self.job_controller, "last_start_failure_reason", None)
+                    if failure and failure[0] != "concurrency_limit":
+                        InfoBar.warning(
+                            title=failure[0],
+                            content=failure[1],
+                            position=InfoBarPosition.TOP,
+                            duration=7000,
+                            parent=self,
+                        )
+                    else:
+                        try:
+                            self.settings.reload()
+                        except Exception:
+                            pass
+                        InfoBar.info(
+                            title="Maximum number of concurrent jobs reached",
+                            content="You can manually start the job later from the Jobs tab.",
+                            position=InfoBarPosition.TOP,
+                            duration=5000,
+                            parent=self
+                        )
             else:
                 InfoBar.info(
                     title="Job Created",
