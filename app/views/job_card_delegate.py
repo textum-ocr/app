@@ -7,6 +7,7 @@ from qfluentwidgets import FluentIcon, ListItemDelegate, isDarkTheme, themeColor
 from qfluentwidgets.common.font import getFont
 
 from app.models.job_db import JobSummary
+from app.views.card_style import CARD_BODY_PIXEL_SIZE, CARD_TITLE_PIXEL_SIZE
 from app.views.job_list_model import JobListModel
 
 class JobCardDelegate(ListItemDelegate):
@@ -46,8 +47,7 @@ class JobCardDelegate(ListItemDelegate):
         card = self._card_rect(QRect(0, 0, max(width, 100), 200))
         left = card.left() + self._CARD_PADDING
         right = card.right() - self._CARD_PADDING
-        title_font = QFont(option.font)
-        title_font.setPointSize(title_font.pointSize() + 2)
+        title_font = getFont(CARD_TITLE_PIXEL_SIZE, QFont.Weight.Normal)
         meta_font = self._body_font(option.font)
         sized_option = QStyleOptionViewItem(option)
         sized_option.rect = QRect(0, 0, max(width, 100), 200)
@@ -409,10 +409,8 @@ class JobCardDelegate(ListItemDelegate):
         icon_to_draw.paint(painter, rect)
 
     def _body_font(self, base_font: QFont) -> QFont:
-        """Return the slightly larger font used for card body text."""
-        font = QFont(base_font)
-        font.setPointSize(max(10, font.pointSize() + 1))
-        return font
+        """Return the pixel-sized font used for card body text across platforms."""
+        return getFont(CARD_BODY_PIXEL_SIZE, QFont.Weight.Normal)
 
     def _update_action_cursor(self, pos, option, job: JobSummary) -> None:
         """Set a pointing cursor while hovering actionable button regions."""
