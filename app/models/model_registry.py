@@ -33,18 +33,18 @@ MODEL_CATALOG: tuple[ModelSpec, ...] = (
     ModelSpec(
         model_id="yolo",
         display_name="YOLO Segmentation",
-        repo_id="textum-org/yolo-riksarkivet",
+        repo_id="textum-org/yolo-riksarkivet-onnx",
         revision="main",
         category="required",
         category_label="Required for Handwritten",
-        approx_size_bytes=233 * 1024 * 1024,
-        size_label="~233 MB",
+        approx_size_bytes=456 * 1024 * 1024,
+        size_label="~456 MB",
         description=(
             "Finds text regions and individual lines on scanned pages. Required for all "
             "handwritten models (Churro3B and TrOCR). Not required for printed jobs (Kosmos-2.5), "
             "though if installed it also helps detect and skip blank pages automatically."
         ),
-        required_files=("yolov9-regions.pt", "yolov9-lines.pt"),
+        required_files=("yolov9-regions.onnx", "yolov9-lines.onnx"),
     ),
     ModelSpec(
         model_id="kosmos-2.5",
