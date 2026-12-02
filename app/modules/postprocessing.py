@@ -193,12 +193,17 @@ def fix_yolo_line_bboxes(lines: List[Dict[str, Any]], y_tolerance: int = 5, over
     filtered_lines = []
     for i, line in enumerate(lines):
         is_redundant = False
-        bbox_i = line["bbox"]
+        bbox_i = tuple(line["bbox"])
         
         for j, other_line in enumerate(lines):
             if i == j:
                 continue
-            bbox_j = other_line["bbox"]
+            bbox_j = tuple(other_line["bbox"])
+
+            if bbox_i == bbox_j:
+                # Keep the highest-confidence duplicate, breaking ties by input order.
+                if (line.get("confidence", 0), -i) >= (other_line.get("confidence", 0), -j):
+                    continue
             
             # if line i is a subset of line j, mark it as redundant
             if is_subset(bbox_i, bbox_j):
@@ -323,12 +328,14 @@ def load_language_corpus(language: str) -> Set[str]:
         return set()
 
 
+_WORD_PATTERN = re.compile(r"\b\w+(?:'\w+)?\b")
+
+
 def extract_words_from_text(text: str) -> List[str]:
     """Extract words from text, handling punctuation and special cases"""
     # Split on whitespace and punctuation, but keep contractions together
     # Keep original case - we'll lowercase for corpus checking later
-    words = re.findall(r"\b\w+(?:'\w+)?\b", text)
-    return words
+    return _WORD_PATTERN.findall(text)
 
 
 def mark_unknown_words(lines_text: List[str], language: str) -> List[str]:
@@ -341,44 +348,30 @@ def mark_unknown_words(lines_text: List[str], language: str) -> List[str]:
         return lines_text
     
     marked_lines = []
-    
-    # Track previous line state for hyphenation handling
-    prev_line: str = ""
-    prev_words: List[str] = []
-    prev_line_ended_with_hyphen: bool = False
+    continues_previous = False
 
-    for line in lines_text:
-        words = extract_words_from_text(line)
-        marked_line = line
-        
-        # If the previous line ended with a hyphen, try to reconstruct a split word
-        hyphenation_candidate_valid = False
-        if prev_line_ended_with_hyphen and prev_words and words:
-            candidate = (prev_words[-1] + words[0]).lower()
-            if candidate in corpus:
-                hyphenation_candidate_valid = True
+    for line_index, line in enumerate(lines_text):
+        words = list(_WORD_PATTERN.finditer(line))
+        continues_on_next = False
+        if words and line.rstrip().endswith("-") and line_index + 1 < len(lines_text):
+            next_word = _WORD_PATTERN.search(lines_text[line_index + 1])
+            if next_word:
+                candidate = (words[-1].group() + next_word.group()).lower()
+                continues_on_next = candidate in corpus
 
-        # Process words in reverse order to avoid position shifts
-        for word in reversed(words):
-            # Skip marking the first word if hyphenation formed a valid candidate
-            if hyphenation_candidate_valid and word == words[0]:
+        parts = []
+        end = 0
+        for index, match in enumerate(words):
+            if (continues_previous and index == 0) or (continues_on_next and index == len(words) - 1):
                 continue
+            word = match.group()
             if word.lower() not in corpus:
-                # Find and replace the word in the original text (preserving case)
-                # Use word boundaries to avoid partial matches
-                pattern = r'\b' + re.escape(word) + r'\b'
-                marked_line = re.sub(pattern, f"=={word}==", marked_line, flags=re.IGNORECASE)
+                parts.extend((line[end:match.start()], f"=={word}=="))
+                end = match.end()
         
-        marked_lines.append(marked_line)
-
-        # Update previous line state for the next iteration
-        prev_line = line
-        prev_line_ended_with_hyphen = prev_line.rstrip().endswith('-')
-        if prev_line_ended_with_hyphen:
-            cleaned_prev_line = prev_line.rstrip().rstrip('-')
-            prev_words = extract_words_from_text(cleaned_prev_line)
-        else:
-            prev_words = extract_words_from_text(prev_line)
+        parts.append(line[end:])
+        marked_lines.append("".join(parts))
+        continues_previous = continues_on_next
 
     return marked_lines
 
