@@ -18,8 +18,16 @@ from app.models.job_result import normalize_ocr_diagnostics, load_job
 
 
 def detection(boxes):
-    return [SimpleNamespace(boxes=SimpleNamespace(xyxy=torch.tensor(boxes, dtype=torch.float32).reshape(-1, 4),
-        conf=torch.full((len(boxes),), 0.9), cls=torch.ones(len(boxes))), names={1: "text"}, masks=None)]
+    from app.modules.yolo_segmentation import OnnxDetectionResult
+    box_array = np.asarray(boxes, dtype=np.float32).reshape(-1, 4)
+    return OnnxDetectionResult(
+        boxes=box_array,
+        confidences=np.full((len(box_array),), 0.9, dtype=np.float32),
+        class_ids=np.ones((len(box_array),), dtype=np.int64),
+        names={1: "text"},
+        polygons=None,
+        masks=None,
+    )
 
 
 class PrintedScreeningTests(unittest.TestCase):
@@ -44,9 +52,8 @@ class PrintedScreeningTests(unittest.TestCase):
         self.cache = self.enterContext(patch.object(torch.cuda, "empty_cache"))
         self.enterContext(patch.object(self.yolo, "exists", return_value=True))
         self.model = Mock(device="cpu", names={1: "text"})
-        self.model.to.side_effect = lambda device: setattr(self.model, "device", device) or self.model
         self.model.return_value = detection([[1, 2, 25, 26]])
-        self.constructor = self.enterContext(patch.object(self.yolo, "YOLO", return_value=self.model))
+        self.constructor = self.enterContext(patch.object(self.yolo, "YoloOnnxDetector", return_value=self.model))
 
     def screen(self, **kwargs):
         return self.yolo.detect_text_regions_from_path_yolo(self.path, **kwargs)
@@ -60,11 +67,7 @@ class PrintedScreeningTests(unittest.TestCase):
         self.assertEqual(details["max_region_area_ratio"], 0.0025)
         self.assertEqual(details["regions"][0]["label"], "text")
         self.assertEqual(self.model.call_args.kwargs["conf"], 0.5)
-        self.assertEqual(self.model.call_args.kwargs["device"], "cpu")
-        self.assertIs(self.model.call_args.kwargs["half"], False)
-        self.model.float.assert_called_once()
-        self.model.to.assert_called_once_with("cpu")
-        np.testing.assert_array_equal(self.model.call_args.args[0][0, 0], [56, 34, 12])
+        np.testing.assert_array_equal(self.model.call_args.args[0][0, 0], [12, 34, 56])
         callback.assert_not_called()
         for operation in (self.available, self.memory, self.cache):
             operation.assert_not_called()
@@ -95,13 +98,12 @@ class PrintedScreeningTests(unittest.TestCase):
         self.assertAlmostEqual(details["total_region_area_ratio"], (576 + 36 + 576) / (480 * 480))
 
     def test_detector_failure_is_not_misclassified_as_blank(self):
-        for error in (ValueError("prediction failed"), RuntimeError("CUDA error: device-side assert triggered")):
+        for error in (ValueError("prediction failed"), RuntimeError("ONNX runtime session error")):
             self.model.side_effect = error
             details = self.screen()
             self.assertFalse(details["should_skip"])
             self.assertEqual(details["reason_code"], "screening_failed")
             self.assertIn(str(error), details["message"])
-        self.assertIsNotNone(resources.cuda_fault_reason())
         self.cache.assert_not_called()
 
     def test_missing_weights_unreadable_image_invalid_geometry_allow_ocr(self):

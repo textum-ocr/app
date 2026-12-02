@@ -31,7 +31,7 @@ class ModelDeliveryTests(unittest.TestCase):
             expected = [
                 ("trocr-diaries-poc", "trocr"),
                 ("kosmos2.5", "kosmos-2.5"),
-                ("yolo-riksarkivet", "yolo"),
+                ("yolo-riksarkivet-onnx", "yolo"),
                 ("churro3b", "churro3b"),
             ]
             self.assertEqual(len(download.call_args_list), len(expected))
@@ -89,6 +89,7 @@ class ModelDeliveryTests(unittest.TestCase):
         self.assertIn("--include-data-files=./resources/check.txt=./resources/check.txt", common_args)
         self.assertNotIn("--include-package-data=certifi", common_args)
         self.assertNotIn("--include-package-data=ultralytics", common_args)
+        self.assertNotIn("--include-distribution-metadata=matplotlib", common_args)
         self.assertIn("hf_xet", exclusions)
         self.assertIn("qwen3", excluded_models)
         self.assertIn("resources/check.txt", required_resources)

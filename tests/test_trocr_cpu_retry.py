@@ -511,38 +511,42 @@ class TrOCRPageLifetimeTests(unittest.TestCase):
             self.assertEqual(result[0]["ocr_diagnostics"]["recovery_events"][0]["device"], "cpu")
             self.assertEqual(result[0]["original_annotated"][0]["text"], "raw text")
 
-    def test_actual_yolo_both_detector_faults_reload_full_cpu_pipeline(self):
+    def test_actual_yolo_onnx_runs_on_cpu_across_trocr_cuda_retry(self):
         from test_yolo_cpu_retry import detection
         yolo = importlib.import_module("app.modules.yolo_segmentation")
-        for failing_detector in ("regions", "lines"):
-            loaded = []
-            class Detector:
-                device = "cpu"
-                def __init__(self, path):
-                    self.name = "regions" if "regions" in path else "lines"
-                def float(self):
-                    return self
-                def to(self, device):
-                    self.device = device
-                    loaded.append((self.name, device))
-                    return self
-                def __call__(self, *args, **kwargs):
-                    if self.device == "cuda" and self.name == failing_detector:
-                        raise RuntimeError("CUDA out of memory")
-                    return detection((0, 0, 12, 8) if self.name == "regions" else (1, 2, 10, 7))
-            with patch.object(self.trocr, "segment_lines_from_path_yolo", new=yolo.segment_lines_from_path_yolo), \
-                 patch.object(yolo, "YOLO", new=Detector), patch.object(yolo, "exists", return_value=True), \
-                 patch.object(resources.torch.cuda, "is_available", return_value=True), \
-                 patch.object(resources.torch.cuda, "get_device_capability", return_value=(8, 6)), \
-                 patch.object(resources.torch.cuda, "get_arch_list", return_value=["sm_86"]), \
-                 patch.object(resources.torch.cuda, "mem_get_info", return_value=(10 * 1024**3, 20 * 1024**3)), \
-                 patch.object(resources.torch.cuda, "empty_cache"):
-                result = self.process()
-            self.assertEqual(loaded, [("regions", "cuda"), ("lines", "cuda"),
-                                      ("regions", "cpu"), ("lines", "cpu"),
-                                      ("regions", "cpu"), ("lines", "cpu")])
-            self.assertEqual(result[0]["line_map"], [0])
-            self.assertEqual(result[0]["ocr_diagnostics"]["recovery_events"][0]["kind"], "cpu_retry")
+        loaded = []
+        self.device = "cuda"
+
+        class Detector:
+            device = "cpu"
+
+            def __init__(self, path):
+                self.name = "regions" if "regions" in path else "lines"
+                loaded.append((self.name, self.device))
+
+            def __call__(self, *args, **kwargs):
+                return detection((0, 0, 12, 8) if self.name == "regions" else (1, 2, 10, 7))
+
+        def recognize_with_cuda_oom(line, model, processor, device, dtype, *options):
+            if device == "cuda":
+                raise RuntimeError("CUDA out of memory")
+            return self.recognize(line, model, processor, device, dtype, *options)
+
+        with patch.object(self.trocr, "segment_lines_from_path_yolo", new=yolo.segment_lines_from_path_yolo), \
+             patch.object(self.trocr, "_run_trocr_on_line", new=recognize_with_cuda_oom), \
+             patch.object(yolo, "YoloOnnxDetector", new=Detector), \
+             patch.object(yolo, "exists", return_value=True), \
+             patch.object(resources.torch.cuda, "is_available", return_value=True), \
+             patch.object(resources.torch.cuda, "get_device_capability", return_value=(8, 6)), \
+             patch.object(resources.torch.cuda, "get_arch_list", return_value=["sm_86"]), \
+             patch.object(resources.torch.cuda, "mem_get_info", return_value=(10 * 1024**3, 20 * 1024**3)), \
+             patch.object(resources.torch.cuda, "empty_cache"):
+            result = self.process()
+        self.assertEqual(loaded, [("regions", "cpu"), ("lines", "cpu"),
+                                  ("regions", "cpu"), ("lines", "cpu"),
+                                  ("regions", "cpu"), ("lines", "cpu")])
+        self.assertEqual(result[0]["line_map"], [0])
+        self.assertEqual(result[0]["ocr_diagnostics"]["recovery_events"][0]["kind"], "cpu_retry")
 
     def test_cpu_retry_lock_wait_is_cancellable_without_loading(self):
         locked_checks = 0

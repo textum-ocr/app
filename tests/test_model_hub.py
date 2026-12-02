@@ -142,14 +142,14 @@ class ModelDownloaderTests(unittest.TestCase):
         self.spec = registry.ModelSpec(
             model_id="yolo",
             display_name="YOLO Layout & Line Segmentation",
-            repo_id="textum-org/yolo-riksarkivet",
+            repo_id="textum-org/yolo-riksarkivet-onnx",
             revision="main",
             category="required",
             category_label="Required (Segmentation)",
             approx_size_bytes=64,
             size_label="~64 B",
             description="Test spec",
-            required_files=("yolov9-regions.pt", "yolov9-lines.pt"),
+            required_files=("yolov9-regions.onnx", "yolov9-lines.onnx"),
         )
 
     def _build_manifest_and_blobs(self):
@@ -157,20 +157,20 @@ class ModelDownloaderTests(unittest.TestCase):
         line_bytes = b"line-weights-binary-payload"
         readme_bytes = b"# YOLO model card\n"
         blobs = {
-            "yolov9-regions.pt": reg_bytes,
-            "yolov9-lines.pt": line_bytes,
+            "yolov9-regions.onnx": reg_bytes,
+            "yolov9-lines.onnx": line_bytes,
             "README.md": readme_bytes,
         }
         tree = [
             {
                 "type": "file",
-                "path": "yolov9-regions.pt",
+                "path": "yolov9-regions.onnx",
                 "size": len(reg_bytes),
                 "lfs": {"oid": hashlib.sha256(reg_bytes).hexdigest(), "size": len(reg_bytes)},
             },
             {
                 "type": "file",
-                "path": "yolov9-lines.pt",
+                "path": "yolov9-lines.onnx",
                 "size": len(line_bytes),
                 "lfs": {"oid": hashlib.sha256(line_bytes).hexdigest(), "size": len(line_bytes)},
             },
@@ -207,8 +207,8 @@ class ModelDownloaderTests(unittest.TestCase):
         self.assertFalse((target / "flax_model.msgpack").exists())
         marker = json.loads((target / registry.MODEL_COMPLETION_MARKER).read_text(encoding="utf-8"))
         self.assertEqual(
-            marker["files"]["yolov9-regions.pt"]["sha256"],
-            hashlib.sha256(blobs["yolov9-regions.pt"]).hexdigest(),
+            marker["files"]["yolov9-regions.onnx"]["sha256"],
+            hashlib.sha256(blobs["yolov9-regions.onnx"]).hexdigest(),
         )
         phases = [evt[4] for evt in progress_events]
         self.assertIn("downloading", phases)
@@ -248,8 +248,8 @@ class ModelDownloaderTests(unittest.TestCase):
         tree, blobs = self._build_manifest_and_blobs()
         staging = registry.get_model_staging_dir("yolo", models_root=self.tmp)
         staging.mkdir(parents=True)
-        # Pre-seed first 8 bytes of yolov9-regions.pt as a partial file.
-        (staging / "yolov9-regions.pt.part").write_bytes(blobs["yolov9-regions.pt"][:8])
+        # Pre-seed first 8 bytes of yolov9-regions.onnx as a partial file.
+        (staging / "yolov9-regions.onnx.part").write_bytes(blobs["yolov9-regions.onnx"][:8])
 
         session = _FakeSession(tree, blobs, support_range=True)
         downloader.download_model(self.spec, models_root=self.tmp, session=session)
