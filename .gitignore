@@ -1,6 +1,7 @@
 .venv*
 *.dist/
 *.exe
+/documentation/site/
 
 # model weights are stored externally on Hugging Face; use scripts/fetch_models.py
 resources/models/
