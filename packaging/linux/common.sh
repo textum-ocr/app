@@ -107,6 +107,58 @@ find_torch_shm_manager() {
   printf '%s\n' "$shm_path"
 }
 
+deduplicate_linux_nvidia_libs() {
+  # Workaround for Nuitka bundling Linux CUDA shared libraries twice: once at the
+  # root of textum.dist/ (via ELF dependency scanning of torch/lib/*.so) and again
+  # under textum.dist/nvidia/*/lib/ (via Nuitka's built-in nvidia package config).
+  # Revisit if this has been fixed upstream in Nuitka.
+  local stage_dist="$1"
+  if [[ ! -d "$stage_dist/nvidia" ]]; then
+    return 0
+  fi
+
+  echo "deduplicating Linux NVIDIA shared libraries (revisit if this has been fixed upstream)"
+  local dedup_count=0
+  local saved_bytes=0
+  local lib_path lib_name root_copy lib_size root_size size_diff
+
+  while IFS= read -r -d '' lib_path; do
+    if [[ -L "$lib_path" || ! -f "$lib_path" ]]; then
+      continue
+    fi
+    lib_name="$(basename "$lib_path")"
+    root_copy="$stage_dist/$lib_name"
+    if [[ -L "$root_copy" || ! -f "$root_copy" ]]; then
+      continue
+    fi
+
+    lib_size="$(wc -c < "$lib_path")"
+    root_size="$(wc -c < "$root_copy")"
+    if [[ "$lib_size" -ge "$root_size" ]]; then
+      size_diff=$((lib_size - root_size))
+    else
+      size_diff=$((root_size - lib_size))
+    fi
+
+    # Allow up to 1 MiB difference for patchelf RPATH header adjustments
+    if [[ "$size_diff" -gt 1048576 ]]; then
+      echo "skipping $lib_name (size mismatch: nvidia=$lib_size root=$root_size)"
+      continue
+    fi
+
+    ln -sfn "../../../$lib_name" "$lib_path"
+    dedup_count=$((dedup_count + 1))
+    saved_bytes=$((saved_bytes + lib_size))
+  done < <(find "$stage_dist/nvidia" -mindepth 3 -maxdepth 3 -path "$stage_dist/nvidia/*/lib/*.so*" -type f -print0)
+
+  if [[ "$dedup_count" -gt 0 ]]; then
+    local saved_mib=$((saved_bytes / 1048576))
+    echo "deduplicated $dedup_count NVIDIA shared library file(s), saved ~${saved_mib} MiB uncompressed (revisit if this has been fixed upstream)"
+  else
+    echo "no duplicate NVIDIA shared libraries found (workaround can likely be removed if fixed upstream)"
+  fi
+}
+
 run_linux_nuitka_build() {
   local root_dir
   root_dir="$(textum_repo_root)"
@@ -324,6 +376,8 @@ run_linux_nuitka_build() {
     echo "error: build metadata missing from staged dist: $stage_dist/resources/build_info.json" >&2
     return 1
   fi
+
+  deduplicate_linux_nvidia_libs "$stage_dist"
 
   # create tar.gz archive in staging dir and publish only after verification succeeds
   local platform_name="linux"
