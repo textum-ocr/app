@@ -70,10 +70,10 @@ jobs:
             echo "This will build **version \`$VERSION\`** (commit \`$GIT_COMMIT\`) for \`${{ inputs.platform }}\`."
           } >> "$GITHUB_STEP_SUMMARY"
 
-      - name: Set up Python 3.12.10
+      - name: Set up Python 3.12
         uses: actions/setup-python@v7
         with:
-          python-version: '3.12.10'
+          python-version: '3.12'
 
       - name: Set up uv
         uses: astral-sh/setup-uv@2a39bcff78b189a5800d31cfcf0205c7a3e8381e # v10.4.1
@@ -100,7 +100,7 @@ jobs:
             python -m unittest discover -s tests -p "test_pdf_render_budget.py" -v
 
   confirm-build:
-    name: 'Approve build: this will build version ${{ needs.test.outputs.version }} (${{ needs.test.outputs.git-commit }})'
+    name: Approve Build
     needs: test
     runs-on: ubuntu-latest
     timeout-minutes: 5
@@ -138,11 +138,11 @@ jobs:
         shell: pwsh
         run: ./.github/workflows/scripts/windows/prepare-runner.ps1
 
-      - name: Set up Python 3.12.10
+      - name: Set up Python 3.12
         id: setup-python
         uses: actions/setup-python@v7
         with:
-          python-version: '3.12.10'
+          python-version: '3.12'
           architecture: 'x64'
 
       - name: Set up uv for fast wheel downloads
@@ -229,7 +229,7 @@ jobs:
     name: Build Linux standalone archive
     needs: [test, confirm-build]
     if: ${{ inputs.platform == 'linux' || inputs.platform == 'both' }}
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 360
     outputs:
       archive-name: ${{ steps.inspect-archive.outputs.archive-name }}
@@ -251,11 +251,11 @@ jobs:
       - name: Prepare runner (disk cleanup, swap, ccache, patchelf, Qt libs)
         run: ./.github/workflows/scripts/linux/prepare-runner.sh
 
-      - name: Set up Python 3.12.10
+      - name: Set up Python 3.12
         id: setup-python
         uses: actions/setup-python@v7
         with:
-          python-version: '3.12.10'
+          python-version: '3.12'
 
       - name: Set up uv for fast wheel downloads
         uses: astral-sh/setup-uv@2a39bcff78b189a5800d31cfcf0205c7a3e8381e # v10.4.1
