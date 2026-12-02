@@ -12,7 +12,6 @@
 --include-package=transformers.models.qwen2_5_vl
 --include-module=PIL.Image
 --include-distribution-metadata=pillow
---include-distribution-metadata=matplotlib
 --include-data-dir=./resources/branding=./resources/branding
 --include-data-dir=./resources/fonts=./resources/fonts
 --include-data-dir=./resources/sfx=./resources/sfx
