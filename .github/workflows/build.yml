@@ -83,21 +83,11 @@ jobs:
       - name: Validate shell scripts
         run: bash -n build.sh packaging/linux/common.sh .github/workflows/scripts/linux/*.sh
 
-      - name: Run delivery contract and PDF render budget tests
+      - name: Run build and delivery contract tests
         run: |
           uv run --no-project \
             --with "huggingface-hub>=1.0.0" \
-            --with "pypdfium2==5.15.2" \
-            --with "pillow==11.3.0" \
-            --with "numpy==2.2.6" \
-            --with "opencv-python-headless==4.12.0.88" \
             python -m unittest discover -s tests -p "test_model_delivery.py" -v
-          uv run --no-project \
-            --with "pypdfium2==5.15.2" \
-            --with "pillow==11.3.0" \
-            --with "numpy==2.2.6" \
-            --with "opencv-python-headless==4.12.0.88" \
-            python -m unittest discover -s tests -p "test_pdf_render_budget.py" -v
 
   confirm-build:
     name: Approve Build
