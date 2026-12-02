@@ -1,8 +1,8 @@
 site_name: Textum Documentation
 site_description: Documentation for Textum - handwritten and printed text recognition application
-site_url: https://textum.codeberg.page/
-repo_url: https://codeberg.org/textum/app
-repo_name: "View Source: textum/app"
+site_url: https://textum-ocr.github.io/
+repo_url: https://github.com/textum-ocr/app
+repo_name: textum-ocr/app
 
 extra_css:
   - resources/extra.css
@@ -12,7 +12,7 @@ theme:
   favicon: resources/favicon.png
   logo: resources/favicon.png
   icon:
-    repo: fontawesome/brands/git-alt
+    repo: fontawesome/brands/github
   features:
     - navigation.tabs
     - navigation.sections
