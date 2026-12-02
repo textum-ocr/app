@@ -2,7 +2,7 @@
 # One module or package pattern per line. Blank lines and # comments are ignored.
 #
 # Required transformers families that must NOT be listed here:
-#   auto, encoder_decoder, vision_encoder_decoder, kosmos2_5, trocr, vit,
+#   auto, bart, encoder_decoder, vision_encoder_decoder, kosmos2_5, trocr, vit,
 #   roberta, qwen2, qwen2_vl, qwen2_5_vl
 #
 # Note: torchvision is excluded here (not bundled as bytecode). Keep aligned
@@ -24,6 +24,7 @@ notebook
 numpy.distutils
 numpy.matlib
 pkg_resources
+pygments
 PySide6.Qt3DCore
 PySide6.QtBluetooth
 PySide6.QtCharts
@@ -36,7 +37,17 @@ PySide6.QtSensors
 PySide6.QtSql
 PySide6.QtWebEngine
 PySide6.QtWebEngineWidgets
+scipy.integrate
+scipy.interpolate
+scipy.io
+scipy.stats
 setuptools
+sqlalchemy.dialects.mssql
+sqlalchemy.dialects.mysql
+sqlalchemy.dialects.oracle
+sqlalchemy.dialects.postgresql
+sympy.combinatorics
+sympy.physics
 torch.utils.benchmark
 torch.utils.cpp_extension
 torch.utils.mobile_optimizer
@@ -67,7 +78,6 @@ transformers.models.autoformer
 transformers.models.aya_vision
 transformers.models.bamba
 transformers.models.bark
-transformers.models.bart
 transformers.models.barthez
 transformers.models.bartpho
 transformers.models.beit
