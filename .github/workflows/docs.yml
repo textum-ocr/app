@@ -6,12 +6,14 @@ on:
       - main
     paths:
       - 'documentation/**'
+      - 'mkdocs.yml'
       - '.github/workflows/docs.yml'
   push:
     branches:
       - main
     paths:
       - 'documentation/**'
+      - 'mkdocs.yml'
       - '.github/workflows/docs.yml'
   workflow_dispatch:
 
@@ -26,9 +28,6 @@ jobs:
   docs:
     name: Build documentation
     runs-on: ubuntu-latest
-    defaults:
-      run:
-        working-directory: documentation
     steps:
       - name: Checkout repository
         uses: actions/checkout@v6
@@ -40,11 +39,8 @@ jobs:
         with:
           python-version: '3.12'
 
-      - name: Install documentation dependencies
-        run: uv sync --locked
-
       - name: Build MkDocs site
-        run: uv run --no-sync mkdocs build --clean --strict
+        run: uvx --from mkdocs==1.6.1 --with mkdocs-material==9.7.0 --with pymdown-extensions==10.17.1 mkdocs build --strict
 
   publish:
     name: Request Pages deployment
