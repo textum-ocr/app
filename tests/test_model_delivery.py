@@ -2,6 +2,7 @@
 
 import contextlib
 import io
+import json
 import os
 from pathlib import Path
 import re
@@ -14,6 +15,7 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
+from app.__version__ import __version__
 from scripts import fetch_models
 
 
@@ -119,12 +121,13 @@ class ModelDeliveryTests(unittest.TestCase):
         self.assertIn("transformers.models.qwen3", excluded)
         self.assertIn("transformers.models.qwen2_5_omni", excluded)
 
-    def test_nuitka_4_4_pin_and_build_script_contracts(self):
+    def test_nuitka_pin_matches_notices_and_build_script_contracts(self):
         requirements = (ROOT / "requirements.txt").read_text(encoding="utf-8")
-        self.assertRegex(requirements, r"(?m)^Nuitka==4\.4\.1\s*$")
+        pin = re.search(r"(?m)^Nuitka==([0-9]+(?:\.[0-9]+)+)[ \t]*$", requirements)
+        self.assertIsNotNone(pin, "Nuitka must have an exact version in requirements.txt")
 
         notices = (ROOT / "NOTICES.md").read_text(encoding="utf-8")
-        self.assertRegex(notices, r"(?m)^\|\s*Nuitka\s*\|\s*4\.4\.1\s*\|")
+        self.assertRegex(notices, rf"(?m)^\|\s*Nuitka\s*\|\s*{re.escape(pin.group(1))}\s*\|")
 
         common_args_text = (ROOT / "packaging/nuitka-common-args.txt").read_text(encoding="utf-8")
         self.assertIn("--mode=standalone", common_args_text)
@@ -162,7 +165,6 @@ class ModelDeliveryTests(unittest.TestCase):
             self.assertIn(flag, local_ps1)
 
     def test_app_version_prefers_bundled_build_info_and_falls_back_to_git(self):
-        import json
         from app import __version__ as version_mod
 
         version_mod.get_build_info.cache_clear()
@@ -379,7 +381,11 @@ raise SystemExit(f"unexpected fake python args: {{args}}")
             self.assertIn("--low-memory", captured)
             self.assertIn("--lto=no", captured)
             self.assertIn("--show-progress", captured)
-            self.assertTrue((workspace / "dist" / "textum-dist-linux-0.3.0.tar.gz").is_file())
+            archive_path = workspace / "dist" / f"textum-dist-linux-{__version__}.tar.gz"
+            self.assertEqual(list((workspace / "dist").glob("*.tar.gz")), [archive_path])
+            with tarfile.open(archive_path, "r:gz") as archive:
+                with archive.extractfile("textum.dist/resources/build_info.json") as build_info:
+                    self.assertEqual(json.load(build_info)["version"], __version__)
 
 
 class ModelAttributesTests(unittest.TestCase):
