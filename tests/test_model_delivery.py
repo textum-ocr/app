@@ -87,7 +87,8 @@ class ModelDeliveryTests(unittest.TestCase):
         self.assertIn("--include-data-dir=./resources/sfx=./resources/sfx", common_args)
         self.assertIn("--include-data-dir=./resources/words=./resources/words", common_args)
         self.assertIn("--include-data-files=./resources/check.txt=./resources/check.txt", common_args)
-        self.assertIn("--include-package-data=certifi", common_args)
+        self.assertNotIn("--include-package-data=certifi", common_args)
+        self.assertNotIn("--include-package-data=ultralytics", common_args)
         self.assertIn("hf_xet", exclusions)
         self.assertIn("qwen3", excluded_models)
         self.assertIn("resources/check.txt", required_resources)
@@ -367,7 +368,6 @@ raise SystemExit(f"unexpected fake python args: {{args}}")
                 script_rel=".github/workflows/scripts/linux/build-ci.sh",
                 extra_env={
                     "INPUT_JOBS": "2",
-                    "INPUT_VERSION": "0.3.1",
                     "INPUT_LOW_MEMORY": "true",
                     "INPUT_NO_LTO": "true",
                 },
@@ -375,10 +375,10 @@ raise SystemExit(f"unexpected fake python args: {{args}}")
             self.assertEqual(result.returncode, 0, msg=result.stdout + "\n" + result.stderr)
             captured = (workspace / "captured-nuitka-args.txt").read_text(encoding="utf-8").splitlines()
             self.assertIn("--jobs=2", captured)
-            self.assertIn("--file-version=0.3.1", captured)
             self.assertIn("--low-memory", captured)
             self.assertIn("--lto=no", captured)
             self.assertIn("--show-progress", captured)
+            self.assertTrue((workspace / "dist" / "textum-dist-linux-0.3.0.tar.gz").is_file())
 
 
 class ModelAttributesTests(unittest.TestCase):
