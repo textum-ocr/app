@@ -53,13 +53,19 @@ jobs:
     runs-on: ubuntu-latest
     permissions: {}
     steps:
+      - name: Create Pages dispatch token
+        id: app-token
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3
+        with:
+          client-id: ${{ vars.DOCS_APP_CLIENT_ID }}
+          private-key: ${{ secrets.DOCS_APP_PRIVATE_KEY }}
+          owner: textum-ocr
+          repositories: textum-ocr.github.io
+          permission-actions: write
+
       - name: Trigger the Pages workflow
         env:
-          GH_TOKEN: ${{ secrets.DOCS_PAGES_DISPATCH_TOKEN }}
+          GH_TOKEN: ${{ steps.app-token.outputs.token }}
         run: |
-          if [ -z "$GH_TOKEN" ]; then
-            echo '::warning::Set DOCS_PAGES_DISPATCH_TOKEN to enable automatic deployment.'
-            exit 0
-          fi
           gh workflow run docs.yml --repo textum-ocr/textum-ocr.github.io --ref main \
             --field "app_sha=$GITHUB_SHA"
