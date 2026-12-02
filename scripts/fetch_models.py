@@ -10,10 +10,10 @@ Usage:
 The script downloads four model families from the textum-org organisation on
 Hugging Face and places them in the directories the application expects:
 
-    textum-org/trocr-diaries-poc  →  resources/models/trocr/
-    textum-org/kosmos2.5          →  resources/models/kosmos-2.5/
-    textum-org/yolo-riksarkivet   →  resources/models/yolo/
-    textum-org/churro3b          →  resources/models/churro3b/
+    textum-org/trocr-diaries-poc      →  resources/models/trocr/
+    textum-org/kosmos2.5              →  resources/models/kosmos-2.5/
+    textum-org/yolo-riksarkivet-onnx  →  resources/models/yolo/
+    textum-org/churro3b               →  resources/models/churro3b/
 
 Churro is pinned to the inspected revision for reproducible offline delivery.
 Its upstream snapshot currently lacks license/provenance information; confirm
@@ -40,7 +40,7 @@ def fetch_all(resources_dir: Path) -> None:
             "local_dir": resources_dir / "models" / "kosmos-2.5",
         },
         {
-            "repo_id": "textum-org/yolo-riksarkivet",
+            "repo_id": "textum-org/yolo-riksarkivet-onnx",
             "local_dir": resources_dir / "models" / "yolo",
         },
         {
