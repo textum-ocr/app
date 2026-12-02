@@ -19,10 +19,15 @@ on:
         required: false
         default: true
         type: boolean
-      jobs:
-        description: 'Parallel Nuitka C compilation jobs (2 avoids OOM during heavy modules)'
+      publish_to_hf:
+        description: 'Publish zip and SHA-256 to Hugging Face (textum-org/releases)'
         required: false
-        default: '2'
+        default: false
+        type: boolean
+      jobs:
+        description: 'Parallel Nuitka C compilation jobs'
+        required: false
+        default: '4'
         type: string
 
 permissions:
@@ -120,6 +125,16 @@ jobs:
           path: ${{ steps.inspect-archive.outputs.zip-path }}
           archive: false
           if-no-files-found: error
+
+      - name: Upload Windows release archive to Hugging Face
+        if: ${{ inputs.publish_to_hf }}
+        shell: pwsh
+        env:
+          HF_TOKEN: ${{ secrets.HF_TOKEN }}
+          HF_REPO_ID: textum-org/releases
+          ZIP_PATH: ${{ steps.inspect-archive.outputs.zip-path }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: ./.github/workflows/scripts/windows/upload-hf.ps1
 
       - name: Upload Nuitka build logs
         if: always()
