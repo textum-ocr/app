@@ -58,3 +58,7 @@ Every candidate below **must be tested** before adding it to `packaging/nuitka-e
 ## Resolved: `pymupdf.mupdf` (and `fontTools`)
 
 PyMuPDF was replaced by `pypdfium2`, which eliminates `module.pymupdf.mupdf.c` (~1.8 million lines of generated C that caused Windows `cc1.exe` OOM crashes) and removes the `204` transitive `fontTools` modules automatically.
+
+## Resolved: `ultralytics`, `polars`, and `matplotlib`
+
+YOLO segmentation was migrated from `ultralytics` to `onnxruntime`, removing `ultralytics`, `ultralytics-thop`, `polars`, `polars-runtime-32`, `matplotlib`, `fonttools`, `contourpy`, `cycler`, `kiwisolver`, and `pyparsing` (over 300 compiled modules across Tier 1 and Tier 3) as well as `--include-distribution-metadata=matplotlib`.

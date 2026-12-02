@@ -121,9 +121,7 @@ def main(argv=None):
             if image is None:
                 image = directory / "synthetic.png"
                 make_image(image)
-            config = directory / "ultralytics-config"
-            config.mkdir()
-            with environment({**smoke_environment(True), "YOLO_CONFIG_DIR": str(config)}):
+            with environment(smoke_environment(True)):
                 if args.enhancement_comparison:
                     report["comparison"] = enhancement_comparison(image, directory)
                 if args.run_model:
