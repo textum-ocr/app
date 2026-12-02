@@ -12,11 +12,11 @@ To make it easier to see what's relevant for who these emoji codings are used:
 
 ## Serving Locally
 
-Run from the app repository root. `uv run --project documentation` installs the
-locked documentation dependencies, including Material and the Markdown extensions.
+Run from the app repository root. `uvx` provides a temporary tool environment
+with Material and the Markdown extensions.
 
 ```bash
-uv run --project documentation --locked mkdocs serve -f documentation/mkdocs.yml
+uvx --with mkdocs-material --with pymdown-extensions mkdocs serve -f documentation/mkdocs.yml
 ```
 
 The documentation will be available at `http://127.0.0.1:8000`
