@@ -348,26 +348,21 @@ def mark_unknown_words(lines_text: List[str], language: str) -> List[str]:
         return lines_text
     
     marked_lines = []
-    
-    # Track previous line state for hyphenation handling
-    prev_line: str = ""
-    prev_words: List[str] = []
-    prev_line_ended_with_hyphen: bool = False
+    continues_previous = False
 
-    for line in lines_text:
+    for line_index, line in enumerate(lines_text):
         words = list(_WORD_PATTERN.finditer(line))
-        
-        # If the previous line ended with a hyphen, try to reconstruct a split word
-        hyphenation_candidate_valid = False
-        if prev_line_ended_with_hyphen and prev_words and words:
-            candidate = (prev_words[-1] + words[0].group()).lower()
-            if candidate in corpus:
-                hyphenation_candidate_valid = True
+        continues_on_next = False
+        if words and line.rstrip().endswith("-") and line_index + 1 < len(lines_text):
+            next_word = _WORD_PATTERN.search(lines_text[line_index + 1])
+            if next_word:
+                candidate = (words[-1].group() + next_word.group()).lower()
+                continues_on_next = candidate in corpus
 
         parts = []
         end = 0
         for index, match in enumerate(words):
-            if hyphenation_candidate_valid and index == 0:
+            if (continues_previous and index == 0) or (continues_on_next and index == len(words) - 1):
                 continue
             word = match.group()
             if word.lower() not in corpus:
@@ -376,15 +371,7 @@ def mark_unknown_words(lines_text: List[str], language: str) -> List[str]:
         
         parts.append(line[end:])
         marked_lines.append("".join(parts))
-
-        # Update previous line state for the next iteration
-        prev_line = line
-        prev_line_ended_with_hyphen = prev_line.rstrip().endswith('-')
-        if prev_line_ended_with_hyphen:
-            cleaned_prev_line = prev_line.rstrip().rstrip('-')
-            prev_words = extract_words_from_text(cleaned_prev_line)
-        else:
-            prev_words = extract_words_from_text(prev_line)
+        continues_previous = continues_on_next
 
     return marked_lines
 

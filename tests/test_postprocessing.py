@@ -22,8 +22,19 @@ class PostprocessingTests(unittest.TestCase):
 
         self.assertEqual(result, ["==Wurd== ==wurd== ==wurd==, ==don== don't."])
 
-    def test_hyphenation_exempts_only_the_continuation_token(self):
+    def test_hyphenation_exempts_only_the_two_fragments(self):
         with patch("app.modules.postprocessing.load_language_corpus", return_value={"handwriting"}):
-            result = mark_unknown_words(["hand-", "writing writing"], "English")
+            result = mark_unknown_words(["Hand hand-  ", "Writing writing"], "English")
 
-        self.assertEqual(result[1], "writing ==writing==")
+        self.assertEqual(result, ["==Hand== hand-  ", "Writing ==writing=="])
+
+    def test_unmatched_hyphenation_marks_unknown_fragments(self):
+        cases = [
+            (["hand-", "wurd"], ["==hand==-", "==wurd=="]),
+            (["hand-", "", "writing"], ["==hand==-", "", "==writing=="]),
+            (["hand-"], ["==hand==-"]),
+        ]
+        with patch("app.modules.postprocessing.load_language_corpus", return_value={"handwriting"}):
+            for lines, expected in cases:
+                with self.subTest(lines=lines):
+                    self.assertEqual(mark_unknown_words(lines, "English"), expected)
