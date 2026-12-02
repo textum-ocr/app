@@ -81,7 +81,10 @@ jobs:
           enable-cache: false
 
       - name: Validate shell scripts
-        run: bash -n build.sh packaging/linux/common.sh .github/workflows/scripts/linux/*.sh
+        run: |
+          for script in build.sh packaging/linux/common.sh .github/workflows/scripts/linux/*.sh; do
+            bash -n "$script"
+          done
 
       - name: Run build and delivery contract tests
         run: |
@@ -159,10 +162,6 @@ jobs:
         env:
           PYTHON_EXE: ${{ steps.setup-python.outputs.python-path }}
         run: ./.github/workflows/scripts/windows/setup-venv.ps1
-
-      - name: Run build delivery contract checks
-        shell: pwsh
-        run: .\.venv-windows\Scripts\python.exe -m unittest discover -s tests -p "test_model_delivery.py" -v
 
       - name: Build Windows standalone executable with Nuitka
         shell: pwsh
@@ -268,9 +267,6 @@ jobs:
         env:
           PYTHON_EXE: ${{ steps.setup-python.outputs.python-path }}
         run: ./.github/workflows/scripts/linux/setup-venv.sh
-
-      - name: Run build delivery contract checks
-        run: ./.venv-linux/bin/python -m unittest discover -s tests -p "test_model_delivery.py" -v
 
       - name: Build Linux standalone executable with Nuitka
         env:
