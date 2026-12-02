@@ -246,36 +246,29 @@ class OCRLoaderPreflightTests(unittest.TestCase):
                 getattr(module, loader_name)()
                 self.assertFalse(module._model_load_lock.locked())
 
-    def test_both_yolo_loaders_select_before_constructing_model(self):
-        for filename in ("yolov9-regions.pt", "yolov9-lines.pt"):
-            for free, expected_device in ((0, "cpu"), (10 * 1024**3, "cuda")):
-                with self.subTest(model=filename, device=expected_device):
-                    callback = Mock()
-                    with patch.object(self.yolo, "exists", return_value=True), \
-                         patch.object(resources.torch.cuda, "is_available", return_value=True), \
-                         patch.object(resources.torch.cuda, "mem_get_info", return_value=(free, 20 * 1024**3)), \
-                         patch.object(self.yolo, "YOLO") as construct:
-                        construct.side_effect = lambda path: self._assert_selection_then_model(
-                            callback, expected_device, construct.return_value)
-                        model, device = self.yolo._load_yolo_model(filename, fallback_callback=callback)
-                    self.assertIs(model, construct.return_value)
-                    self.assertEqual(device, expected_device)
-                    model.to.assert_called_once_with(expected_device)
-
-    def _assert_selection_then_model(self, callback, device, model):
-        if device == "cpu":
-            callback.assert_called_once()
-            self.assertEqual(callback.call_args.args[0], "yolo")
-        else:
-            callback.assert_not_called()
-        return model
+    def test_both_yolo_loaders_run_on_cpu_without_cuda_queries(self):
+        for filename in ("yolov9-regions.onnx", "yolov9-lines.onnx"):
+            with self.subTest(model=filename):
+                callback = Mock()
+                with patch.object(self.yolo, "exists", return_value=True), \
+                     patch.object(resources.torch.cuda, "is_available") as available, \
+                     patch.object(resources.torch.cuda, "mem_get_info") as memory, \
+                     patch.object(self.yolo, "YoloOnnxDetector") as construct:
+                    model, device = self.yolo._load_yolo_model(filename, fallback_callback=callback)
+                self.assertIs(model, construct.return_value)
+                self.assertEqual(device, "cpu")
+                callback.assert_not_called()
+                available.assert_not_called()
+                memory.assert_not_called()
 
     def test_missing_yolo_resource_does_not_query_cuda(self):
         with patch.object(self.yolo, "exists", return_value=False), \
-             patch.object(self.yolo, "select_model_device") as select:
+             patch.object(resources.torch.cuda, "is_available") as available, \
+             patch.object(self.yolo, "YoloOnnxDetector") as construct:
             with self.assertRaises(FileNotFoundError):
-                self.yolo._load_yolo_model("missing.pt")
-            select.assert_not_called()
+                self.yolo._load_yolo_model("missing.onnx")
+            available.assert_not_called()
+            construct.assert_not_called()
 
     def test_unsupported_gpu_uses_cpu_in_all_real_loaders(self):
         with patch.object(resources.torch.cuda, "is_available", return_value=True), \
@@ -295,15 +288,14 @@ class OCRLoaderPreflightTests(unittest.TestCase):
                     self.assertEqual(result[2:], ("cpu", module.float32))
                     self.assertEqual(load_model.call_args.kwargs["device_map"], "cpu")
                     self.assertIn("sm_75", callback.call_args.args[1])
-            for filename in ("yolov9-regions.pt", "yolov9-lines.pt"):
+            for filename in ("yolov9-regions.onnx", "yolov9-lines.onnx"):
                 with self.subTest(model=filename), \
                      patch.object(self.yolo, "exists", return_value=True), \
-                     patch.object(self.yolo, "YOLO") as construct:
+                     patch.object(self.yolo, "YoloOnnxDetector") as construct:
                     model, device = self.yolo._load_yolo_model(filename)
+                    self.assertIs(model, construct.return_value)
                     self.assertEqual(device, "cpu")
-                    model.to.assert_called_once_with("cpu")
             memory.assert_not_called()
-
 
     def test_loader_allocation_faults_latch_before_unwinding_and_release_locks(self):
         for module, loader, model_class in (
@@ -318,17 +310,9 @@ class OCRLoaderPreflightTests(unittest.TestCase):
                     getattr(module, loader)()
                 self.assertIsNotNone(resources.cuda_fault_reason())
                 self.assertFalse(module._model_load_lock.locked())
-        with patch.object(resources, "_cuda_fault_reason", None), \
-             patch.object(resources.torch.cuda, "is_available", return_value=False), \
-             patch.object(self.yolo, "exists", return_value=True), \
-             patch.object(self.yolo, "YOLO", side_effect=RuntimeError("CUDA error: illegal memory access")):
-            with self.assertRaisesRegex(RuntimeError, "illegal memory"):
-                self.yolo._load_yolo_model("yolov9-lines.pt")
-            self.assertIsNotNone(resources.cuda_fault_reason())
 
     def test_inference_faults_are_reported_before_cleanup_or_error_conversion(self):
         from PIL import Image
-        import numpy as np
         with Image.new("RGB", (4, 4)) as image:
             for module, run in ((self.kosmos, self.kosmos._run_ocr_on_pil_image),
                                 (self.trocr, self.trocr._run_trocr_on_image)):
@@ -341,16 +325,8 @@ class OCRLoaderPreflightTests(unittest.TestCase):
                     self.assertIsNotNone(resources.cuda_fault_reason())
                     available.assert_not_called()
                     cleanup.assert_not_called()
-        region = {"x1": 0, "y1": 0, "x2": 4, "y2": 4}
-        for run, args in ((self.yolo._detect_regions, ()), (self.yolo._detect_lines_in_region, (region,))):
-            with patch.object(resources, "_cuda_fault_reason", None):
-                model = Mock(device="cuda", side_effect=RuntimeError("CUDA error: illegal memory access"))
-                with self.assertRaisesRegex(RuntimeError, "illegal memory"):
-                    run(np.zeros((4, 4, 3)), *args, model, 0.5)
-                self.assertIsNotNone(resources.cuda_fault_reason())
 
     def test_poisoned_loaded_models_are_fenced_and_cleanup_does_not_touch_cuda(self):
-        import numpy as np
         with patch.object(resources, "_cuda_fault_reason", "CUDA error: device-side assert triggered"):
             for module, run in ((self.kosmos, self.kosmos._run_ocr_on_pil_image),
                                 (self.trocr, self.trocr._run_trocr_on_image)):
@@ -359,10 +335,7 @@ class OCRLoaderPreflightTests(unittest.TestCase):
                     run(Mock(), model, processor, "cuda", module.float16)
                 processor.assert_not_called()
                 model.generate.assert_not_called()
-            model = Mock(device="cuda:0")
-            with self.assertRaisesRegex(RuntimeError, "disabled"):
-                self.yolo._detect_regions(np.zeros((4, 4, 3)), model)
-            model.assert_not_called()
+            model = Mock()
             with patch.object(self.kosmos, "cuda_is_available") as available, \
                  patch.object(self.kosmos, "cuda_empty_cache") as cache:
                 self.kosmos.cleanup_kosmos_model(model, Mock())
@@ -385,14 +358,14 @@ class OCRLoaderPreflightTests(unittest.TestCase):
                     result = getattr(module, loader)()
                     self.assertEqual(result[2], "cpu")
                     self.assertEqual(load.call_args.kwargs["dtype"], module.float32)
-            for filename in ("yolov9-regions.pt", "yolov9-lines.pt"):
-                with patch.object(self.yolo, "exists", return_value=True), patch.object(self.yolo, "YOLO") as load:
+            for filename in ("yolov9-regions.onnx", "yolov9-lines.onnx"):
+                with patch.object(self.yolo, "exists", return_value=True), \
+                     patch.object(self.yolo, "YoloOnnxDetector") as load:
                     model, device = self.yolo._load_yolo_model(filename)
+                    self.assertIs(model, load.return_value)
                     self.assertEqual(device, "cpu")
-                    model.to.assert_called_once_with("cpu")
             for query in (available, capability, architectures, memory):
                 query.assert_not_called()
-
 
     def test_context_fault_in_all_six_pipelines_escapes_before_gpu_cleanup(self):
         cases = ((self.kosmos, "kosmos", "_load_kosmos_model_and_processor", "_run_ocr_on_image_path"),
@@ -413,33 +386,30 @@ class OCRLoaderPreflightTests(unittest.TestCase):
                     available.assert_not_called()
                     cache.assert_not_called()
 
-    def test_ultralytics_cpu_backend_may_check_availability_but_keeps_execution_on_cpu(self):
-        from ultralytics.nn.autobackend import AutoBackend
+    def test_onnx_yolo_detector_keeps_execution_on_cpu_without_cuda_queries(self):
+        import numpy as np
+        from types import SimpleNamespace
+
         torch = resources.torch
-
-        class CPUModel(torch.nn.Module):
-            def __init__(self):
-                super().__init__()
-                self.stride = torch.tensor([32])
-                self.names = {0: "text"}
-                self.yaml = {"channels": 3}
-
-            def forward(self, image, **kwargs):
-                return image
+        fake_session = Mock()
+        fake_session.get_inputs.return_value = [SimpleNamespace(name="images", shape=["batch", 3, "height", "width"])]
+        fake_session.get_modelmeta.return_value = SimpleNamespace(
+            custom_metadata_map={"names": "{0: 'text'}", "stride": "32", "imgsz": "[64, 64]"}
+        )
+        fake_session.run.return_value = [np.zeros((1, 5, 1), dtype=np.float32)]
 
         with patch.object(resources, "_cuda_fault_reason", "CUDA error: illegal memory access"), \
-             patch.object(torch.cuda, "is_available", return_value=True) as available, \
+             patch.object(torch.cuda, "is_available") as available, \
              patch.object(torch.cuda, "mem_get_info") as memory, \
              patch.object(torch.cuda, "synchronize") as synchronize, \
              patch.object(torch.cuda, "empty_cache") as cache, \
-             patch.object(torch.nn.Module, "cuda") as move:
-            backend = AutoBackend(model=CPUModel(), device=torch.device("cpu"), fuse=False, verbose=False)
-            output = backend(torch.zeros(1, 3, 4, 4))
-            self.assertEqual(backend.device.type, "cpu")
-            self.assertEqual(output.device.type, "cpu")
-            # Allowed by user policy; this check is made inside AutoBackend.
-            available.assert_called()
-            for operation in (memory, synchronize, cache, move):
+             patch.object(self.yolo.ort, "InferenceSession", return_value=fake_session) as session_ctor:
+            detector = self.yolo.YoloOnnxDetector("yolov9-regions.onnx")
+            output = detector(np.zeros((32, 32, 3), dtype=np.uint8), conf=0.5)
+            self.assertEqual(detector.device, "cpu")
+            self.assertEqual(session_ctor.call_args.kwargs["providers"], ["CPUExecutionProvider"])
+            self.assertEqual(len(output.boxes), 0)
+            for operation in (available, memory, synchronize, cache):
                 operation.assert_not_called()
 
 

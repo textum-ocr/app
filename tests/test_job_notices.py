@@ -187,20 +187,20 @@ class JobNoticeTests(unittest.TestCase):
         def load_all():
             kosmos._load_kosmos_model_and_processor()
             trocr._load_trocr_model_and_processor()
-            yolo._load_yolo_model("yolov9-regions.pt")
-            yolo._load_yolo_model("yolov9-lines.pt")
+            yolo._load_yolo_model("yolov9-regions.onnx")
+            yolo._load_yolo_model("yolov9-lines.onnx")
 
         with patch.object(worker, "_run", side_effect=load_all), \
              patch.object(kosmos.Kosmos2_5ForConditionalGeneration, "from_pretrained"), \
              patch.object(kosmos.AutoProcessor, "from_pretrained"), \
              patch.object(trocr.VisionEncoderDecoderModel, "from_pretrained"), \
              patch.object(trocr.TrOCRProcessor, "from_pretrained"), \
-             patch.object(yolo, "exists", return_value=True), patch.object(yolo, "YOLO"):
+             patch.object(yolo, "exists", return_value=True), patch.object(yolo, "YoloOnnxDetector"):
             worker.run()
         self.assertEqual(events, [("loaders", name, "No CUDA available")
-                                  for name in ("kosmos-2.5", "trocr", "yolo", "yolo")])
+                                  for name in ("kosmos-2.5", "trocr")])
         resources.select_model_device("trocr")
-        self.assertEqual(len(events), 4)
+        self.assertEqual(len(events), 2)
 
     def test_wrong_job_and_stale_worker_events_are_ignored(self):
         a, b = self.start("a"), self.start("b")

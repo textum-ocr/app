@@ -9,7 +9,7 @@ import unittest
 
 ROOT = Path(__file__).resolve().parents[1]
 KEYS = ("CUDA_LAUNCH_BLOCKING", "CUDA_DEVICE_ORDER", "PYTORCH_CUDA_ALLOC_CONF",
-        "PYTORCH_ALLOC_CONF", "PYTORCH_JIT", "HF_HUB_OFFLINE", "YOLO_OFFLINE")
+        "PYTORCH_ALLOC_CONF", "PYTORCH_JIT", "HF_HUB_OFFLINE")
 PROBE = """
 import builtins, json, os, sys
 with open(sys.argv[1], encoding='utf-8') as stream:
@@ -40,7 +40,7 @@ class CUDAStartupTests(unittest.TestCase):
         process = subprocess.run([sys.executable, "-c", PROBE, str(ROOT / "textum.py"), json.dumps(KEYS)],
                                  env=environment, text=True, capture_output=True, check=True, timeout=15)
         result = json.loads(process.stdout)
-        self.assertEqual(result["first_import"], "ultralytics")
+        self.assertEqual(result["first_import"], "PySide6.QtWidgets")
         self.assertFalse(result["torch_loaded"])
         self.assertFalse(result["qt_loaded"])
         return result["values"]
@@ -81,8 +81,7 @@ class CUDAStartupTests(unittest.TestCase):
         values = self.startup()
         self.assertEqual(values["PYTORCH_JIT"], "0")
         self.assertEqual(values["HF_HUB_OFFLINE"], "1")
-        self.assertEqual(values["YOLO_OFFLINE"], "true")
-        expected = {"PYTORCH_JIT": "1", "HF_HUB_OFFLINE": "0", "YOLO_OFFLINE": "false"}
+        expected = {"PYTORCH_JIT": "1", "HF_HUB_OFFLINE": "0"}
         values = self.startup(expected)
         for key, value in expected.items():
             self.assertEqual(values[key], value)

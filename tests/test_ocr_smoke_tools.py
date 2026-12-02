@@ -282,9 +282,6 @@ class SmokeToolTests(unittest.TestCase):
 class ResourceDiagnosticTests(unittest.TestCase):
     def setUp(self):
         SmokeToolTests.setUp(self)
-        config = self.root / "ultralytics-config"
-        config.mkdir()
-        self.enterContext(patch.dict(os.environ, {"YOLO_CONFIG_DIR": str(config)}))
     page = SmokeToolTests.page
     call = SmokeToolTests.call
 
