@@ -781,8 +781,8 @@ installing ccache can help with build time. consider using the cluster build scr
 - `packaging/linux/common.sh` and `packaging/windows/common.ps1`: shared build helpers used by both local and CI entrypoints
 - `build.sh`: local Linux standalone build script (calls `packaging/linux/common.sh`)
 - `build_and_run.ps1`: local Windows install/build/run script (calls `packaging/windows/common.ps1`)
-- `.github/workflows/scripts/windows/`: CI Windows runner setup, venv install, build, archive inspection, and diagnostics scripts used by `.github/workflows/build-windows.yml`
-- `.github/workflows/scripts/linux/build-ci.sh`: CI Linux build entrypoint (calls `packaging/linux/common.sh`)
+- `.github/workflows/build.yml`: unified Windows and Linux CI build and gated release workflow (`test` -> `build-windows` / `build-linux` -> `publish`)
+- `.github/workflows/scripts/`: shared cross-platform CI helpers (`inspect_archive.py`, `upload_hf_release.py`, `create_draft_release.py`) plus OS-specific runner scripts in `windows/` and `linux/`
 
 ### a note on uv
 Create virtual environments with regular `python -m venv` (not `uv venv`) because Nuitka works most reliably with standard Python venvs, then use `uv pip sync` to install and keep dependencies in sync. Install `uv` from https://docs.astral.sh/uv/getting-started/installation/.

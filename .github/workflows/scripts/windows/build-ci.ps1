@@ -10,6 +10,13 @@ $ErrorActionPreference = 'Stop'
 $repoRoot = (Resolve-Path (Join-Path $PSScriptRoot '..\..\..\..')).Path
 . (Join-Path $repoRoot 'packaging\windows\common.ps1')
 
+# Reset ccache stats before compilation so post-build diagnostics measure only this run
+$ccacheExe = Get-ChildItem -Path "$env:LOCALAPPDATA\Nuitka" -Filter 'ccache.exe' -Recurse -ErrorAction SilentlyContinue | Select-Object -First 1
+if ($ccacheExe) {
+  & $ccacheExe.FullName -z | Out-Null
+  Write-Log 'Reset ccache statistics for this build run'
+}
+
 $buildParams = @{
   RepoRoot = $repoRoot
   ShowProgress = $true

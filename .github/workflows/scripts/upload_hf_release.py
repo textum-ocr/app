@@ -76,6 +76,13 @@ def upload_release(
     if getattr(commit_info, "commit_url", None):
         print(f"HF commit: {commit_info.commit_url}")
 
+    github_output = os.environ.get("GITHUB_OUTPUT", "").strip()
+    if github_output:
+        with open(github_output, "a", encoding="utf-8") as handle:
+            handle.write(f"download-url={download_url}\n")
+            handle.write(f"sha-url={sha_url}\n")
+            handle.write(f"sha256={sha256_hex}\n")
+
     if summary_file:
         summary_lines = [
             "",
