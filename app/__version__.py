@@ -18,7 +18,7 @@ import subprocess
 from app.utils.resource_path import get_resource_path
 
 # Canonical fallback semver when no exact Git release tag or build_info.json exists
-__version__ = "0.3.0"
+__version__ = "0.9.0"
 
 _SEMVER_TAG_RE = re.compile(r"^v?(\d+\.\d+\.\d+(?:\.\d+)?)$")
 _REPO_ROOT = Path(__file__).resolve().parents[1]
