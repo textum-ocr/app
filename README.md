@@ -1,5 +1,5 @@
 # Textum
-- documentation: https://textum.codeberg.page/
+- documentation: https://textum-ocr.github.io/
 
 handwritten and printed text recognition application using PySide6 and transformers.
 

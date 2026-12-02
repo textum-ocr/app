@@ -40,7 +40,7 @@ specified commit and publishes the resulting Pages artifact.
 
 Automatic publishing authenticates through a GitHub App owned by `textum-ocr`,
 installed on `textum-ocr.github.io` with **Actions: Read and write** permission.
-In `textum-ocr/app`, set the Actions variable `DOCS_APP_CLIENT_ID` to the App's
+In `textum-ocr/app`, set the Actions secret `DOCS_APP_CLIENT_ID` to the App's
 Client ID and the Actions secret `DOCS_APP_PRIVATE_KEY` to its PEM private key.
 The workflow generates a short-lived installation token for each deployment.
 You can also
