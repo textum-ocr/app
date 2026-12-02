@@ -33,8 +33,12 @@ Output will be in the `site/` directory.
 
 ## Publishing
 
-The documentation workflow builds on pull requests and publishes from `main` to
-the `gh-pages` branch of `textum-ocr/textum-ocr.github.io`. Publishing requires
-the `DOCS_DEPLOY_KEY` Actions secret in `textum-ocr/app` and a matching deploy key
-with write access in the Pages repository. GitHub Pages serves the root of
-`gh-pages` after that branch is selected as the publishing source.
+The app workflow checks documentation on pull requests. After a successful build
+on `main`, it sends the app commit SHA to the Pages workflow in
+`textum-ocr/textum-ocr.github.io`. That workflow builds `documentation/` at the
+specified commit and publishes the resulting Pages artifact.
+
+Automatic publishing uses the `DOCS_PAGES_DISPATCH_TOKEN` secret in `textum-ocr/app`.
+The token needs **Actions: Read and write** on the Pages repository. You can also
+run **Deploy Documentation** manually from the Pages repository’s Actions tab
+with the SHA of a commit on `textum-ocr/app`’s `main` branch.

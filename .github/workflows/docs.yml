@@ -1,4 +1,4 @@
-name: Deploy Documentation
+name: Documentation
 
 on:
   pull_request:
@@ -24,7 +24,7 @@ concurrency:
 
 jobs:
   docs:
-    name: Build and publish documentation
+    name: Build documentation
     runs-on: ubuntu-latest
     defaults:
       run:
@@ -46,13 +46,20 @@ jobs:
       - name: Build MkDocs site
         run: uv run --no-sync mkdocs build --clean --strict
 
-      - name: Publish to textum-ocr.github.io
-        if: github.ref == 'refs/heads/main'
-        uses: peaceiris/actions-gh-pages@84c30a85c19949d7eee79c4ff27748b70285e453 # v4
-        with:
-          deploy_key: ${{ secrets.DOCS_DEPLOY_KEY }}
-          external_repository: textum-ocr/textum-ocr.github.io
-          publish_branch: gh-pages
-          publish_dir: ./documentation/site
-          force_orphan: true
-          full_commit_message: Deploy docs from textum-ocr/app@${{ github.sha }}
+  publish:
+    name: Request Pages deployment
+    if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
+    needs: docs
+    runs-on: ubuntu-latest
+    permissions: {}
+    steps:
+      - name: Trigger the Pages workflow
+        env:
+          GH_TOKEN: ${{ secrets.DOCS_PAGES_DISPATCH_TOKEN }}
+        run: |
+          if [ -z "$GH_TOKEN" ]; then
+            echo '::warning::Set DOCS_PAGES_DISPATCH_TOKEN to enable automatic deployment.'
+            exit 0
+          fi
+          gh workflow run docs.yml --repo textum-ocr/textum-ocr.github.io --ref main \
+            --field "app_sha=$GITHUB_SHA"
