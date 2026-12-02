@@ -5,23 +5,42 @@ import argparse
 import os
 from importlib.abc import MetaPathFinder
 
-class BlockImports(MetaPathFinder):
-    def __init__(self, blocked):
-        # Convert wildcard specs into tuples for easy matching
-        self.blocked = set(blocked)
+def _matches_blocked(fullname, blocked):
+    for entry in blocked:
+        if entry.endswith(".*"):
+            prefix = entry[:-2]
+            # match only submodules, not the top-level itself
+            if fullname.startswith(prefix + ".") and fullname != prefix:
+                return True
+        else:
+            if fullname == entry or fullname.startswith(entry + "."):
+                return True
+    return False
 
-    def find_spec(self, fullname, path, target=None):
-        for blocked in self.blocked:
-            if blocked.endswith(".*"):
-                prefix = blocked[:-2]
-                # match only submodules, not the top-level itself
-                if fullname.startswith(prefix + ".") and fullname != prefix:
-                    raise ImportError(f"Module {fullname!r} is blocked (matches {blocked!r})")
-            else:
-                # exact match or prefix match (previous behavior)
-                if fullname == blocked or fullname.startswith(blocked + "."):
-                    raise ImportError(f"Module {fullname!r} is blocked (matches {blocked!r})")
-        return None
+
+class BlockImports(MetaPathFinder):
+    """Wrap an existing meta-path finder so blocked modules appear absent.
+
+    Returning None from find_spec mirrors Nuitka --nofollow-import-to semantics:
+    importlib.util.find_spec() returns None while import statements raise
+    ModuleNotFoundError.
+    """
+
+    def __init__(self, blocked, wrapped=None):
+        self.blocked = set(blocked)
+        self._wrapped = wrapped
+
+    def find_spec(self, fullname, path=None, target=None):
+        if _matches_blocked(fullname, self.blocked):
+            return None
+        if self._wrapped is None:
+            return None
+        return self._wrapped.find_spec(fullname, path, target)
+
+    def __getattr__(self, name):
+        if self._wrapped is None:
+            raise AttributeError(name)
+        return getattr(self._wrapped, name)
 
 
 def load_blocked(file_path):
@@ -58,7 +77,10 @@ def main():
     # Load blocked modules
     blocked = load_blocked(args.blocklist)
     if blocked:
-        sys.meta_path.insert(0, BlockImports(blocked))
+        sys.meta_path[:] = [
+            BlockImports(blocked, finder) if hasattr(finder, "find_spec") else finder
+            for finder in sys.meta_path
+        ]
 
     # Resolve script path and add its directory (project root) to sys.path
     script_path = os.path.abspath(args.script)
