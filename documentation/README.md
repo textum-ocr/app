@@ -12,11 +12,11 @@ To make it easier to see what's relevant for who these emoji codings are used:
 
 ## Serving Locally
 
+Run from the app repository root. `uv run --project documentation` installs the
+locked documentation dependencies, including Material and the Markdown extensions.
+
 ```bash
-# install dependencies
-uv sync --locked
-# serve documentation locally
-uv run mkdocs serve
+uv run --project documentation --locked mkdocs serve -f documentation/mkdocs.yml
 ```
 
 The documentation will be available at `http://127.0.0.1:8000`
@@ -26,10 +26,10 @@ The documentation will be available at `http://127.0.0.1:8000`
 To build the static site:
 
 ```bash
-uv run --locked mkdocs build --clean --strict
+uv run --project documentation --locked mkdocs build -f documentation/mkdocs.yml --clean --strict
 ```
 
-Output will be in the `site/` directory.
+Output will be in `documentation/site/`.
 
 ## Publishing
 
