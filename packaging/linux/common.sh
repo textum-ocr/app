@@ -118,6 +118,8 @@ run_linux_nuitka_build() {
   local no_lto=0
   local show_progress=0
   local clean_build_dir=0
+  local clean_venv_after_build=0
+  local versioned_archive=0
 
   while [[ $# -gt 0 ]]; do
     case "$1" in
@@ -151,6 +153,14 @@ run_linux_nuitka_build() {
         ;;
       --clean-build-dir)
         clean_build_dir=1
+        shift
+        ;;
+      --clean-venv-after-build)
+        clean_venv_after_build=1
+        shift
+        ;;
+      --versioned-archive)
+        versioned_archive=1
         shift
         ;;
       *)
@@ -267,6 +277,10 @@ run_linux_nuitka_build() {
     echo "removing intermediate Nuitka build directory: $STAGE_DIR/textum.build"
     rm -rf "$STAGE_DIR/textum.build"
   fi
+  if [[ "$clean_venv_after_build" -eq 1 && -d "$root_dir/.venv-linux" ]]; then
+    echo "removing build venv before archiving: $root_dir/.venv-linux"
+    rm -rf "$root_dir/.venv-linux"
+  fi
 
   # verify staged output before creating archive
   local stage_dist="$STAGE_DIR/textum.dist"
@@ -314,12 +328,20 @@ run_linux_nuitka_build() {
   # create tar.gz archive in staging dir and publish only after verification succeeds
   local platform_name="linux"
   local tar_name="textum-dist-$platform_name.tar.gz"
+  if [[ "$versioned_archive" -eq 1 ]]; then
+    tar_name="textum-dist-$platform_name-$version.tar.gz"
+  fi
   local tmp_tar="$STAGE_DIR/$tar_name"
   local final_dist="$dist_dir/textum.dist"
   local final_tar="$dist_dir/$tar_name"
 
   echo "creating tar.gz archive: $final_tar"
-  tar -C "$STAGE_DIR" -czf "$tmp_tar" textum.dist
+  if command -v pigz >/dev/null 2>&1; then
+    echo "using multi-threaded pigz compression"
+    tar -C "$STAGE_DIR" --use-compress-program=pigz -cf "$tmp_tar" textum.dist
+  else
+    tar -C "$STAGE_DIR" -czf "$tmp_tar" textum.dist
+  fi
 
   local shm_tar_mode
   shm_tar_mode="$(tar -tvzf "$tmp_tar" textum.dist/torch/bin/torch_shm_manager | awk 'NR==1 {print $1}')"
