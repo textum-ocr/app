@@ -1,42 +1,42 @@
 # Installation
 
-## 😀 For Users
+## 😀 Downloading Textum
 
-### Downloading Textum
+Download the Windows ZIP or Linux TAR.GZ distribution from the
+[Textum releases on Hugging Face](https://huggingface.co/datasets/textum-org/releases/tree/main).
+The `windows` and `linux` folders contain the archives and their SHA-256 checksum files.
 
-Currently we do not have hosting for the distribution archives yet.
+Extract the entire archive and run `textum.exe` on Windows or `textum` on Linux.
+Keep the executable together with the other files in the extracted folder.
+Python installation and compilation are handled by the distribution build.
 
-We will set up public hosting in the future. For now, contact us through the appropriate channels.
+On Windows, you can create a desktop shortcut by right-clicking `textum.exe`
+and choosing `Send to > Desktop (create shortcut)`.
 
-The downloaded archive file contains all required files for running the application. Textum does not require an internet connection and sends no data to external services.
+## Downloading Models
 
-### Starting Textum
+Open **Model Hub** before starting your first job. Download the recognition
+model you want to use, plus **YOLO Segmentation** for handwritten jobs.
+Wait for the download and checksum verification to finish, then choose the
+model under **Model to use** on Home.
 
-Extract the zip file and run the executable file named `textum`.
+Internet access is needed to download the application and models. Recognition,
+review and export run locally. Your documents are processed on your computer.
+Once the required models are installed, you can work offline.
 
-Note that the executable has to be run from inside the folder, otherwise it cannot find its application files.
-
-#### Creating a desktop shortcut (Windows)
-
-Creating a desktop shortcut is possible though:
-
-- In the extracted folder, right-click on `textum.exe`
-- Select `Send to > Desktop (create shortcut)`
-- This will create a desktop shortcut, allowing you to start the application from the desktop
-- Notably, starting Textum from the Windows start menu is **not supported**
-
-## ▶️ Next Steps
-
-- Continue to [Quick Start](quick-start.md) to run your first recognition job
-- Or have a look at the [User Guide](../user-guide/overview.md) to learn about all the features
+See [Model Hub](../user-guide/model-hub.md) for model sizes and selection.
 
 ## System Requirements
 
-- CUDA-capable GPU (recommended, but not required)
-- 8GB RAM should work, but 16GB is better
-- ~20GB disk space
-- Windows 10/11 or Linux. MacOS is not tested
+- Windows 10/11 or Linux for the provided distributions
+- A CUDA-capable GPU is recommended for faster recognition
+- Enough RAM for the selected model and your documents, especially when using CPU recognition
+- Free disk space for the extracted application, downloaded models and job results
 
-## 🛠️ For Developers
+Model Hub shows approximate model download sizes and GPU memory guidance.
+Churro3B uses substantially more memory than TrOCR. CPU recognition is available
+when a compatible GPU is unavailable, though large models can be slow.
 
-For development setup and building from source, see [Building from Source](../development/building.md).
+## ▶️ Next Steps
+
+Continue to [Quick Start](quick-start.md) to create and review your first job.

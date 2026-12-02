@@ -1,17 +1,16 @@
 # Textum GUI testing
 
-Use this guide for general application regression testing. For the focused
-Richard–Wilhelm PR checklist, see [GUI-TESTING-rw-integration.md](GUI-TESTING-rw-integration.md).
-Run the short smoke test first and select the extended cases relevant to the
+Use this guide for general application regression testing. Run the short smoke
+test first and select the extended cases relevant to the
 change or release. Record the commit, OS, app build, model and device, fixture,
 and each result as Pass, Fail, Blocked or Not reproduced.
 
 ## Setup and fixtures
 
 Use a disposable working directory with test jobs and copies of input files.
-Changes to working-directory settings may require an app restart. Follow the
-README for dependency installation and local model preparation. Launch the
-appropriate build and record its commit. Keep expected transcription text and
+Use Settings to open the current working directory. Follow the
+repository README for dependency installation and use Model Hub to prepare
+models. Launch the appropriate build and record its commit. Keep expected transcription text and
 page order alongside the fixtures.
 
 Prepare a clear printed image, a handwritten image, a small multipage PDF and

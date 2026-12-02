@@ -2,10 +2,11 @@
 
 Create and configure text recognition jobs. A _job_ is a task that processes your input files (images or PDFs) to recognize text. Each job processes one set of input files and produces results you can review and export.
 
-<figure style="margin-bottom: 0;">
-  <img src="/resources/screens/home.png" alt="Home View" style="border: 1px solid #ccc;">
-  <figcaption style="text-align: center; font-style: italic; color: #666; margin-top: 0.5em; margin-bottom: 0;">Home view for creating new text recognition jobs</figcaption>
-</figure>
+## Before Starting
+
+Download the required models in [Model Hub](model-hub.md), then choose
+**Model to use** on Home. Printed jobs use Kosmos-2.5. Handwritten jobs use
+Churro3B or TrOCR and also require YOLO Segmentation.
 
 ## Starting a recognition Job
 
@@ -20,11 +21,6 @@ Create and configure text recognition jobs. A _job_ is a task that processes you
 - **Folder** - All images in a folder of image files
 
 ## Job Settings
-
-<figure style="margin-bottom: 0;">
-  <img src="/resources/screens/job-creation.png" alt="Home View" style="border: 1px solid #ccc;">
-  <figcaption style="text-align: center; font-style: italic; color: #666; margin-top: 0.5em; margin-bottom: 0;">Job Creation Dialog</figcaption>
-</figure>
 
 ### Job Name
 Descriptive name to identify the job (defaults to current time and date)
@@ -55,11 +51,6 @@ Double page splits are named like `Page 1 (Left)` and `Page 1 (Right)` in the Re
 
 ### Correct orientation
 
-<figure style="margin-bottom: 0;">
-  <img src="/resources/screens/job-creation2.png" alt="Home View" style="border: 1px solid #ccc;">
-  <figcaption style="text-align: center; font-style: italic; color: #666; margin-top: 0.5em; margin-bottom: 0;">Job Creation Dialog: Rotation Correction</figcaption>
-</figure>
-
 In the small preview window you can select an arbitrary page from your input, by default it displays the first page. However, in a book, for example, the first few pages are usually empty. If so select another page from the dropdown to use as a preview.
 
 Now, please rotate the page correctly. Your selected rotation (0°, 90°, 180°, or 270°) will be applied to the **whole input**. This means your job input file(s) always need to have the same consistent orientation, e.g. it is **not** possible to _only_ rotate _one_ page.
@@ -70,4 +61,4 @@ The Job appears in the [Job Control](job-control.md) view where you can monitor 
 
 If the option `Auto-start Jobs` is enabled in settings (enabled by default), your job will start automatically. If this option is disabled, just go to the Job Control View and click `Start` on your job.
 
-There is also a configurable limit on the number of concurrent jobs, if this limit is reached a newly created job will not be started automatically and also has to be started manually by you. See [Job Control](job-control.md) for more information.
+There is also a configurable limit on the number of concurrent jobs, if this limit is reached a newly created job will wait in Pending state until capacity is available. See [Job Control](job-control.md) for more information.

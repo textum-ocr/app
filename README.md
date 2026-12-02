@@ -69,9 +69,8 @@ before the test command.
 
 the suite uses mocks, generated fixtures and small model tests. it does not
 establish pretrained OCR quality, real CUDA recovery or native GUI and
-packaged-build behavior. see [general GUI testing](docs/GUI-TESTING.md),
-[integration GUI testing](docs/GUI-TESTING-rw-integration.md) and
-[TODO](docs/TODO.md) for those checks.
+packaged-build behavior. see [general GUI testing](documentation/docs/internal/GUI-TESTING.md)
+and [TODO](documentation/docs/internal/TODO.md) for those checks.
 
 ## models
 
@@ -171,7 +170,7 @@ To disable blocking for a launch, set `CUDA_LAUNCH_BLOCKING=0` before starting
 the same environment defaults without CUDA initialization here. Standalone
 diagnostic scripts do not run this application entry-point setup. Allocator
 tuning remains off by default; explicit allocator environment values are not
-changed. See [TODO](docs/TODO.md) for the performance/error-reporting follow-up.
+changed. See [TODO](documentation/docs/internal/TODO.md) for the performance/error-reporting follow-up.
 
 pretrained models are required, are not included in this repository, and must be placed in `resources/models/`.
 
@@ -237,8 +236,8 @@ Textum does **not** enable `PYTORCH_CUDA_ALLOC_CONF=expandable_segments:True`
 automatically. This is separate from CPU recovery. The experimental allocation
 strategy may help fragmentation on supported Linux CUDA builds; its benefit for
 Textum is unmeasured, and standard PyTorch 2.8 Windows builds do not support it.
-See the [allocator decision](docs/richard-wilhelm-integration.md#decisions-and-adaptations) and
-[benchmark TODO](docs/TODO.md). Existing user allocator settings are untouched.
+See the [allocator decision](documentation/docs/internal/richard-wilhelm-integration.md#decisions-and-adaptations) and
+[benchmark TODO](documentation/docs/internal/TODO.md). Existing user allocator settings are untouched.
 For an explicit supported-Linux experiment, set it before launching, for example:
 
 ```sh
@@ -731,10 +730,10 @@ and generate their inputs rather than restoring historical JPEG fixtures.
 ## Integration verification handoff (2026-10-17)
 
 The Richard/Wilhelm semantic implementation and scoped local history/preservation
-audit are summarized in the [integration inventory](docs/richard-wilhelm-integration.md).
+audit are summarized in the [integration inventory](documentation/docs/internal/richard-wilhelm-integration.md).
 This is not certification of full OCR parity or release readiness; real-model,
 Windows/CUDA, native/offline builds, licensing and revisit checks remain in
-[TODO](docs/TODO.md). No rebase/merge/push was performed during the audit.
+[TODO](documentation/docs/internal/TODO.md). No rebase/merge/push was performed during the audit.
 
 The fresh final suite passes 573 tests using the declared dependency stack in
 a separate requirements-constrained overlay. The development venv remains on

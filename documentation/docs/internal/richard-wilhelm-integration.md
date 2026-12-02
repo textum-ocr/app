@@ -1,5 +1,8 @@
 # Richard and Wilhelm integration
 
+This is the historical integration record. For current model selection and
+delivery, see [Model Hub](../user-guide/model-hub.md).
+
 This document records the semantic port from Richard's `richard_fix_and_addon`
 and Wilhelm's `richard_fix_plus_churro3b` onto the refactored main branch.
 Wilhelm based his work on Richard's branch, and their histories overlap. The

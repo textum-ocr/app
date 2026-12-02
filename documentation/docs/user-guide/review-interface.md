@@ -10,8 +10,8 @@ Verify and correct recognized text in the side-by-side review interface.
 ## Access
 
 1. Go to [Job Control](job-control.md) view
-3. Click the `Review` button on a job
-4. Interface opens in a new window
+2. Click the `Review` button on a job
+3. Interface opens in a new window
 
 ## Layout
 
@@ -84,6 +84,30 @@ Review each page:
 
 The Mark as Done functionality is particularly useful for large inputs, as it allows you to track your progress within the document and continue at a later stage, exactly where you left off.
 When you mark a page as done, a little checkmark shows up next to it in the page selector dropdown.
+
+## Re-run OCR on a Page
+
+Select a page and click **Re-run OCR**. This works for processed and skipped
+pages in printed and handwritten jobs. The confirmation explains that successful
+OCR replaces the page's text, manual edits and bounding boxes, and clears its
+Done state.
+
+The rerun uses the page's recorded recognition engine. For older results without
+engine metadata, it uses the current model setting for the job type. Install
+that model in Model Hub before rerunning. Printed-page reruns bypass automatic
+text screening.
+
+While OCR is waiting or running, the page selector marks the active page and the
+notice identifies it, including the side of a split page. That page's editor is
+locked while you can continue reviewing other pages. Click **Cancel OCR** to
+stop at the next safe point. Cancellation or an OCR failure preserves the previous
+page text.
+
+## Skipped Pages and Output Notices
+
+Skipped pages remain in the page selector with their image and screening reason.
+Inspect them before exporting. Review and Job Control also show notices for
+summary or partial output and completeness mismatches when diagnostics are present.
 
 ## Export
 

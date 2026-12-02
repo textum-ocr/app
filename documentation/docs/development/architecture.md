@@ -2,44 +2,43 @@
 
 ## Technology Stack
 
-- **PySide6** - Cross-platform GUI
-- **qfluentwidgets** - Modern Qt Theming Framework
-- **Transformers** - Model loading and inference
-- **Ultralytics / YOLOv9** – Region and line segmentation
-- **PyMuPDF (fitz)** – PDF rasterization
-- **OpenCV / scikit-image / Pillow** – Image preprocessing
-- **python-docx / Qt PDF** – Export to DOCX and PDF
-- **SQLAlchemy / SQLite** - Job Database
-- **Nuitka** – Compilation to native standalone executable
+- **PySide6 / QFluentWidgets** - Desktop interface and dialogs
+- **PyTorch / Transformers** - Recognition model loading and inference
+- **ONNX Runtime / YOLOv9** - CPU region and line segmentation
+- **pypdfium2** - PDF rasterization
+- **OpenCV / scikit-image / Pillow** - Image preprocessing
+- **python-docx / Qt PDF** - DOCX and PDF export
+- **SQLAlchemy / SQLite** - Job database
+- **Nuitka / GitHub Actions** - Standalone Windows and Linux distributions
 
 ## Recognition Pipeline
 
-<figure style="margin-bottom: 0;">
-  <img src="/resources/screens/pipeline-arch.png" alt="Pipeline architecture diagram" style="border: 1px solid #ccc;">
-  <figcaption style="text-align: center; font-style: italic; color: #666; margin-top: 0.5em; margin-bottom: 0;">Textum OCR/HTR processing pipeline architecture</figcaption>
-</figure>
+Input images or PDF pages are preprocessed, optionally rotated and split, then
+passed to the selected recognition engine. Handwritten jobs use YOLO region and
+line segmentation. Churro3B reads whole pages and TrOCR reads segmented lines.
+Printed jobs use Kosmos-2.5, with optional text screening when YOLO is installed.
 
-## Internal Data Representation
+Dictionary postprocessing adds unknown-word markers. Results and processed
+images are saved in the working directory for Review and export.
 
-- Jobs and their statuses are saved in an SQLite database.
-- Each job's content is saved as a JSON file in the working directory, including the recognized text with bounding boxes.
-- Both the handwritten and printed pipeline produce the same JSON format, to make post-processing easier.
-- The processed images are also saved in the working directory.
+## Results and Review
 
-### Job JSON Representation
-```json
-[
-  {
-    "page_id": "x" | "x.1" | "x.2",
-    "text": ["line 1", "line 2", ...],
-    "with_regions": [
-      {"text": "line 1", "bbox": [x0, y0, x1, y1]},
-      {"text": "line 2", "bbox": [x0, y0, x1, y1]},
-      ...
-    ],
-    "image_path": "<working dir>/processed_images/<job_i>/PAGE1.jpg",
-    "error": null | "error string"
-  },
-  ...
-]
-```
+SQLite stores job metadata and status. Each completed job has a JSON object
+with `_version: 2` and a `pages` array. Each page contains its ID, image path,
+Done state, editable lines, line map and original OCR annotations. Optional
+diagnostics record the engine, screening outcome and output completeness.
+
+The line map connects edited text with original annotations for image highlighting.
+Review saves preserve diagnostic fields. A page OCR rerun replaces the selected
+page after confirmation and preserves the other pages.
+
+The schema and normalization rules live in `app/models/job_result.py`.
+Older v1 job files require the migration script before opening them in Review.
+
+## Model Delivery
+
+The Model Hub registry and downloader manage model installation in the user's
+application data directory. Model readiness is checked before job processing.
+The packaged runtime and downloaded model files are delivered separately.
+
+See [Machine Learning Models](models.md) for the registry and engine details.

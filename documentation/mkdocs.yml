@@ -46,9 +46,8 @@ nav:
   - Getting Started:
     - Installation: getting-started/installation.md
     - Quick Start: getting-started/quick-start.md
-    - Gallery: getting-started/gallery.md
   - User Guide:
-    - Overview: user-guide/overview.md
+    - Model Hub: user-guide/model-hub.md
     - Creating Jobs: user-guide/creating-jobs.md
     - Job Control: user-guide/job-control.md
     - Review Interface: user-guide/review-interface.md
@@ -57,9 +56,12 @@ nav:
   - Troubleshooting: troubleshooting.md
   - For Developers:
     - Machine Learning Models: development/models.md
-    - Building from Source: development/building.md
+    - Builds and Releases: development/building.md
     - Architecture: development/architecture.md
-    - Tips and Tricks: development/tricks.md
+  - Internal Developer Notes:
+    - GUI Testing: internal/GUI-TESTING.md
+    - Richard and Wilhelm Integration: internal/richard-wilhelm-integration.md
+    - TODO: internal/TODO.md
 
 plugins:
   - search

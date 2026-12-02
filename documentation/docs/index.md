@@ -11,42 +11,39 @@ hide:
 </figcaption>
 </figure>
 
-Textum is a desktop application for handwritten and printed text recognition. It contains a sophisticated review interface and handles all steps of the workflow: from input files, to text recognition, manual review and exporting to various formats. Textum works fully offline and doesn't send any data to external services. The application is provided free of charge.
+Textum is a desktop application for handwritten and printed text recognition. It contains a sophisticated review interface and handles all steps of the workflow: from input files, to text recognition, manual review and exporting to various formats. Recognition, review and export run locally. Download the application and your chosen models before working offline. The application is provided free of charge.
 
 🛠️ The Source Code can be found here: [github.com/textum-ocr/app](https://github.com/textum-ocr/app).
-
-🖼️ If you want to see more of the interface, visit the [Gallery](getting-started/gallery.md).
 
 ## Features
 
 - Easy installation. Just download, extract and start working
 - Process single images, PDFs, or folders of images
 - Printed text recognition with [Kosmos-2.5](https://huggingface.co/microsoft/kosmos-2.5), primarily for Latin scripts
-- Handwritten text recognition with [TrOCR](https://huggingface.co/microsoft/trocr-base-handwritten) (fine-tuned on holocaust diaries)
-- Models are bundled with the application, no separate downloads needed
+- Handwritten text recognition with Churro3B or TrOCR
+- Download and manage recognition models in [Model Hub](user-guide/model-hub.md)
+- Re-run OCR on a selected page directly from Review
 - Intuitive side-by-side review interface
 - Automated highlighting of likely OCR errors, via dictionaries (currently German, English, Dutch)
 - Export to plain text, DOCX, or PDF. ALTO or PAGE XML are currently not yet supported
-- Works fully offline. No data is sent anywhere.
+- Windows and Linux distributions available on Hugging Face
+- Local recognition with installed models
 
 ## ▶️ Next Steps
 
 - 😀 Users: proceed to the [Installation](getting-started/installation.md)
-- 🛠️ Developers: See how to [build and run the app locally](development/building.md)
+- 🛠️ Developers: See [Builds and Releases](development/building.md)
 
 ## System Requirements
 
-- CUDA-capable GPU (recommended, but not required)
-- 8GB RAM should work, but 16GB is better
-- ~20GB disk space
-- Windows 10/11 or Linux. MacOS is not tested
+See [Installation](getting-started/installation.md) for distribution and storage
+requirements, and [Model Hub](user-guide/model-hub.md) for model memory guidance.
 
 ## How It Works
 
 1. **Preprocess** - Image enhancement and normalization
 2. **Segment** - YOLO-based line and region detection (handwritten only)
-3. **Recognize** - Kosmos-2.5 (printed) or TrOCR (handwritten)
+3. **Recognize** - Kosmos-2.5 (printed), Churro3B or TrOCR (handwritten)
 4. **Postprocess** - Spell checking and corrections
 5. **Review** - Manual verification and editing
 6. **Export** - Save as text, DOCX, or PDF
-

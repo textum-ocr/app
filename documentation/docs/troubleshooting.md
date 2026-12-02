@@ -1,136 +1,55 @@
----
-hide:
-  - navigation
----
-
 # Troubleshooting
 
-Common issues and possible solutions.
+## Models Missing or Jobs Will Not Start
 
-## Installation Issues
+Open **Model Hub** and check that the selected recognition model is installed.
+Handwritten jobs also require **YOLO Segmentation**. Use **Resume / Repair**
+for an incomplete download, then select the model under **Model to use** on Home.
 
-### Models Not Detected
-**For users**: Models should be bundled with the application. If missing, re-download the application or ask your admin.
+Check that input files are accessible and that there is enough disk space for
+the downloaded models and generated page images. Model downloads need internet
+access. Recognition works offline after installation.
 
-**For developers**:
+## Slow Processing or High Memory Use
 
-- Run `python scripts/fetch_models.py -p resources`
-- Verify models in `resources/models/`
-- Check directory structure matches expected layout
-- Ensure all files present (not just directories)
-- Check file permissions
-- Review application log
+Check the job card and application log for the device being used. CPU recognition
+can be slow, especially with Churro3B. A supported CUDA GPU and enough free GPU
+memory help with recognition. Segmentation runs on CPU.
 
-### CUDA Issues
+Close other memory-heavy applications and reduce concurrent CPU jobs in Settings.
+Consider TrOCR for suitable handwriting when Churro3B is too demanding.
+Compare the output on representative pages before processing a large collection.
 
-- Verify GPU is available
-- Windows: ensure drivers are installed and up-to-date
-- Check CUDA version compatibility (12.8 is supported)
-- Check GPU memory availability
+## Skipped Pages or Unexpected Text
 
-## Runtime Issues
+Printed-page screening can skip pages without valid text regions. Open the page
+in Review and inspect the reason and original image. If it contains text, click
+**Re-run OCR** to recognize it without screening.
 
-### Application Won't Start
+Check job type, model choice, image orientation and scan quality. The language
+setting controls dictionary highlighting. It does not choose a different recognition
+model. Save a copy of important edits before rerunning OCR, since successful
+page reruns replace those edits.
 
-- Check application log
-- Run from command line for errors
-- Check system requirements (RAM, disk)
+## Older Jobs and Application Data
 
-### Slow Application start
-- If your hardware is older you may experience a long application start
+Linux/macOS installations previously using `~/.cache/textum-data/` receive a
+migration dialog at startup. See [Settings](user-guide/settings.md) for current
+storage locations.
 
-### Jobs Fail to Start
+Older v1 job results require `scripts/migrate_job_schema_v1_to_v2.py` before
+Review can open them. Back up the results and read the script's `--help` before
+performing a migration.
 
-- Check input files exist and are accessible
-- Verify file permissions
-- Check disk space
-- Ensure models loaded
-- Check GPU memory
-- Review application log
+## Export or Startup Problems
 
-### Recognition Errors
+Extract the complete distribution before launching Textum. Keep its runtime files
+together. For export errors, check the destination's permissions and free space,
+save edits and try another export format.
 
-- Check image quality (resolution, contrast)
-- Verify correct job type (printed vs handwritten)
-- Ensure correct language selected
-- Try preprocessing images
-- Check that model files are complete
-- However, it may just be that the recognition methods currently implemented in Textum are not fit for your specific document style
+## Reporting an Issue
 
-### Out of Memory
-
-- Reduce max concurrent jobs (Settings)
-- Process smaller batches
-- Close other applications
-- Check available RAM/VRAM
-- Process images individually
-
-## User Interface Issues
-
-### Interface Not Responding
-
-- Running a job may be resource hungry and slow the entire system down
-- Reduce concurrent jobs
-- Check system resources
-- Restart application
-- Review log
-
-## Performance Issues
-
-### Slow Processing
-
-- Check GPU being used (not CPU) in the application log (can be opened form Settings)
-- Verify if CUDA working
-- Reduce image resolution if very large
-- Process fewer pages at once
-- Ensure models loaded properly
-- Check system resources
-
-### High Memory Usage
-
-- Reduce concurrent jobs
-- Process smaller batches
-- Close other applications
-- Restart app
-- Monitor memory usage in task manager
-
-## Export Issues
-
-### Export Fails
-
-- Check disk space
-- Verify write permissions
-- Ensure job completed
-- Check file path length and restrictions (Windows)
-- Try different format
-- Review log
-
-## Application Logs
-
-Can be opened from the Settings.
-
-**Location**: `<working directory>/log.txt`
-
-Check logs for:
-
-- Error messages
-- Specific error codes
-- Stack traces
-
-## System Information for Reporting
-
-When reporting issues, include:
-
-- Operating system and version
-- Python version, if running from dev environment
-- GPU model and drivers
-- Textum version
-- Relevant log file output
-- Steps to reproduce
-
-## Quick Fixes
-
-- **Restart Application** - Fixes many temporary issues
-- **Check Logs** - Provides specific error details
-- **Verify Models** - Ensure all are present and complete
-- **Check Resources** - RAM, disk space, GPU memory
+Open the application log from Settings. It is stored as
+`<working directory>/log.txt`. Include the Textum version shown on Home, operating
+system, selected model, device and driver information, relevant log messages,
+and the steps needed to reproduce the problem.
