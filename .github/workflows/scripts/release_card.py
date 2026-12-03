@@ -16,8 +16,18 @@ _ARCHIVE_PATH = re.compile(
 _HEADER = """---
 pretty_name: Textum Downloads
 viewer: false
+license: agpl-3.0
+language:
+- en
+task_categories:
+- image-to-text
+- image-segmentation
+- object-detection
 tags:
 - ocr
+- htr
+- handwritten-text-recognition
+- document-layout-analysis
 - desktop-app
 - software-releases
 ---
