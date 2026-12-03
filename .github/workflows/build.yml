@@ -346,6 +346,8 @@ jobs:
         with:
           name: ${{ needs.build-windows.outputs.archive-name }}
           path: release-artifacts/windows
+          # Keep the distribution ZIP intact for the Hugging Face uploader.
+          skip-decompress: true
 
       - name: Publish Windows archive to Hugging Face
         id: upload-hf-windows
@@ -386,6 +388,7 @@ jobs:
         with:
           name: ${{ needs.build-linux.outputs.archive-name }}
           path: release-artifacts/linux
+          skip-decompress: true
 
       - name: Publish Linux archive to Hugging Face
         id: upload-hf-linux
