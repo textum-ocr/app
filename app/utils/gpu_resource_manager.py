@@ -2,8 +2,8 @@
 
 Estimates port Richard's resource policy: fp16 model footprint, 30% activation
 allowance, and 1 GiB allocator headroom. These are heuristics, not reservations
-or guarantees against OOM: memory can change after the snapshot. Wilhelm's
-exact compiled-architecture check precedes memory queries. Known context faults
+or guarantees against OOM: memory can change after the snapshot. The compiled
+CUDA architecture check precedes memory queries. Known context faults
 latch process-wide CPU mode; engine-specific page retries are separate items.
 """
 
@@ -234,8 +234,6 @@ def _preflight_model_device(model_name: str) -> tuple[str, str | None]:
         return "cpu", NO_CUDA_REASON
 
     # Use the current device, as the loaders do, rather than source GPU 0.
-    # Exact sm_* membership preserves Wilhelm's conservative source policy;
-    # absence is not proof that no CUDA binary/PTX compatibility exists.
     try:
         major, minor = torch.cuda.get_device_capability()
         capability = f"sm_{major}{minor}"
@@ -243,10 +241,12 @@ def _preflight_model_device(model_name: str) -> tuple[str, str | None]:
     except Exception as exc:
         report_cuda_fault(exc)
         return "cpu", f"Cannot query CUDA capability: {exc}"
-    if capability not in supported:
+    # Generic cubins can run on a GPU with the same major and a higher minor
+    # compute capability. For example, sm_86 binary code can run on sm_89.
+    if not any(f"sm_{major}{compiled_minor}" in supported for compiled_minor in range(minor + 1)):
         return "cpu", (
-            f"GPU CUDA capability {capability} is not listed in this PyTorch "
-            "build's compiled architectures; using CPU"
+            f"GPU CUDA capability {capability} has no compatible compiled architecture "
+            "in this PyTorch build; using CPU"
         )
 
     try:

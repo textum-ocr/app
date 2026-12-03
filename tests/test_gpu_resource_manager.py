@@ -437,6 +437,13 @@ class CUDACapabilityPolicyTests(unittest.TestCase):
         self.architectures.assert_called_once_with()
         self.memory.assert_called_once_with()
 
+    def test_ada_accepts_ampere_cubins_from_the_same_major_version(self):
+        self.capability.return_value = (8, 9)
+        self.architectures.return_value = ["sm_70", "sm_75", "sm_80", "sm_86", "sm_90", "sm_100", "sm_120"]
+
+        self.assertEqual(resources.select_model_device("trocr"), ("cuda", None))
+        self.memory.assert_called_once_with()
+
     def test_unsupported_architecture_falls_back_before_memory_query(self):
         self.capability.return_value = (7, 5)
         callback = Mock()
@@ -480,9 +487,8 @@ class CUDACapabilityPolicyTests(unittest.TestCase):
         self.assertEqual(self.capability.call_args_list, [call(), call()])
         self.memory.assert_called_once_with()
 
-    def test_source_exact_membership_policy_does_not_accept_ptx_or_near_match(self):
-        # Preserve Wilhelm's policy, not a universal CUDA compatibility claim.
-        for architectures in (["compute_86"], ["sm_80"], ["sm_860"], ["sm_86a"]):
+    def test_ptx_higher_minor_other_major_and_specialized_targets_are_not_accepted(self):
+        for architectures in (["compute_86"], ["sm_89"], ["sm_75"], ["sm_860"], ["sm_86a"]):
             with self.subTest(architectures=architectures):
                 self.architectures.return_value = architectures
                 device, reason = resources.select_model_device("trocr")
