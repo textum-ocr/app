@@ -39,7 +39,9 @@ _FOOTER = """## Getting started
 2. From the extracted folder, open `textum.exe` on Windows or run `./textum.bin` on Linux.
 3. Use **Model Hub** in Textum to download the OCR models you need.
 
-[Installation guide](https://textum-ocr.github.io/getting-started/installation/) · [Release notes](https://github.com/textum-ocr/app/releases) · [All files]({repo_url}/tree/main)
+- [Installation guide](https://textum-ocr.github.io/getting-started/installation/)
+- [Release notes](https://github.com/textum-ocr/app/releases)
+- [All files]({repo_url}/tree/main)
 
 ![Textum review interface with a scanned page alongside its recognized text](https://textum-ocr.github.io/resources/screens/review.png)
 """
@@ -71,7 +73,7 @@ def render_release_card(repo_id: str, files: dict[str, int | None]) -> str:
     lines = [_HEADER]
     if versions:
         latest, *older = versions
-        lines.extend([f"## Latest release · v{latest}", "",
+        lines.extend([f"## Latest release (v{latest})", "",
                       "| Platform | Download | Verify |", "| --- | --- | --- |"])
         for platform, extension in _PLATFORMS.items():
             path = releases[latest].get(platform)
@@ -93,7 +95,7 @@ def render_release_card(repo_id: str, files: dict[str, int | None]) -> str:
                     if path:
                         download, checksum = links(path)
                         cell = f"[Download .{extension}]({download})"
-                        cells.append(f"{cell} · {checksum}" if checksum else cell)
+                        cells.append(f"{cell} ({checksum})" if checksum else cell)
                     else:
                         cells.append("—")
                 lines.append("| " + " | ".join(cells) + " |")

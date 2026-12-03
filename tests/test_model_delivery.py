@@ -48,7 +48,8 @@ class HuggingFaceReleaseCardTests(unittest.TestCase):
             other: 50,
         })
 
-        self.assertIn("## Latest release · v0.10.0", card)
+        self.assertIn("## Latest release (v0.10.0)", card)
+        self.assertNotRegex(card, r"[·;]")
         self.assertIn(f"{latest}?download=true", card)
         self.assertIn(f"{latest}.sha256)", card)
         self.assertIn("3.00 GiB", card)
@@ -134,7 +135,7 @@ class HuggingFaceReleaseCardTests(unittest.TestCase):
             ["v0.9.0", "v0.8.0", "v0.3.0"],
         ]
         for card, history in zip(cards, expected_history, strict=True):
-            self.assertIn("## Latest release · v0.10.0", card)
+            self.assertIn("## Latest release (v0.10.0)", card)
             latest, older = card.split("## Older releases")
             self.assertIn("windows/textum-dist-windows-0.10.0.zip?download=true", latest)
             self.assertIn(f"{windows_old}?download=true", older)
