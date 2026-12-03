@@ -53,7 +53,10 @@ _FOOTER = """## Getting started
 - [Release notes](https://github.com/textum-ocr/app/releases)
 - [All files]({repo_url}/tree/main)
 
-![Textum review interface with a scanned page alongside its recognized text](https://textum-ocr.github.io/resources/screens/review.png)
+<figure style="text-align: center">
+  <img src="https://textum-ocr.github.io/resources/screens/review.png" alt="Editable transcription on the left and scanned page on the right">
+  <figcaption><em>Textum review interface with a scanned page alongside its recognized text</em></figcaption>
+</figure>
 """
 
 
