@@ -85,6 +85,63 @@ class HuggingFaceReleaseCardTests(unittest.TestCase):
         self.assertIn(f"{windows}?download=true".encode(), additions["README.md"])
         self.assertIn(f"{linux}?download=true".encode(), additions["README.md"])
 
+    def test_ci_uploads_promote_the_newest_version_and_keep_history_in_order(self):
+        windows_old = "windows/textum-dist-windows-0.9.0.zip"
+        linux_old = "linux/textum-dist-linux-0.9.0.tar.gz"
+        published = {
+            "windows/textum-dist-windows-0.3.0.zip": 50,
+            windows_old: 100,
+            linux_old: 100,
+        }
+        api = self.enterContext(patch.object(self.uploader, "HfApi")).return_value
+        api.dataset_info.side_effect = lambda *args, **kwargs: SimpleNamespace(
+            sha="a" * 40,
+            siblings=[SimpleNamespace(rfilename=path, size=size) for path, size in published.items()],
+        )
+
+        def commit(**kwargs):
+            for operation in kwargs["operations"]:
+                value = operation.path_or_fileobj
+                size = len(value) if isinstance(value, bytes) else Path(value).stat().st_size
+                published[operation.path_in_repo] = size
+                if operation.path_in_repo == "README.md":
+                    cards.append(value.decode())
+            return SimpleNamespace(commit_url="")
+
+        archive_dir = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        cards = []
+        api.create_commit.side_effect = commit
+        uploads = [
+            ("windows", "0.10.0", "zip"),
+            ("linux", "0.10.0", "tar.gz"),
+            ("linux", "0.8.0", "tar.gz"),
+        ]
+        with (
+            contextlib.redirect_stdout(io.StringIO()),
+            patch.dict(os.environ, {"HF_TOKEN": "fixture", "GITHUB_OUTPUT": ""}),
+        ):
+            for platform, version, extension in uploads:
+                archive = archive_dir / f"textum-dist-{platform}-{version}.{extension}"
+                archive.write_bytes(b"test archive")
+                self.assertEqual(self.uploader.main([
+                    "--repo-id", self.repo_id, "--platform", platform, "--file", str(archive),
+                ]), 0)
+
+        self.assertIn("No build for v0.10.0", cards[0])
+        expected_history = [
+            ["v0.9.0", "v0.3.0"],
+            ["v0.9.0", "v0.3.0"],
+            ["v0.9.0", "v0.8.0", "v0.3.0"],
+        ]
+        for card, history in zip(cards, expected_history, strict=True):
+            self.assertIn("## Latest release · v0.10.0", card)
+            latest, older = card.split("## Older releases")
+            self.assertIn("windows/textum-dist-windows-0.10.0.zip?download=true", latest)
+            self.assertIn(f"{windows_old}?download=true", older)
+            self.assertIn(f"{linux_old}?download=true", older)
+            self.assertEqual(re.findall(r"^\| (v[\d.]+) \|", older, re.MULTILINE), history)
+        self.assertIn("linux/textum-dist-linux-0.10.0.tar.gz?download=true", cards[-1].split("## Older releases")[0])
+
 
 class ModelDeliveryTests(unittest.TestCase):
     def test_fetch_preserves_existing_models_and_pins_churro(self):
