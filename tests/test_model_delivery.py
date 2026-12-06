@@ -376,11 +376,15 @@ if args[:3] == ["-m", "nuitka", "--version"]:
     raise SystemExit(0)
 if args[:2] == ["-m", "nuitka"]:
     out_dir = None
+    out_filename = "textum.bin"
     for a in args:
         if a.startswith("--output-dir="):
             out_dir = pathlib.Path(a.split("=", 1)[1])
+        elif a.startswith("--output-filename="):
+            out_filename = a.split("=", 1)[1]
     assert out_dir is not None, f"missing --output-dir in {{args}}"
     assert "--mode=standalone" in args, f"missing --mode=standalone in {{args}}"
+    assert "--output-filename=textum" in args, f"missing --output-filename=textum in {{args}}"
     assert "--follow-imports" not in args, f"unexpected --follow-imports in {{args}}"
     assert "--include-package=transformers.models.qwen2_5_vl" in args, "missing shared include flag"
     assert "--nofollow-import-to=transformers.models.qwen3" in args, "missing exclusion from packaging/nuitka-exclusions.txt"
@@ -390,7 +394,7 @@ if args[:2] == ["-m", "nuitka"]:
         raise SystemExit({nuitka_exit})
     dist = out_dir / "textum.dist"
     dist.mkdir(parents=True, exist_ok=True)
-    exe = dist / "textum.bin"
+    exe = dist / out_filename
     exe.write_text("#!/usr/bin/env bash\\nexit 0\\n", encoding="utf-8")
     exe.chmod(0o755)
     shutil.copytree(pathlib.Path.cwd() / "resources", dist / "resources")
@@ -475,9 +479,71 @@ raise SystemExit(f"unexpected fake python args: {{args}}")
             with tarfile.open(tar_path, "r:gz") as archive:
                 shm_member = archive.getmember("textum.dist/torch/bin/torch_shm_manager")
                 self.assertTrue(bool(shm_member.mode & 0o111))
-                self.assertIsNotNone(archive.getmember("textum.dist/textum.bin"))
+                self.assertIsNotNone(archive.getmember("textum.dist/textum"))
                 self.assertIsNotNone(archive.getmember("textum.dist/resources/branding/textum-T-icon.png"))
                 self.assertIsNotNone(archive.getmember("textum.dist/resources/build_info.json"))
+                install_member = archive.getmember("textum.dist/install-desktop.sh")
+                uninstall_member = archive.getmember("textum.dist/uninstall-desktop.sh")
+                self.assertTrue(bool(install_member.mode & 0o111))
+                self.assertTrue(bool(uninstall_member.mode & 0o111))
+                self.assertIsNotNone(archive.getmember("textum.dist/textum.desktop.in"))
+
+    def test_linux_desktop_install_and_uninstall_scripts(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            app_dir = tmp_path / "My Apps" / "textum.dist"
+            (app_dir / "resources" / "branding").mkdir(parents=True)
+            exe = app_dir / "textum"
+            exe.write_text("#!/usr/bin/env bash\nexit 0\n", encoding="utf-8")
+            exe.chmod(0o755)
+            (app_dir / "resources" / "branding" / "textum-T-icon.png").write_bytes(b"pngdata")
+            for asset in ("textum.desktop.in", "install-desktop.sh", "uninstall-desktop.sh"):
+                shutil.copy2(ROOT / "packaging" / "linux" / asset, app_dir / asset)
+
+            fake_home = tmp_path / "home"
+            xdg_data = tmp_path / "xdg-data"
+            fake_home.mkdir()
+            env = {
+                "PATH": os.environ.get("PATH", ""),
+                "HOME": str(fake_home),
+                "XDG_DATA_HOME": str(xdg_data),
+            }
+
+            install = subprocess.run(
+                ["bash", str(app_dir / "install-desktop.sh")],
+                env=env,
+                text=True,
+                capture_output=True,
+                check=False,
+            )
+            self.assertEqual(install.returncode, 0, msg=install.stdout + "\n" + install.stderr)
+
+            desktop_file = xdg_data / "applications" / "textum.desktop"
+            icon_file = xdg_data / "icons" / "hicolor" / "256x256" / "apps" / "textum.png"
+            bin_link = fake_home / ".local" / "bin" / "textum"
+
+            self.assertTrue(desktop_file.is_file())
+            self.assertTrue(icon_file.is_file())
+            self.assertTrue(bin_link.is_symlink())
+            self.assertEqual(bin_link.resolve(), exe.resolve())
+
+            desktop_text = desktop_file.read_text(encoding="utf-8")
+            self.assertIn(f'Exec="{exe}"', desktop_text)
+            self.assertIn(f"Path={app_dir}", desktop_text)
+            self.assertIn("StartupWMClass=textum", desktop_text)
+            self.assertIn("Icon=textum", desktop_text)
+
+            uninstall = subprocess.run(
+                ["bash", str(app_dir / "uninstall-desktop.sh")],
+                env=env,
+                text=True,
+                capture_output=True,
+                check=False,
+            )
+            self.assertEqual(uninstall.returncode, 0, msg=uninstall.stdout + "\n" + uninstall.stderr)
+            self.assertFalse(desktop_file.exists())
+            self.assertFalse(icon_file.exists())
+            self.assertFalse(bin_link.exists())
 
     def test_ci_linux_entrypoint_forwards_ci_flags_from_shared_helper(self):
         with tempfile.TemporaryDirectory() as tmp:

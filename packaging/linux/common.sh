@@ -287,6 +287,7 @@ run_linux_nuitka_build() {
   local nuitka_args=(
     "textum.py"
     "--jobs=$jobs"
+    "--output-filename=textum"
     "--linux-icon=resources/branding/textum-T-icon.png"
     "--file-version=$version"
     "--product-version=$version"
@@ -378,6 +379,18 @@ run_linux_nuitka_build() {
   fi
 
   deduplicate_linux_nvidia_libs "$stage_dist"
+
+  # Stage Linux desktop integration files (desktop entry template + user install/uninstall helpers)
+  local linux_pkg_dir="$root_dir/packaging/linux"
+  for desktop_asset in "textum.desktop.in" "install-desktop.sh" "uninstall-desktop.sh"; do
+    if [[ ! -f "$linux_pkg_dir/$desktop_asset" ]]; then
+      echo "error: required Linux desktop integration file missing: $linux_pkg_dir/$desktop_asset" >&2
+      return 1
+    fi
+    cp -f "$linux_pkg_dir/$desktop_asset" "$stage_dist/$desktop_asset"
+  done
+  chmod 0644 "$stage_dist/textum.desktop.in"
+  chmod 0755 "$stage_dist/install-desktop.sh" "$stage_dist/uninstall-desktop.sh"
 
   # create tar.gz archive in staging dir and publish only after verification succeeds
   local platform_name="linux"
