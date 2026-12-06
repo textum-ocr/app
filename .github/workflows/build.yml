@@ -92,6 +92,19 @@ jobs:
             --with "huggingface-hub>=1.0.0" \
             python -m unittest discover -s tests -p "test_model_delivery.py" -v
 
+      - name: Verify target release version is new on Hugging Face
+        if: ${{ inputs.publish_to_hf }}
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          uv run --no-project \
+            --with "huggingface-hub>=1.0.0" \
+            python .github/workflows/scripts/check_release_version.py \
+            --repo-id textum-org/releases \
+            --platform "${{ inputs.platform }}" \
+            --version "${{ steps.resolve-version.outputs.version }}" \
+            --github-repo "${{ github.repository }}"
+
   confirm-build:
     name: Approve Build
     needs: test

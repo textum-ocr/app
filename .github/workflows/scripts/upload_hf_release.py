@@ -16,7 +16,8 @@ import sys
 from huggingface_hub import CommitOperationAdd, HfApi
 from huggingface_hub.errors import HfHubHTTPError
 
-from release_card import release_snapshot, render_release_card
+from check_release_version import validate_release_version
+from release_card import _ARCHIVE_PATH, release_snapshot, render_release_card
 
 
 def _sha256_file(path: Path) -> str:
@@ -60,6 +61,15 @@ def upload_release(
     print(f"Uploading {filename} ({archive_size / 1024**3:.2f} GiB) to dataset {repo_id}/{platform}/...")
     for attempt in range(3):
         parent_commit, files = release_snapshot(api, repo_id)
+        archive_match = _ARCHIVE_PATH.fullmatch(remote_archive)
+        if archive_match:
+            _plat, archive_version, _ext = archive_match.groups()
+            validate_release_version(
+                version=archive_version,
+                platform=platform,
+                files=files,
+                remote_archive=remote_archive,
+            )
         files.update({remote_archive: archive_size, remote_sha: len(checksum)})
         card = render_release_card(repo_id, files).encode("utf-8")
         operations = [

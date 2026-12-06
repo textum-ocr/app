@@ -114,8 +114,8 @@ class HuggingFaceReleaseCardTests(unittest.TestCase):
         api.create_commit.side_effect = commit
         uploads = [
             ("windows", "0.10.0", "zip"),
+            ("linux", "0.10.0", "AppImage"),
             ("linux", "0.10.0", "tar.gz"),
-            ("linux", "0.8.0", "tar.gz"),
         ]
         with (
             contextlib.redirect_stdout(io.StringIO()),
@@ -129,19 +129,16 @@ class HuggingFaceReleaseCardTests(unittest.TestCase):
                 ]), 0)
 
         self.assertIn("No build for v0.10.0", cards[0])
-        expected_history = [
-            ["v0.9.0", "v0.3.0"],
-            ["v0.9.0", "v0.3.0"],
-            ["v0.9.0", "v0.8.0", "v0.3.0"],
-        ]
-        for card, history in zip(cards, expected_history, strict=True):
+        for card in cards:
             self.assertIn("## Latest release (v0.10.0)", card)
             latest, older = card.split("## Older releases")
             self.assertIn("windows/textum-dist-windows-0.10.0.zip?download=true", latest)
             self.assertIn(f"{windows_old}?download=true", older)
             self.assertIn(f"{linux_old}?download=true", older)
-            self.assertEqual(re.findall(r"^\| (v[\d.]+) \|", older, re.MULTILINE), history)
-        self.assertIn("linux/textum-dist-linux-0.10.0.tar.gz?download=true", cards[-1].split("## Older releases")[0])
+            self.assertEqual(re.findall(r"^\| (v[\d.]+) \|", older, re.MULTILINE), ["v0.9.0", "v0.3.0"])
+        final_latest = cards[-1].split("## Older releases")[0]
+        self.assertIn("linux/textum-dist-linux-0.10.0.AppImage?download=true", final_latest)
+        self.assertIn("linux/textum-dist-linux-0.10.0.tar.gz?download=true", final_latest)
 
     def test_card_prefers_linux_appimage_and_lists_portable_tarball_second(self):
         win_latest = "windows/textum-dist-windows-0.10.0.zip"
@@ -176,8 +173,10 @@ class HuggingFaceReleaseCardTests(unittest.TestCase):
 class ReleaseWorkflowScriptsTests(unittest.TestCase):
     def setUp(self):
         with patch.object(sys, "path", [str(ROOT / ".github/workflows/scripts"), *sys.path]):
+            import check_release_version
             import create_draft_release
             import inspect_archive
+        self.check_release_version = check_release_version
         self.inspect_archive = inspect_archive
         self.create_draft_release = create_draft_release
 
@@ -270,6 +269,60 @@ class ReleaseWorkflowScriptsTests(unittest.TestCase):
         self.assertNotIn("/releases/download/continuous/", script)
         self.assertRegex(script, r'APPIMAGETOOL_SHA256="[0-9a-f]{64}"')
         self.assertIn("sha256sum -c -", script)
+
+    def test_release_version_guard_checks_per_platform_and_rejects_duplicates_or_older(self):
+        guard = self.check_release_version
+        files = {
+            "windows/textum-dist-windows-0.10.0.zip": 100,
+            "linux/textum-dist-linux-0.9.0.AppImage": 100,
+            "linux/textum-dist-linux-0.9.0.tar.gz": 100,
+        }
+
+        # Publishing Linux 0.10.0 after Windows 0.10.0 is allowed (per-platform check)
+        guard.validate_release_version(version="0.10.0", platform="linux", files=files)
+        guard.validate_release_version(version="0.11.0", platform="windows", files=files)
+
+        # Duplicate version for same platform is rejected
+        with self.assertRaises(guard.ReleaseVersionConflictError):
+            guard.validate_release_version(version="0.10.0", platform="windows", files=files)
+        with self.assertRaises(guard.ReleaseVersionConflictError):
+            guard.validate_release_version(version="0.9.0", platform="linux", files=files)
+
+        # Older versions (backports) are rejected per platform
+        with self.assertRaises(guard.ReleaseVersionConflictError):
+            guard.validate_release_version(version="0.9.0", platform="windows", files=files)
+        with self.assertRaises(guard.ReleaseVersionConflictError):
+            guard.validate_release_version(version="0.8.0", platform="linux", files=files)
+
+        # Already published (non-draft) GitHub Release tag is rejected
+        with self.assertRaises(guard.ReleaseVersionConflictError):
+            guard.validate_release_version(
+                version="0.10.0",
+                platform="linux",
+                files=files,
+                published_github_tags={"v0.10.0"},
+            )
+
+        # Per-file mode allows uploading .tar.gz right after .AppImage, but blocks overwriting .AppImage
+        after_appimage = {**files, "linux/textum-dist-linux-0.10.0.AppImage": 100}
+        guard.validate_release_version(
+            version="0.10.0",
+            platform="linux",
+            files=after_appimage,
+            remote_archive="linux/textum-dist-linux-0.10.0.tar.gz",
+        )
+        with self.assertRaises(guard.ReleaseVersionConflictError):
+            guard.validate_release_version(
+                version="0.10.0",
+                platform="linux",
+                files=after_appimage,
+                remote_archive="linux/textum-dist-linux-0.10.0.AppImage",
+            )
+
+    def test_build_workflow_runs_release_version_guard_when_publishing(self):
+        workflow_text = (ROOT / ".github/workflows/build.yml").read_text(encoding="utf-8")
+        self.assertIn("check_release_version.py", workflow_text)
+        self.assertIn("if: ${{ inputs.publish_to_hf }}", workflow_text)
 
 
 class ModelDeliveryTests(unittest.TestCase):
