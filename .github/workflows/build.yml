@@ -4,6 +4,11 @@ name: Build and Release
 on:
   workflow_dispatch:
     inputs:
+      ref:
+        description: 'Optional branch, tag, or commit SHA to build (defaults to selected workflow branch, non-main refs are test builds only)'
+        required: false
+        default: ''
+        type: string
       platform:
         description: 'Target platform(s) to build'
         required: true
@@ -50,10 +55,13 @@ jobs:
     outputs:
       version: ${{ steps.resolve-version.outputs.version }}
       git-commit: ${{ steps.resolve-version.outputs.git-commit }}
+      target-ref: ${{ steps.resolve-version.outputs.target-ref }}
+      is-release-eligible: ${{ steps.resolve-version.outputs.is-release-eligible }}
     steps:
       - name: Checkout repository
         uses: actions/checkout@v7
         with:
+          ref: ${{ inputs.ref || github.ref }}
           fetch-depth: 0
 
       - name: Resolve target build version
@@ -62,12 +70,33 @@ jobs:
           source packaging/linux/common.sh
           VERSION="$(read_default_version "$PWD")"
           GIT_COMMIT="$(read_git_commit_short "$PWD")"
+          INPUT_REF="${{ inputs.ref }}"
+          TARGET_REF="${INPUT_REF:-${{ github.ref_name }}}"
+          IS_MAIN="false"
+          if [[ -z "$INPUT_REF" && "${{ github.ref }}" == "refs/heads/main" ]]; then
+            IS_MAIN="true"
+          elif [[ "$INPUT_REF" == "main" || "$INPUT_REF" == "refs/heads/main" ]]; then
+            IS_MAIN="true"
+          fi
+          if [[ "${{ inputs.publish_to_hf }}" == "true" && "$IS_MAIN" != "true" ]]; then
+            echo "error: refusing to publish to Hugging Face from non-main ref ($TARGET_REF). Leave publish_to_hf unchecked for feature-branch test builds." >&2
+            exit 1
+          fi
+          BUILD_MODE="Test build (GitHub artifacts only)"
+          if [[ "${{ inputs.publish_to_hf }}" == "true" ]]; then
+            BUILD_MODE="Release build (publish to Hugging Face)"
+          fi
           echo "version=$VERSION" >> "$GITHUB_OUTPUT"
           echo "git-commit=$GIT_COMMIT" >> "$GITHUB_OUTPUT"
+          echo "target-ref=$TARGET_REF" >> "$GITHUB_OUTPUT"
+          echo "is-release-eligible=$IS_MAIN" >> "$GITHUB_OUTPUT"
           {
             echo "## Pending Build Confirmation"
             echo ""
-            echo "This will build **version \`$VERSION\`** (commit \`$GIT_COMMIT\`) for \`${{ inputs.platform }}\`."
+            echo "- **Mode:** $BUILD_MODE"
+            echo "- **Ref:** \`$TARGET_REF\` (commit \`$GIT_COMMIT\`)"
+            echo "- **Version:** \`$VERSION\`"
+            echo "- **Platform:** \`${{ inputs.platform }}\`"
           } >> "$GITHUB_STEP_SUMMARY"
 
       - name: Set up Python 3.12
@@ -90,6 +119,8 @@ jobs:
         run: |
           uv run --no-project \
             --with "huggingface-hub>=1.0.0" \
+            --with "httpx" \
+            --with "pyyaml" \
             python -m unittest discover -s tests -p "test_model_delivery.py" -v
 
       - name: Verify target release version is new on Hugging Face
@@ -115,7 +146,7 @@ jobs:
     steps:
       - name: Confirm approved version
         run: |
-          echo "Approved build for version ${{ needs.test.outputs.version }} (commit ${{ needs.test.outputs.git-commit }}, platform=${{ inputs.platform }})"
+          echo "Approved build for ref=${{ needs.test.outputs.target-ref }} version=${{ needs.test.outputs.version }} (commit ${{ needs.test.outputs.git-commit }}, platform=${{ inputs.platform }}, publish_to_hf=${{ inputs.publish_to_hf }})"
 
   build-windows:
     name: Build Windows standalone archive
@@ -138,6 +169,7 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v7
         with:
+          ref: ${{ inputs.ref || github.ref }}
           fetch-depth: 0
 
       - name: 'Configure D: temp, pagefile, CCACHE_DIR, and Defender exclusions'
@@ -215,6 +247,7 @@ jobs:
         with:
           path: ${{ steps.inspect-archive.outputs.archive-path }}
           archive: false
+          retention-days: ${{ inputs.publish_to_hf && 30 || 7 }}
           if-no-files-found: error
 
       - name: Upload Nuitka build logs
@@ -251,6 +284,7 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v7
         with:
+          ref: ${{ inputs.ref || github.ref }}
           fetch-depth: 0
 
       - name: Prepare runner (disk cleanup, swap, ccache, patchelf, Qt libs, appimagetool)
@@ -320,6 +354,7 @@ jobs:
         with:
           path: ${{ steps.inspect-archive.outputs.archive-path }}
           archive: false
+          retention-days: ${{ inputs.publish_to_hf && 30 || 7 }}
           if-no-files-found: error
 
       - name: Upload Linux AppImage
@@ -328,6 +363,7 @@ jobs:
         with:
           path: ${{ steps.inspect-archive.outputs.appimage-path }}
           archive: false
+          retention-days: ${{ inputs.publish_to_hf && 30 || 7 }}
           if-no-files-found: error
 
       - name: Upload Nuitka build logs
@@ -342,10 +378,11 @@ jobs:
 
   publish:
     name: Publish to Hugging Face and draft GitHub Release
-    needs: [build-windows, build-linux]
+    needs: [test, build-windows, build-linux]
     if: >-
       always() &&
       inputs.publish_to_hf &&
+      needs.test.outputs.is-release-eligible == 'true' &&
       !contains(needs.*.result, 'failure') &&
       !contains(needs.*.result, 'cancelled') &&
       (needs.build-windows.result == 'success' || needs.build-linux.result == 'success')

@@ -324,6 +324,24 @@ class ReleaseWorkflowScriptsTests(unittest.TestCase):
         self.assertIn("check_release_version.py", workflow_text)
         self.assertIn("if: ${{ inputs.publish_to_hf }}", workflow_text)
 
+    def test_build_workflow_supports_feature_branch_test_builds_and_blocks_publishing_non_main(self):
+        import yaml
+
+        workflow = yaml.safe_load((ROOT / ".github/workflows/build.yml").read_text(encoding="utf-8"))
+        # PyYAML parses unquoted 'on:' as boolean True
+        dispatch_inputs = workflow[True]["workflow_dispatch"]["inputs"]
+        self.assertIn("ref", dispatch_inputs)
+        self.assertEqual(dispatch_inputs["ref"]["default"], "")
+        self.assertFalse(dispatch_inputs["publish_to_hf"]["default"])
+
+        for job_name in ("test", "build-windows", "build-linux"):
+            checkout_step = workflow["jobs"][job_name]["steps"][0]
+            self.assertEqual(checkout_step["with"]["ref"], "${{ inputs.ref || github.ref }}")
+
+        publish_job = workflow["jobs"]["publish"]
+        self.assertIn("test", publish_job["needs"])
+        self.assertIn("needs.test.outputs.is-release-eligible == 'true'", publish_job["if"])
+
 
 class ModelDeliveryTests(unittest.TestCase):
     def test_fetch_preserves_existing_models_and_pins_churro(self):
