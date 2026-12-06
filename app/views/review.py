@@ -23,7 +23,7 @@ from copy import deepcopy
 from app.models.settings import Settings
 from app.models.model_registry import validate_engine_ready
 from app.models.job_result import load_job, save_job, build_fresh_page_result, line_groups_to_line_map, line_map_to_line_groups, sync_live_line_groups, normalize_ocr_diagnostics
-from app.views.card_style import place_primary_button_right
+from app.views.card_style import install_frameless_window_border, place_primary_button_right
 from app.views.export_dialog import choose_export_path_and_format
 from app.controller.export import export_single_page_data, export_pages_data, convert_review_pages_to_export_data
 from app.utils.resource_path import get_resource_path
@@ -171,6 +171,7 @@ class JobReviewWindow(FluentWindow):
         super().__init__(parent)
         self.setWindowTitle(f"Job Review: {job_name}" if job_name else "Job Review")
         self.setWindowIcon(QIcon(get_resource_path("resources/branding/textum-T-icon.png")))
+        install_frameless_window_border(self)
         self.navigationInterface.hide() # hide sidebar in review window
         self.json_path = json_path
         self._main_language = main_language or "Unset"

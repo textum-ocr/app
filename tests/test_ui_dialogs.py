@@ -190,6 +190,37 @@ class FluentDialogTests(unittest.TestCase):
             host.close()
             host.deleteLater()
 
+    def test_frameless_window_border_overlay_paints_all_four_edges(self) -> None:
+        from PySide6.QtCore import Qt
+        from PySide6.QtWidgets import QVBoxLayout
+        from app.views.card_style import install_frameless_window_border
+
+        host = QWidget()
+        host.resize(200, 120)
+        # Cover host completely with an opaque white child to confirm border renders on top.
+        layout = QVBoxLayout(host)
+        layout.setContentsMargins(0, 0, 0, 0)
+        child = QWidget(host)
+        child.setStyleSheet("background-color: #ffffff;")
+        layout.addWidget(child)
+
+        overlay = install_frameless_window_border(host, force=True)
+        self.assertIsNotNone(overlay)
+        self.assertTrue(overlay.testAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents))
+        try:
+            host.show()
+            self.app.processEvents()
+            img = host.grab().toImage()
+            # Interior stays pure white while all 4 outer 1px edges are darkened by the border.
+            center = img.pixelColor(100, 60)
+            self.assertEqual((center.red(), center.green(), center.blue()), (255, 255, 255))
+            for x, y in ((100, 0), (100, 119), (0, 60), (199, 60)):
+                edge = img.pixelColor(x, y)
+                self.assertLess(edge.red(), 220, f"expected border at ({x}, {y}), got {edge.getRgb()}")
+        finally:
+            host.close()
+            host.deleteLater()
+
 
 if __name__ == "__main__":
     unittest.main()

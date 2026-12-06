@@ -15,7 +15,7 @@ from PySide6.QtWidgets import QApplication
 from PySide6.QtCore import QTimer
 from PySide6.QtGui import QIcon
 from qfluentwidgets import FluentWindow, FluentIcon, setTheme, Theme, MessageBox
-from app.views.card_style import place_primary_button_right
+from app.views.card_style import install_frameless_window_border, place_primary_button_right
 from app.views.home_view import HomeView
 from app.views.job_control_view import JobControlView
 from app.views.migration_dialog import run_legacy_migration_if_needed
@@ -43,6 +43,7 @@ class MainWindow(FluentWindow):
         self._shutdown_timer.setInterval(100)
         self._shutdown_timer.timeout.connect(self._finish_shutdown)
         self._shutdown_requested = False
+        install_frameless_window_border(self)
 
     def active_model_ids(self) -> set[str]:
         """Return model IDs currently used by running jobs or active review reruns."""
@@ -121,6 +122,11 @@ if __name__ == "__main__":
         root_logger.addHandler(stdout_handler)
 
     app = QApplication(sys.argv)
+    app.setApplicationName("Textum")
+    app.setApplicationDisplayName("Textum")
+    app.setOrganizationName("Textum")
+    app.setDesktopFileName("textum")
+    app.setWindowIcon(QIcon(get_resource_path("resources/branding/textum-T-icon.png")))
     configure_platform_fonts(app)
     # Force light theme to match Textum's light UI palette and custom card styling.
     setTheme(Theme.LIGHT)
