@@ -65,6 +65,14 @@ def inspect_archive(
     if not archives:
         raise FileNotFoundError(f"No {platform} distribution archive matching {pattern} found under {dist_dir}")
 
+    appimages: list[Path] = []
+    if platform == "linux":
+        appimages = sorted(
+            (p for p in dist_dir.glob("textum-dist-linux*.AppImage") if p.is_file()),
+            key=lambda p: p.stat().st_mtime,
+            reverse=True,
+        )
+
     version, git_commit = _fallback_version_and_commit(repo_root)
     build_info_path = dist_dir / "textum.dist" / "resources" / "build_info.json"
     if build_info_path.is_file():
@@ -102,6 +110,22 @@ def inspect_archive(
                 "version": version,
                 "git-commit": git_commit,
             }
+
+    for idx, appimage in enumerate(appimages):
+        size_gib = f"{appimage.stat().st_size / (1024**3):.2f}"
+        sha256_hex = _sha256_file(appimage)
+        print(f"AppImage: {appimage.name} ({size_gib} GiB)")
+        print(f"SHA256:   {sha256_hex}")
+        summary_lines.append(f"| `{appimage.name}` | {size_gib} GiB | `{sha256_hex}` |")
+        if idx == 0:
+            primary_meta.update(
+                {
+                    "appimage-path": str(appimage.resolve()),
+                    "appimage-name": appimage.name,
+                    "appimage-sha256": sha256_hex,
+                    "appimage-size-gib": size_gib,
+                }
+            )
 
     options = [
         f"`jobs={os.environ.get('INPUT_JOBS', '')}`",

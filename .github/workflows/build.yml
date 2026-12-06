@@ -224,6 +224,9 @@ jobs:
       archive-name: ${{ steps.inspect-archive.outputs.archive-name }}
       sha256: ${{ steps.inspect-archive.outputs.sha256 }}
       size-gib: ${{ steps.inspect-archive.outputs.size-gib }}
+      appimage-name: ${{ steps.inspect-archive.outputs.appimage-name }}
+      appimage-sha256: ${{ steps.inspect-archive.outputs.appimage-sha256 }}
+      appimage-size-gib: ${{ steps.inspect-archive.outputs.appimage-size-gib }}
       version: ${{ steps.inspect-archive.outputs.version }}
       git-commit: ${{ steps.inspect-archive.outputs.git-commit }}
     env:
@@ -237,7 +240,7 @@ jobs:
         with:
           fetch-depth: 0
 
-      - name: Prepare runner (disk cleanup, swap, ccache, patchelf, Qt libs)
+      - name: Prepare runner (disk cleanup, swap, ccache, patchelf, Qt libs, appimagetool)
         run: ./.github/workflows/scripts/linux/prepare-runner.sh
 
       - name: Set up Python 3.12
@@ -299,10 +302,18 @@ jobs:
             ~/.cache/nuitka-ccache
           key: nuitka-linux-py312-${{ hashFiles('requirements.txt', 'packaging/**') }}-${{ github.run_id }}
 
-      - name: Upload Linux distribution archive
+      - name: Upload Linux distribution archive (.tar.gz)
         uses: actions/upload-artifact@v7
         with:
           path: ${{ steps.inspect-archive.outputs.archive-path }}
+          archive: false
+          if-no-files-found: error
+
+      - name: Upload Linux AppImage
+        if: steps.inspect-archive.outputs.appimage-path != ''
+        uses: actions/upload-artifact@v7
+        with:
+          path: ${{ steps.inspect-archive.outputs.appimage-path }}
           archive: false
           if-no-files-found: error
 
@@ -382,7 +393,7 @@ jobs:
             --sha-url "${{ steps.upload-hf-windows.outputs.sha-url }}" \
             --run-url "${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}"
 
-      - name: Download built Linux archive
+      - name: Download built Linux archive (.tar.gz)
         if: needs.build-linux.result == 'success'
         uses: actions/download-artifact@v8
         with:
@@ -390,7 +401,31 @@ jobs:
           path: release-artifacts/linux
           skip-decompress: true
 
-      - name: Publish Linux archive to Hugging Face
+      - name: Download built Linux AppImage
+        if: needs.build-linux.result == 'success' && needs.build-linux.outputs.appimage-name != ''
+        uses: actions/download-artifact@v8
+        with:
+          name: ${{ needs.build-linux.outputs.appimage-name }}
+          path: release-artifacts/linux
+          skip-decompress: true
+
+      - name: Publish Linux AppImage to Hugging Face
+        id: upload-hf-linux-appimage
+        if: needs.build-linux.result == 'success' && needs.build-linux.outputs.appimage-name != ''
+        env:
+          HF_TOKEN: ${{ secrets.HF_TOKEN }}
+          GITHUB_SHA: ${{ github.sha }}
+        run: |
+          uv run --no-project \
+            --with "huggingface-hub>=1.0.0" \
+            --with "hf-xet>=1.0.0" \
+            python .github/workflows/scripts/upload_hf_release.py \
+            --repo-id textum-org/releases \
+            --platform linux \
+            --file "release-artifacts/linux/${{ needs.build-linux.outputs.appimage-name }}" \
+            --run-url "${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}"
+
+      - name: Publish Linux archive (.tar.gz) to Hugging Face
         id: upload-hf-linux
         if: needs.build-linux.result == 'success'
         env:
@@ -413,12 +448,31 @@ jobs:
           GITHUB_REPOSITORY: ${{ github.repository }}
           GITHUB_SHA: ${{ github.sha }}
         run: |
-          python3 .github/workflows/scripts/create_draft_release.py \
-            --version "${{ needs.build-linux.outputs.version }}" \
-            --platform linux \
-            --archive-name "${{ needs.build-linux.outputs.archive-name }}" \
-            --size-gib "${{ needs.build-linux.outputs.size-gib }}" \
-            --sha256 "${{ steps.upload-hf-linux.outputs.sha256 }}" \
-            --download-url "${{ steps.upload-hf-linux.outputs.download-url }}" \
-            --sha-url "${{ steps.upload-hf-linux.outputs.sha-url }}" \
-            --run-url "${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}"
+          if [ -n "${{ needs.build-linux.outputs.appimage-name }}" ]; then
+            python3 .github/workflows/scripts/create_draft_release.py \
+              --version "${{ needs.build-linux.outputs.version }}" \
+              --platform linux \
+              --primary-label "AppImage (Recommended)" \
+              --archive-name "${{ needs.build-linux.outputs.appimage-name }}" \
+              --size-gib "${{ needs.build-linux.outputs.appimage-size-gib }}" \
+              --sha256 "${{ steps.upload-hf-linux-appimage.outputs.sha256 }}" \
+              --download-url "${{ steps.upload-hf-linux-appimage.outputs.download-url }}" \
+              --sha-url "${{ steps.upload-hf-linux-appimage.outputs.sha-url }}" \
+              --secondary-label "Portable archive (.tar.gz)" \
+              --secondary-archive-name "${{ needs.build-linux.outputs.archive-name }}" \
+              --secondary-size-gib "${{ needs.build-linux.outputs.size-gib }}" \
+              --secondary-sha256 "${{ steps.upload-hf-linux.outputs.sha256 }}" \
+              --secondary-download-url "${{ steps.upload-hf-linux.outputs.download-url }}" \
+              --secondary-sha-url "${{ steps.upload-hf-linux.outputs.sha-url }}" \
+              --run-url "${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}"
+          else
+            python3 .github/workflows/scripts/create_draft_release.py \
+              --version "${{ needs.build-linux.outputs.version }}" \
+              --platform linux \
+              --archive-name "${{ needs.build-linux.outputs.archive-name }}" \
+              --size-gib "${{ needs.build-linux.outputs.size-gib }}" \
+              --sha256 "${{ steps.upload-hf-linux.outputs.sha256 }}" \
+              --download-url "${{ steps.upload-hf-linux.outputs.download-url }}" \
+              --sha-url "${{ steps.upload-hf-linux.outputs.sha-url }}" \
+              --run-url "${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}"
+          fi

@@ -143,6 +143,134 @@ class HuggingFaceReleaseCardTests(unittest.TestCase):
             self.assertEqual(re.findall(r"^\| (v[\d.]+) \|", older, re.MULTILINE), history)
         self.assertIn("linux/textum-dist-linux-0.10.0.tar.gz?download=true", cards[-1].split("## Older releases")[0])
 
+    def test_card_prefers_linux_appimage_and_lists_portable_tarball_second(self):
+        win_latest = "windows/textum-dist-windows-0.10.0.zip"
+        appimage_latest = "linux/textum-dist-linux-0.10.0.AppImage"
+        tar_latest = "linux/textum-dist-linux-0.10.0.tar.gz"
+        appimage_old = "linux/textum-dist-linux-0.9.0.AppImage"
+        tar_old = "linux/textum-dist-linux-0.9.0.tar.gz"
+        card = self.uploader.render_release_card(self.repo_id, {
+            win_latest: 3 * 1024**3,
+            f"{win_latest}.sha256": 100,
+            appimage_latest: 4 * 1024**3,
+            f"{appimage_latest}.sha256": 100,
+            tar_latest: 4 * 1024**3,
+            f"{tar_latest}.sha256": 100,
+            appimage_old: 4 * 1024**3,
+            f"{appimage_old}.sha256": 100,
+            tar_old: 4 * 1024**3,
+        })
+
+        self.assertNotRegex(card, r"[·;]")
+        latest, older = card.split("## Older releases")
+        self.assertIn("| Linux (AppImage, recommended) | **[Download (.AppImage, 4.00 GiB)]", latest)
+        self.assertIn("| Linux (Portable archive) | [Download (.tar.gz, 4.00 GiB)]", latest)
+        self.assertLess(latest.index("Linux (AppImage, recommended)"), latest.index("Linux (Portable archive)"))
+        self.assertIn(f"{appimage_latest}?download=true", latest)
+        self.assertIn(f"{tar_latest}?download=true", latest)
+        self.assertIn(f"{appimage_old}?download=true", older)
+        self.assertIn(f"{tar_old}?download=true", older)
+        self.assertIn("<br>", older)
+
+
+class ReleaseWorkflowScriptsTests(unittest.TestCase):
+    def setUp(self):
+        with patch.object(sys, "path", [str(ROOT / ".github/workflows/scripts"), *sys.path]):
+            import create_draft_release
+            import inspect_archive
+        self.inspect_archive = inspect_archive
+        self.create_draft_release = create_draft_release
+
+    def test_inspect_archive_exports_both_tarball_and_appimage_on_linux(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            dist = root / "dist"
+            (dist / "textum.dist" / "resources").mkdir(parents=True)
+            (dist / "textum.dist" / "resources" / "build_info.json").write_text(
+                json.dumps({"version": "0.10.0", "git_commit": "abc1234"}),
+                encoding="utf-8",
+            )
+            tar_file = dist / "textum-dist-linux-0.10.0.tar.gz"
+            tar_file.write_bytes(b"tarball-bytes")
+            appimage_file = dist / "textum-dist-linux-0.10.0.AppImage"
+            appimage_file.write_bytes(b"appimage-bytes")
+
+            gh_out = root / "github_output.txt"
+            summary = root / "summary.md"
+            with contextlib.redirect_stdout(io.StringIO()):
+                meta = self.inspect_archive.inspect_archive(
+                    repo_root=root,
+                    platform="linux",
+                    github_output=str(gh_out),
+                    summary_file=str(summary),
+                )
+
+            self.assertEqual(meta["archive-name"], tar_file.name)
+            self.assertEqual(meta["appimage-name"], appimage_file.name)
+            self.assertEqual(meta["version"], "0.10.0")
+            self.assertEqual(meta["git-commit"], "abc1234")
+            self.assertEqual(len(meta["sha256"]), 64)
+            self.assertEqual(len(meta["appimage-sha256"]), 64)
+
+            exported = gh_out.read_text(encoding="utf-8")
+            self.assertIn(f"archive-name={tar_file.name}\n", exported)
+            self.assertIn(f"appimage-name={appimage_file.name}\n", exported)
+            self.assertIn(f"appimage-sha256={meta['appimage-sha256']}\n", exported)
+
+            summary_text = summary.read_text(encoding="utf-8")
+            self.assertIn(f"`{tar_file.name}`", summary_text)
+            self.assertIn(f"`{appimage_file.name}`", summary_text)
+
+    def test_create_draft_release_renders_linux_primary_appimage_and_secondary_tarball(self):
+        captured_payloads = []
+
+        def fake_request(method, url, token, payload=None):
+            if method == "GET":
+                return 200, []
+            captured_payloads.append((method, url, payload))
+            return 201, {"html_url": "https://github.com/textum-ocr/app/releases/tag/v0.10.0"}
+
+        with (
+            contextlib.redirect_stdout(io.StringIO()),
+            patch.object(self.create_draft_release, "_github_request", side_effect=fake_request),
+            patch.dict(os.environ, {"GITHUB_TOKEN": "fixture", "GITHUB_STEP_SUMMARY": ""}),
+        ):
+            rc = self.create_draft_release.main([
+                "--repo", "textum-ocr/app",
+                "--version", "0.10.0",
+                "--platform", "linux",
+                "--primary-label", "AppImage (Recommended)",
+                "--archive-name", "textum-dist-linux-0.10.0.AppImage",
+                "--size-gib", "4.10",
+                "--sha256", "a" * 64,
+                "--download-url", "https://example.invalid/textum.AppImage",
+                "--sha-url", "https://example.invalid/textum.AppImage.sha256",
+                "--secondary-label", "Portable archive (.tar.gz)",
+                "--secondary-archive-name", "textum-dist-linux-0.10.0.tar.gz",
+                "--secondary-size-gib", "4.20",
+                "--secondary-sha256", "b" * 64,
+                "--secondary-download-url", "https://example.invalid/textum.tar.gz",
+                "--secondary-sha-url", "https://example.invalid/textum.tar.gz.sha256",
+                "--commit-sha", "abc1234",
+            ])
+
+        self.assertEqual(rc, 0)
+        self.assertEqual(len(captured_payloads), 1)
+        method, _url, payload = captured_payloads[0]
+        self.assertEqual(method, "POST")
+        body = payload["body"]
+        self.assertIn("**AppImage (Recommended):** [textum-dist-linux-0.10.0.AppImage](https://example.invalid/textum.AppImage) (4.10 GiB)", body)
+        self.assertIn("**Portable archive (.tar.gz):** [textum-dist-linux-0.10.0.tar.gz](https://example.invalid/textum.tar.gz) (4.20 GiB)", body)
+        self.assertIn("`" + "a" * 64 + "`", body)
+        self.assertIn("`" + "b" * 64 + "`", body)
+
+    def test_linux_runner_prep_pins_and_verifies_appimagetool_sha256(self):
+        script = (ROOT / ".github/workflows/scripts/linux/prepare-runner.sh").read_text(encoding="utf-8")
+        self.assertIn('APPIMAGETOOL_VERSION="1.9.1"', script)
+        self.assertNotIn("/releases/download/continuous/", script)
+        self.assertRegex(script, r'APPIMAGETOOL_SHA256="[0-9a-f]{64}"')
+        self.assertIn("sha256sum -c -", script)
+
 
 class ModelDeliveryTests(unittest.TestCase):
     def test_fetch_preserves_existing_models_and_pins_churro(self):
@@ -350,6 +478,46 @@ class LinuxBuildScriptTests(unittest.TestCase):
             encoding="utf-8",
         )
         patchelf_path.chmod(0o755)
+
+        appimagetool_path = fake_bin / "appimagetool"
+        appimagetool_path.write_text(
+            """#!/usr/bin/env python3
+import os, pathlib, stat, sys
+
+args = sys.argv[1:]
+assert os.environ.get("APPIMAGE_EXTRACT_AND_RUN") == "1", "expected APPIMAGE_EXTRACT_AND_RUN=1"
+assert os.environ.get("ARCH") == "x86_64", f"unexpected ARCH: {os.environ.get('ARCH')}"
+assert "--no-appstream" in args, f"missing --no-appstream in {args}"
+positional = [a for a in args if not a.startswith("-")]
+assert len(positional) == 2, f"expected appdir and output path, got {args}"
+appdir = pathlib.Path(positional[0])
+output_file = pathlib.Path(positional[1])
+
+apprun = appdir / "AppRun"
+assert apprun.is_file() and bool(apprun.stat().st_mode & stat.S_IXUSR), "AppRun missing or not executable"
+assert "usr/lib/textum/textum" in apprun.read_text(encoding="utf-8"), "AppRun must invoke usr/lib/textum/textum"
+
+desktop = appdir / "textum.desktop"
+assert desktop.is_file(), "textum.desktop missing from AppDir root"
+desktop_text = desktop.read_text(encoding="utf-8")
+assert "Exec=textum" in desktop_text, f"unexpected Exec in AppDir desktop file: {desktop_text}"
+assert "StartupWMClass=textum" in desktop_text, "missing StartupWMClass in AppDir desktop file"
+assert "Icon=textum" in desktop_text, "missing Icon=textum in AppDir desktop file"
+assert "Path=" not in desktop_text, "AppDir desktop file must not hardcode Path="
+
+assert (appdir / "textum.png").is_file(), "textum.png missing from AppDir root"
+diricon = appdir / ".DirIcon"
+assert diricon.is_symlink() and os.readlink(diricon) == "textum.png", ".DirIcon must symlink to textum.png"
+bundled_bin = appdir / "usr" / "lib" / "textum" / "textum"
+assert bundled_bin.is_file() and bool(bundled_bin.stat().st_mode & stat.S_IXUSR), "bundled binary missing in AppDir"
+assert (appdir / "usr" / "lib" / "textum" / "resources" / "build_info.json").is_file(), "build_info.json missing in AppDir"
+
+output_file.write_bytes(b"FAKE-APPIMAGE-BINARY")
+output_file.chmod(0o755)
+""",
+            encoding="utf-8",
+        )
+        appimagetool_path.chmod(0o755)
 
         fake_torch_dir = root / "fake-site" / "torch"
         (fake_torch_dir / "bin").mkdir(parents=True)
@@ -569,7 +737,13 @@ raise SystemExit(f"unexpected fake python args: {{args}}")
             self.assertIn("--lto=no", captured)
             self.assertIn("--show-progress", captured)
             archive_path = workspace / "dist" / f"textum-dist-linux-{__version__}.tar.gz"
+            appimage_path = workspace / "dist" / f"textum-dist-linux-{__version__}.AppImage"
             self.assertEqual(list((workspace / "dist").glob("*.tar.gz")), [archive_path])
+            self.assertEqual(list((workspace / "dist").glob("*.AppImage")), [appimage_path])
+            self.assertTrue(bool(appimage_path.stat().st_mode & stat.S_IXUSR))
+            self.assertEqual(appimage_path.read_bytes(), b"FAKE-APPIMAGE-BINARY")
+            self.assertTrue((workspace / "dist" / "textum.dist" / "textum").is_file())
+            self.assertEqual(list((workspace / "dist").glob(".build-linux.*")), [])
             with tarfile.open(archive_path, "r:gz") as archive:
                 with archive.extractfile("textum.dist/resources/build_info.json") as build_info:
                     self.assertEqual(json.load(build_info)["version"], __version__)

@@ -18,6 +18,7 @@ ci_args=(
   --clean-build-dir
   --clean-venv-after-build
   --versioned-archive
+  --appimage
 )
 
 if [[ -n "${INPUT_JOBS:-}" ]]; then

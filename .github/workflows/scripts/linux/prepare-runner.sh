@@ -37,10 +37,23 @@ sudo apt-get install -y --no-install-recommends \
   patchelf \
   ccache \
   pigz \
+  file \
+  desktop-file-utils \
   libgl1 \
   libegl1 \
   libxkbcommon0 \
   libdbus-1-3
+
+echo "=== Installing AppImage appimagetool ==="
+APPIMAGETOOL_VERSION="1.9.1"
+APPIMAGETOOL_SHA256="ed4ce84f0d9caff66f50bcca6ff6f35aae54ce8135408b3fa33abfc3cb384eb0"
+APPIMAGETOOL_URL="https://github.com/AppImage/appimagetool/releases/download/${APPIMAGETOOL_VERSION}/appimagetool-x86_64.AppImage"
+appimagetool_tmp="$(mktemp)"
+curl -fsSL "$APPIMAGETOOL_URL" -o "$appimagetool_tmp"
+echo "${APPIMAGETOOL_SHA256}  ${appimagetool_tmp}" | sha256sum -c -
+sudo install -m 0755 "$appimagetool_tmp" /usr/local/bin/appimagetool
+rm -f "$appimagetool_tmp"
+APPIMAGE_EXTRACT_AND_RUN=1 /usr/local/bin/appimagetool --version
 
 echo "=== Disk and memory status ==="
 df -h / /mnt 2>/dev/null || df -h /
