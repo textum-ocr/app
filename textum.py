@@ -27,16 +27,24 @@ import logging
 from logging.handlers import RotatingFileHandler
 from app.controller.job import JobController
 from app.controller.model_downloader import ModelHubController
+from app.controller.update_controller import UpdateController
 from app.utils.log_context import JobIdFilter
 from app.models.settings import Settings
 from app.models.job_db import JobDB
 
 
 class MainWindow(FluentWindow):
-    def __init__(self, job_controller: JobController, settings: Settings, model_hub_controller: ModelHubController | None = None):
+    def __init__(
+        self,
+        job_controller: JobController,
+        settings: Settings,
+        model_hub_controller: ModelHubController | None = None,
+        update_controller: UpdateController | None = None,
+    ):
         super().__init__()
         self.job_controller = job_controller
         self.model_hub_controller = model_hub_controller
+        self.update_controller = update_controller
         self.job_db = JobDB(settings)
         self.job_control_view = None
         self._shutdown_timer = QTimer(self)
@@ -94,6 +102,8 @@ class MainWindow(FluentWindow):
                     event.ignore()
                     return
             self._shutdown_requested = True
+            if self.update_controller is not None:
+                self.update_controller.shutdown()
             self.job_controller.begin_shutdown()
             if self.model_hub_controller is not None:
                 self.model_hub_controller.cancel_all_downloads()
@@ -176,7 +186,13 @@ if __name__ == "__main__":
     # create interfaces and controller
     job_controller = JobController(settings)
     model_hub_controller = ModelHubController(settings=settings)
-    window = MainWindow(job_controller, settings, model_hub_controller=model_hub_controller)
+    update_controller = UpdateController(settings=settings)
+    window = MainWindow(
+        job_controller,
+        settings,
+        model_hub_controller=model_hub_controller,
+        update_controller=update_controller,
+    )
     model_hub_controller.set_active_models_provider(window.active_model_ids)
     window.setWindowTitle("Textum")
     window.setWindowIcon(QIcon(get_resource_path("resources/branding/textum-T-icon.png")))
@@ -198,13 +214,24 @@ if __name__ == "__main__":
     job_control_view = JobControlView(job_controller=job_controller)
     window.job_control_view = job_control_view
     model_hub_view = ModelHubView(model_hub_controller=model_hub_controller, settings=settings)
+    settings_view: SettingsView | None = None
     home_view = HomeView(
         job_control_view=job_control_view,
         job_controller=job_controller,
         model_hub_controller=model_hub_controller,
         open_model_hub=lambda: window.switchTo(model_hub_view),
+        on_update_checks_disabled=lambda: settings_view.sync_update_check_switch() if settings_view is not None else None,
     )
-    settings_view = SettingsView()
+    settings_view = SettingsView(
+        update_controller=update_controller,
+        on_update_checks_toggled=lambda enabled: (
+            update_controller.check_on_startup() if enabled else home_view.hide_update_notice()
+        ),
+    )
+    update_controller.update_available.connect(home_view.show_update_notice)
+    update_controller.manual_update_available.connect(
+        lambda release: home_view.show_update_notice(release, force=True)
+    )
 
     window.addSubInterface(home_view, FluentIcon.HOME, "Home")
     window.addSubInterface(job_control_view, FluentIcon.APPLICATION, "Job Control")
@@ -212,4 +239,5 @@ if __name__ == "__main__":
     window.addSubInterface(settings_view, FluentIcon.SETTING, "Settings")
 
     window.show()
+    QTimer.singleShot(1500, update_controller.check_on_startup)
     sys.exit(app.exec())

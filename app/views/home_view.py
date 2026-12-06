@@ -1,21 +1,25 @@
 from PySide6.QtWidgets import QWidget, QVBoxLayout, QHBoxLayout, QFileDialog, QFrame, QMessageBox
 import sys
 from qfluentwidgets import (
+    Action,
     FluentIcon,
     PushButton,
     InfoBar,
+    InfoBarIcon,
     InfoBarPosition,
     CardWidget,
     MessageBox,
     MessageBoxBase,
     LineEdit,
     ComboBox,
+    RoundMenu,
     SwitchButton,
     StrongBodyLabel,
     SubtitleLabel,
     CaptionLabel,
     ScrollArea,
     ImageLabel,
+    TransparentToolButton,
 )
 from PySide6.QtCore import Qt, QSize, QUrl
 from PySide6.QtGui import QFont, QDesktopServices
@@ -36,7 +40,9 @@ from app.views.card_style import (
     style_card,
 )
 from app.views.preview_widget import ImagePreviewWidget
+from app.views.update_dialog import UpdateInfoDialog
 from app.utils.resource_path import get_resource_path, validate_installation
+from app.utils.update_checker import ReleaseInfo
 
 
 class StartJobDialog(MessageBoxBase):
@@ -295,6 +301,7 @@ class HomeView(QWidget):
         job_controller=None,
         model_hub_controller=None,
         open_model_hub=None,
+        on_update_checks_disabled=None,
     ) -> None:
         super().__init__()
         self.setObjectName("homeView")
@@ -303,10 +310,24 @@ class HomeView(QWidget):
         self.job_controller = job_controller
         self.model_hub_controller = model_hub_controller
         self._open_model_hub = open_model_hub
+        self._on_update_checks_disabled = on_update_checks_disabled
         self.settings = Settings()
+        self._pending_update_release: ReleaseInfo | None = None
+        self._update_dismissed_for_session = False
+        self._update_notice_bar: InfoBar | None = None
+        self._update_more_menu: RoundMenu | None = None
 
         main_layout = QVBoxLayout(self)
-        
+
+        # Inline Option A update notice container at top of Home screen (hidden unless an update is found)
+        self._update_notice_container = QWidget(self)
+        self._update_notice_container.setStyleSheet("background: transparent;")
+        self._update_notice_layout = QHBoxLayout(self._update_notice_container)
+        self._update_notice_layout.setContentsMargins(20, 12, 20, 0)
+        self._update_notice_layout.setSpacing(0)
+        self._update_notice_container.hide()
+        main_layout.addWidget(self._update_notice_container)
+
         # center image+buttons vertically: add stretch before image
         main_layout.addStretch()
         
@@ -425,6 +446,130 @@ class HomeView(QWidget):
         
         # validate installation
         self._validate_installation()
+
+    def _clear_update_notice_widget(self) -> None:
+        bar = self._update_notice_bar
+        self._update_notice_bar = None
+        if bar is not None:
+            try:
+                bar.closedSignal.disconnect(self._on_update_notice_dismissed)
+            except (RuntimeError, TypeError):
+                pass
+            bar.hide()
+            bar.deleteLater()
+        while self._update_notice_layout.count():
+            item = self._update_notice_layout.takeAt(0)
+            widget = item.widget()
+            if widget is not None:
+                widget.hide()
+                widget.deleteLater()
+        self._update_notice_container.hide()
+
+    def show_update_notice(self, release: ReleaseInfo, *, force: bool = False) -> None:
+        """Show the quiet inline Option A update banner at the top of the Home screen."""
+        self._pending_update_release = release
+        if force:
+            self._update_dismissed_for_session = False
+        if self._update_dismissed_for_session:
+            return
+
+        self._clear_update_notice_widget()
+
+        notice_title = f"Textum version {release.version} is available"
+        bar = InfoBar(
+            icon=InfoBarIcon.INFORMATION,
+            title=notice_title,
+            content="",
+            orient=Qt.Orientation.Horizontal,
+            isClosable=True,
+            duration=-1,
+            position=InfoBarPosition.NONE,
+            parent=self._update_notice_container,
+        )
+        bar.titleLabel.setWordWrap(False)
+        bar.titleLabel.setText(notice_title)
+        bar.hBoxLayout.setContentsMargins(8, 6, 8, 6)
+        bar.iconWidget.setFixedSize(35, 35)
+        bar.textLayout.setContentsMargins(2, 0, 6, 0)
+        bar.textLayout.setAlignment(Qt.AlignmentFlag.AlignVCenter)
+        bar.textLayout.setAlignment(bar.titleLabel, Qt.AlignmentFlag.AlignVCenter)
+        bar.hBoxLayout.setAlignment(bar.iconWidget, Qt.AlignmentFlag.AlignVCenter)
+        bar.hBoxLayout.setAlignment(bar.closeButton, Qt.AlignmentFlag.AlignVCenter)
+        bar.closeButton.setToolTip("Dismiss until next restart")
+        bar.closeButton.setCursor(Qt.CursorShape.PointingHandCursor)
+
+        how_to_btn = PushButton("How to update", bar)
+        how_to_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        how_to_btn.clicked.connect(self.open_update_dialog)
+        bar.addWidget(how_to_btn)
+
+        more_btn = TransparentToolButton(FluentIcon.MORE, bar)
+        more_btn.setFixedSize(bar.closeButton.size())
+        more_btn.setIconSize(QSize(14, 14))
+        more_btn.setToolTip("More update options")
+        more_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        more_btn.clicked.connect(lambda: self._show_update_more_menu(more_btn))
+        bar.addWidget(more_btn)
+        bar.widgetLayout.setSpacing(6)
+
+        bar.closedSignal.connect(self._on_update_notice_dismissed)
+
+        self._update_how_to_btn = how_to_btn
+        self._update_more_btn = more_btn
+        self._update_notice_bar = bar
+
+        self._update_notice_layout.addStretch(1)
+        self._update_notice_layout.addWidget(bar, 0, Qt.AlignmentFlag.AlignCenter)
+        self._update_notice_layout.addStretch(1)
+        self._update_notice_container.show()
+        bar.show()
+
+    def hide_update_notice(self) -> None:
+        """Hide the inline update banner without marking it dismissed."""
+        self._clear_update_notice_widget()
+
+    def _on_update_notice_dismissed(self) -> None:
+        """Dismiss the update notice for the rest of this app session."""
+        self._update_dismissed_for_session = True
+        self._update_notice_bar = None
+        self._update_notice_container.hide()
+
+    def _show_update_more_menu(self, anchor: TransparentToolButton) -> None:
+        menu = RoundMenu(parent=self)
+        disable_action = Action(FluentIcon.PAUSE, "Turn off update checks", menu)
+        disable_action.triggered.connect(self._disable_update_checks)
+        menu.addAction(disable_action)
+
+        release = self._pending_update_release
+        if release is not None:
+            notes_action = Action(FluentIcon.LINK, "View release notes", menu)
+            notes_action.triggered.connect(lambda: QDesktopServices.openUrl(QUrl(release.html_url)))
+            menu.addAction(notes_action)
+
+        self._update_more_menu = menu
+        menu.exec(anchor.mapToGlobal(anchor.rect().bottomLeft()))
+
+    def _disable_update_checks(self) -> None:
+        self.settings.reload()
+        self.settings.check_for_updates = False
+        self._update_dismissed_for_session = True
+        self._clear_update_notice_widget()
+        if self._on_update_checks_disabled is not None:
+            self._on_update_checks_disabled()
+        InfoBar.info(
+            title="Update Checks Disabled",
+            content="You can re-enable update checks anytime in Settings.",
+            position=InfoBarPosition.TOP,
+            parent=self,
+            duration=5000,
+        )
+
+    def open_update_dialog(self) -> None:
+        release = self._pending_update_release
+        if release is None:
+            return
+        dialog = UpdateInfoDialog(release, parent=self)
+        dialog.exec()
 
     def open_documentation(self) -> None:
         """open documentation link in browser and show info bar"""
