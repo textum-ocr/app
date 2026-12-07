@@ -13,16 +13,17 @@ Common issues and possible solutions.
 Models are downloaded inside the app via [Model Hub](user-guide/model-hub.md) and stored in `<working directory>/models/`.
 
 - Open [Model Hub](user-guide/model-hub.md) and check whether the required model is marked **Installed** (handwritten jobs also require **YOLO Segmentation**)
-- If a download was interrupted or marked **Incomplete**, click **Resume / Repair** in [Model Hub](user-guide/model-hub.md)
+- If a download was interrupted or marked **Incomplete**, click **Resume** in [Model Hub](user-guide/model-hub.md)
 - On the [Home](user-guide/overview.md#home) screen, make sure a downloaded model is selected under **Model to use**
 - Check free disk space and review the application log if downloads fail
 
 ### CUDA Issues
 
-- Verify GPU is available
-- Windows: ensure drivers are installed and up-to-date
-- Check CUDA version compatibility (12.8 is supported)
-- Check GPU memory availability
+- Open **Settings > NVIDIA CUDA & GPU Diagnostics** and click **Check CUDA** to verify whether CUDA is detected, compatible with the bundled PyTorch build, and passing the live GPU test
+- Windows and Linux: ensure NVIDIA drivers are installed and up-to-date
+- Check CUDA version compatibility (12.8 is bundled in pre-built releases)
+- Check free GPU memory (VRAM) in the diagnostics dialog
+- If a GPU fault latched Textum into CPU mode for the current session, restart Textum to re-enable CUDA
 
 ## Runtime Issues
 
@@ -75,8 +76,7 @@ Models are downloaded inside the app via [Model Hub](user-guide/model-hub.md) an
 
 ### Slow Processing
 
-- Check GPU being used (not CPU) in the application log (can be opened form Settings)
-- Verify if CUDA working
+- Check **Settings > NVIDIA CUDA & GPU Diagnostics > Check CUDA** to verify that CUDA is working (and check the application log to confirm the GPU is being used instead of CPU)
 - Reduce image resolution if very large
 - Process fewer pages at once
 - Ensure models loaded properly
@@ -117,10 +117,8 @@ Check logs for:
 
 When reporting issues, include:
 
-- Operating system and version
-- Python version, if running from dev environment
-- GPU model and drivers
-- Textum version
+- Output from **Settings > NVIDIA CUDA & GPU Diagnostics > Check CUDA > Copy Report** (includes OS, Textum version, GPU model, VRAM, PyTorch/CUDA, and driver versions)
+- Python version, if running from a dev environment
 - Relevant log file output
 - Steps to reproduce
 
