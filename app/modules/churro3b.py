@@ -22,6 +22,7 @@ from app.utils.gpu_resource_manager import (
 )
 from app.utils.log_context import set_page_id, reset_page_id
 from app.models.model_registry import get_model_dir
+from app.utils.generation_cancel import build_stopping_criteria, current_stop_check
 from app.utils.model_lock import acquire_model_lock_with_cancellation
 from .postprocessing import apply_language_processing
 from .preprocessing import (
@@ -240,8 +241,9 @@ def extract_lines_from_churro_output(prediction: str) -> str:
 
 def _run_churro3b_on_image(image_path, model, processor, prompt, device, dtype,
                           should_stop_check=None):
-    """Recognize a whole page; return raw, unmarked lines, never error text."""
-    if should_stop_check and should_stop_check():
+    """Recognize a whole page and return raw unmarked lines, never error text."""
+    effective_stop_check = should_stop_check or current_stop_check()
+    if effective_stop_check and effective_stop_check():
         return None
     try:
         ensure_device_usable(device)
@@ -252,19 +254,26 @@ def _run_churro3b_on_image(image_path, model, processor, prompt, device, dtype,
             owned.callback(image.close)
             with no_grad():
                 inputs = processor(text=prompt, images=image, return_tensors="pt")
-                if should_stop_check and should_stop_check():
+                if effective_stop_check and effective_stop_check():
                     return None
                 ensure_device_usable(device)
                 inputs = inputs.to(device)
                 ensure_device_usable(device)
                 eos_token_id = processor.tokenizer.eos_token_id
-                generated = model.generate(
-                    **inputs, max_new_tokens=_MAX_NEW_TOKENS, do_sample=False, num_beams=2,
-                    repetition_penalty=1.05, no_repeat_ngram_size=16,
-                    eos_token_id=eos_token_id,
-                    pad_token_id=processor.tokenizer.pad_token_id,
-                )
-                if should_stop_check and should_stop_check():
+                generate_kwargs = {
+                    "max_new_tokens": _MAX_NEW_TOKENS,
+                    "do_sample": False,
+                    "num_beams": 2,
+                    "repetition_penalty": 1.05,
+                    "no_repeat_ngram_size": 16,
+                    "eos_token_id": eos_token_id,
+                    "pad_token_id": processor.tokenizer.pad_token_id,
+                }
+                stopping_criteria = build_stopping_criteria(effective_stop_check)
+                if stopping_criteria is not None:
+                    generate_kwargs["stopping_criteria"] = stopping_criteria
+                generated = model.generate(**inputs, **generate_kwargs)
+                if effective_stop_check and effective_stop_check():
                     return None
                 new_tokens = generated[:, inputs["input_ids"].shape[1]:]
                 if (new_tokens.shape[1] >= _MAX_NEW_TOKENS

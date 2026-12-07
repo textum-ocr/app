@@ -348,9 +348,14 @@ class JobController(QObject):
     def begin_shutdown(self):
         """Stop dispatch before asking running jobs to cancel."""
         self._shutting_down = True
+        stopped_ids = set()
         for job in self.job_db.list_jobs():
             if job.status == "running":
                 self.stop_job(job.id)
+                stopped_ids.add(job.id)
+        for job_id, worker in list(self.workers.items()):
+            if job_id not in stopped_ids:
+                worker.stop()
 
     def try_start_pending_jobs(self) -> int:
         """fill free worker slots with pending jobs"""

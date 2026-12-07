@@ -1,5 +1,6 @@
 import os
 import sys
+import time
 
 # disable pytorch jit to prevent source code introspection issues in nuitka builds
 os.environ.setdefault('PYTORCH_JIT', '0')
@@ -34,6 +35,8 @@ from app.models.job_db import JobDB
 
 
 class MainWindow(FluentWindow):
+    _SHUTDOWN_GRACE_MS = 3000
+
     def __init__(
         self,
         job_controller: JobController,
@@ -51,6 +54,7 @@ class MainWindow(FluentWindow):
         self._shutdown_timer.setInterval(100)
         self._shutdown_timer.timeout.connect(self._finish_shutdown)
         self._shutdown_requested = False
+        self._shutdown_deadline: float | None = None
         install_frameless_window_border(self)
 
     def active_model_ids(self) -> set[str]:
@@ -74,10 +78,22 @@ class MainWindow(FluentWindow):
     def _has_active_background_work(self):
         return self._has_active_ocr() or self._has_active_downloads()
 
+    def _force_exit_process(self):
+        logging.getLogger("main").warning(
+            "Background workers did not exit within %.1fs, forcing process exit.",
+            self._SHUTDOWN_GRACE_MS / 1000.0,
+        )
+        logging.shutdown()
+        os._exit(0)
+
     def _finish_shutdown(self):
         if not self._has_active_background_work():
             self._shutdown_timer.stop()
             self.close()
+            return
+        if self._shutdown_deadline is not None and time.monotonic() >= self._shutdown_deadline:
+            self._shutdown_timer.stop()
+            self._force_exit_process()
 
     def closeEvent(self, event):
         if not self._shutdown_requested:
@@ -85,13 +101,16 @@ class MainWindow(FluentWindow):
             has_downloads = self._has_active_downloads()
             if has_ocr or has_downloads:
                 if has_ocr and has_downloads:
-                    prompt = "Cancel active OCR and model downloads, then exit once workers have stopped?"
+                    prompt = (
+                        "Cancel running recognition jobs and model downloads, then exit Textum? "
+                        "Running jobs will be marked cancelled and partial downloads can be resumed next time."
+                    )
                     yes_text = "Cancel all and exit"
                 elif has_downloads:
-                    prompt = "Cancel active model download(s) and exit? Partial downloads can be resumed next time."
+                    prompt = "Cancel active model download(s) and exit Textum? Partial downloads can be resumed next time."
                     yes_text = "Cancel downloads and exit"
                 else:
-                    prompt = "Cancel active OCR and exit once the workers have stopped?"
+                    prompt = "Cancel running recognition jobs and exit Textum? Running jobs will be marked cancelled."
                     yes_text = "Cancel OCR and exit"
                 box = MessageBox("Confirm App Exit", prompt, self)
                 box.yesButton.setText(yes_text)
@@ -112,7 +131,11 @@ class MainWindow(FluentWindow):
         if self._has_active_background_work():
             event.ignore()
             self.setEnabled(False)
-            self._shutdown_timer.start()
+            self.setWindowTitle("Textum - Stopping...")
+            if self._shutdown_deadline is None:
+                self._shutdown_deadline = time.monotonic() + (self._SHUTDOWN_GRACE_MS / 1000.0)
+            if not self._shutdown_timer.isActive():
+                self._shutdown_timer.start()
             return
         super().closeEvent(event)
 

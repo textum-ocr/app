@@ -8,6 +8,11 @@ from torch import float16, float32, no_grad
 from PIL import Image as PIL_Image
 from transformers import TrOCRProcessor, VisionEncoderDecoderModel
 from app.models.model_registry import get_model_dir
+from app.utils.generation_cancel import (
+    active_stop_check_context,
+    build_stopping_criteria,
+    is_stop_requested,
+)
 from app.utils.model_lock import acquire_model_lock_with_cancellation
 from app.utils.gpu_resource_manager import (
     select_model_device, report_cuda_fault, ensure_device_usable, safe_cuda_cleanup,
@@ -74,9 +79,17 @@ def _run_trocr_on_image(image: PIL_Image.Image, model, processor, device: str, d
         pixel_values = pixel_values.to(device)
 
         # generate text
+        if is_stop_requested():
+            return ""
+        stopping_criteria = build_stopping_criteria()
         with no_grad():
             ensure_device_usable(device)
-            generated_ids = model.generate(pixel_values)
+            if stopping_criteria is not None:
+                generated_ids = model.generate(pixel_values, stopping_criteria=stopping_criteria)
+            else:
+                generated_ids = model.generate(pixel_values)
+        if is_stop_requested():
+            return ""
 
         # decode generated text
         generated_text = processor.batch_decode(generated_ids, skip_special_tokens=True)[0]
@@ -173,13 +186,17 @@ def _run_trocr_on_lines(lines: List[Dict[str, Any]], language: str = "Unset", en
         if should_stop_check and should_stop_check():
             return None
         results = []
-        for idx, line_data in enumerate(lines):
-            if should_stop_check and should_stop_check():
-                logger.info("trocr line processing cancelled")
-                break
-            result = _run_trocr_on_line(line_data, model, processor, device, dtype, language, enhance_contrast, save_line_images, output_dir, idx)
-            result["line_id"] = idx
-            results.append(result)
+        with active_stop_check_context(should_stop_check):
+            for idx, line_data in enumerate(lines):
+                if should_stop_check and should_stop_check():
+                    logger.info("trocr line processing cancelled")
+                    return None
+                result = _run_trocr_on_line(line_data, model, processor, device, dtype, language, enhance_contrast, save_line_images, output_dir, idx)
+                if should_stop_check and should_stop_check():
+                    logger.info("trocr line processing cancelled")
+                    return None
+                result["line_id"] = idx
+                results.append(result)
 
         # extract text lines for main output
         text_lines = [result["text"] for result in results]
