@@ -741,13 +741,21 @@ class JobControlView(QWidget):
         except Exception as e:
             InfoBar.error(title="Rename Failed", content=str(e), position=InfoBarPosition.TOP, parent=self, duration=5000)
 
-    def add_job(self, job_type: str, input_type: str, input_path: str, name: str | None = None, main_language: str = "Unset", double_pages: bool = False, selected_rotation: int = 0) -> str:
+    def add_job(self, job_type: str, input_type: str, input_path: str, name: str | None = None, main_language: str = "Unset", double_pages: bool = False, selected_rotation: int = 0, model_id: str | None = None) -> str:
         """Create a new pending job record and return its id."""
         job_id = str(uuid.uuid4())
         default_name = f"Job {datetime.now().strftime('%d.%m.%Y %H:%M:%S')}"
         job_name = name.strip() if isinstance(name, str) else None
         if not job_name:
             job_name = default_name
+        resolved_model = model_id
+        if resolved_model is None:
+            try:
+                self.settings.reload()
+            except Exception:
+                pass
+            if hasattr(self.settings, "get_selected_model"):
+                resolved_model = self.settings.get_selected_model(job_type)
         job = Job(
             id=job_id,
             name=job_name,
@@ -763,6 +771,7 @@ class JobControlView(QWidget):
             main_language=main_language,
             double_pages=double_pages,
             selected_rotation=int(selected_rotation),
+            model_id=resolved_model,
         )
         self.job_db.add_job(job)
         self.force_immediate_refresh(reset_pagination=True)

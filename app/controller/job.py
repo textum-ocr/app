@@ -449,9 +449,9 @@ class JobController(QObject):
             return getattr(self.settings, "selected_printed_model", "kosmos-2.5")
         return None
 
-    def check_job_model_readiness(self, job_type: str) -> tuple[bool, str | None, str | None]:
-        """Validate that the selected model for *job_type* and YOLO are installed."""
-        selected = self.resolve_selected_model(job_type)
+    def check_job_model_readiness(self, job_type: str, model_id: str | None = None) -> tuple[bool, str | None, str | None]:
+        """Validate that the target model for *job_type* and YOLO are installed."""
+        selected = model_id if model_id is not None else self.resolve_selected_model(job_type)
         return validate_job_models(job_type, selected)
 
     def active_model_ids(self) -> set[str]:
@@ -484,7 +484,9 @@ class JobController(QObject):
         except Exception:
             pass
         job_type = getattr(job, 'job_type', 'printed') or 'printed'
-        ready, fail_title, fail_msg = self.check_job_model_readiness(job_type)
+        stored_model = getattr(job, 'model_id', None) or None
+        selected_model = stored_model or self.resolve_selected_model(job_type)
+        ready, fail_title, fail_msg = self.check_job_model_readiness(job_type, model_id=selected_model)
         if not ready:
             self.last_start_failure_reason = (fail_title or "Model Unavailable", fail_msg or "Model is not available.")
             logger.warning("Cannot start job %s (%s): %s - %s", job_id, job_type, fail_title, fail_msg)
@@ -497,19 +499,21 @@ class JobController(QObject):
             logger.info(f"concurrency limit reached ({running_count}/{max_allowed}). Not starting job {job_id}.")
             return False
         self._clear_cpu_fallback(job_id)
-        self.job_db.update_job(job_id, {
+        start_updates = {
             "status": "running",
             "start_time": datetime.now().isoformat(),
             "end_time": None,
             "error_message": None,
             "json_path": None,
-        })
+        }
+        if stored_model is None and selected_model is not None:
+            start_updates["model_id"] = selected_model
+        self.job_db.update_job(job_id, start_updates)
         cache_dir = os.path.join(self.settings.working_directory, "jobs")
         images_out_dir = os.path.join(self.settings.working_directory, "processed_images", job_id)
         main_language = getattr(job, 'main_language', 'Unset') or 'Unset'
         double_pages = getattr(job, 'double_pages', False) or False
         selected_rotation = int(getattr(job, 'selected_rotation', 0) or 0)
-        selected_model = self.resolve_selected_model(job_type)
         worker = JobWorker(
             job_id,
             job.input_type,

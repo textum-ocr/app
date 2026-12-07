@@ -706,6 +706,7 @@ class HomeView(QWidget):
         if not self.job_control_view:
             return
 
+        selected_model = self.settings.get_selected_model(job_type)
         job_id = self.job_control_view.add_job(
             job_type,
             input_type,
@@ -714,6 +715,7 @@ class HomeView(QWidget):
             main_language=main_language,
             double_pages=double_pages,
             selected_rotation=rotation,
+            model_id=selected_model,
         )
         # Reload to pick up the latest toggle state from Settings.
         self.settings.reload()

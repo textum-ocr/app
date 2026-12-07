@@ -7,6 +7,7 @@ from qfluentwidgets import FluentIcon, ListItemDelegate, isDarkTheme, themeColor
 from qfluentwidgets.common.font import getFont
 
 from app.models.job_db import JobSummary
+from app.models.model_registry import MODEL_BY_ID
 from app.views.card_style import CARD_BODY_PIXEL_SIZE, CARD_TITLE_PIXEL_SIZE
 from app.views.job_list_model import JobListModel
 
@@ -54,8 +55,12 @@ class JobCardDelegate(ListItemDelegate):
         title_width = self._title_rect(sized_option, job).width()
         fields = [
             (job.name or "Unnamed Job", title_font, self._primary_text_color(), max(1, title_width)),
-            ("  |  ".join([f"Job Type: {job.job_type or 'N/A'}", f"Input: {job.input_type or 'N/A'}",
-                           f"Language: {job.main_language or 'N/A'}"]), meta_font, self._secondary_text_color(), right - left),
+            ("  |  ".join([
+                f"Job Type: {job.job_type or 'N/A'}",
+                f"Input: {job.input_type or 'N/A'}",
+                f"Language: {job.main_language or 'N/A'}",
+                f"Model: {self._format_model(job)}",
+            ]), meta_font, self._secondary_text_color(), right - left),
             ("  |  ".join([f"Added: {self._format_time(job.added_time)}", f"Started: {self._format_time(job.start_time)}",
                            f"Ended: {self._format_time(job.end_time)}"]), meta_font, self._secondary_text_color(), right - left),
             (f"Input Path: {job.input_path or 'N/A'}", meta_font, self._secondary_text_color(), right - left),
@@ -429,6 +434,18 @@ class JobCardDelegate(ListItemDelegate):
         view = self.parent()
         if view is not None and hasattr(view, "viewport"):
             view.viewport().unsetCursor()
+
+    @staticmethod
+    def _format_model(job: JobSummary) -> str:
+        """Return a human-readable model label for the job card."""
+        model_id = getattr(job, "model_id", None)
+        if model_id:
+            spec = MODEL_BY_ID.get(model_id)
+            return spec.display_name if spec is not None else model_id
+        if (job.job_type or "").lower() == "printed":
+            spec = MODEL_BY_ID.get("kosmos-2.5")
+            return spec.display_name if spec is not None else "Kosmos-2.5"
+        return "N/A"
 
     @staticmethod
     def _format_time(timestamp: str | None) -> str:
