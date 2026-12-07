@@ -62,6 +62,29 @@ def place_primary_button_right(dialog) -> None:
         layout.removeWidget(cancel_btn)
         layout.addWidget(cancel_btn, 1, Qt.AlignmentFlag.AlignVCenter)
         layout.addWidget(yes_btn, 1, Qt.AlignmentFlag.AlignVCenter)
+
+        # MessageBox fixes its widget width in __init__ before callers customize button labels.
+        # Expand the dialog width when needed so neither equal-stretch button clips its text.
+        yes_btn.adjustSize()
+        cancel_btn.adjustSize()
+        visible_widths = [
+            btn.sizeHint().width()
+            for btn in (cancel_btn, yes_btn)
+            if not btn.isHidden()
+        ]
+        if visible_widths:
+            margins = layout.contentsMargins()
+            spacing = max(0, layout.spacing()) if len(visible_widths) > 1 else 0
+            per_button = max(visible_widths) + 16
+            required_width = (
+                margins.left()
+                + margins.right()
+                + spacing * max(0, len(visible_widths) - 1)
+                + per_button * len(visible_widths)
+            )
+            button_group = getattr(dialog, "buttonGroup", None)
+            if button_group is not None and required_width > button_group.minimumWidth():
+                button_group.setMinimumWidth(required_width)
     except Exception:
         pass
 

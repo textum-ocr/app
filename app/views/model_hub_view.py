@@ -224,7 +224,7 @@ class ModelCardWidget(CardWidget):
         self.size_label.setText(f"Download Size: {size_text}")
 
         self.download_btn.setVisible(state in ("not_installed", "incomplete"))
-        self.download_btn.setText("Resume / Repair" if state == "incomplete" else "Download")
+        self.download_btn.setText("Resume" if state == "incomplete" else "Download")
         self.download_btn.setEnabled(True)
 
         self.cancel_btn.setVisible(state in ("queued", "downloading", "verifying"))
