@@ -14,7 +14,7 @@ from threading import Lock
 from PIL import Image
 from torch import bfloat16, no_grad
 from torch.cuda import empty_cache as cuda_empty_cache, is_available as cuda_is_available
-from transformers import AutoModelForImageTextToText, AutoProcessor
+from transformers import AutoModelForImageTextToText
 
 from app.utils.gpu_resource_manager import (
     select_model_device, ensure_device_usable, report_cuda_fault, safe_cuda_cleanup,
@@ -67,6 +67,50 @@ USER_PROMPT = (
 )
 
 
+def _load_churro3b_processor(
+    repo: str,
+    *,
+    local_files_only: bool = True,
+    trust_remote_code: bool = False,
+    max_pixels: int = 2048 * 28 * 28,
+):
+    """Load Qwen2.5-VL processor directly with pure PIL image handling (no torchvision or AutoTokenizer scan)."""
+    import transformers
+    from transformers.models.qwen2 import Qwen2Tokenizer
+    from transformers.models.qwen2_5_vl import Qwen2_5_VLProcessor
+    from transformers.models.qwen2_vl import Qwen2VLImageProcessorPil
+    from transformers.video_processing_utils import BaseVideoProcessor
+
+    # When torchvision is excluded (e.g. Nuitka standalone builds), transformers exposes
+    # a DummyObject for transformers.BaseVideoProcessor, which causes ProcessorMixin's
+    # isinstance check to reject the real BaseVideoProcessor class.
+    if getattr(transformers, "BaseVideoProcessor", None) is not BaseVideoProcessor:
+        setattr(transformers, "BaseVideoProcessor", BaseVideoProcessor)
+
+    processor_dict, instantiation_kwargs = Qwen2_5_VLProcessor.get_processor_dict(
+        repo,
+        local_files_only=local_files_only,
+        trust_remote_code=trust_remote_code,
+        max_pixels=max_pixels,
+    )
+    image_processor = Qwen2VLImageProcessorPil.from_pretrained(
+        repo,
+        local_files_only=local_files_only,
+        trust_remote_code=trust_remote_code,
+        max_pixels=max_pixels,
+    )
+    tokenizer = Qwen2Tokenizer.from_pretrained(
+        repo,
+        local_files_only=local_files_only,
+        trust_remote_code=trust_remote_code,
+    )
+    return Qwen2_5_VLProcessor.from_args_and_dict(
+        [image_processor, tokenizer, BaseVideoProcessor()],
+        processor_dict,
+        **instantiation_kwargs,
+    )
+
+
 def _load_churro3b_model_and_processor(should_stop_check=None, *, force_cpu=False):
     """Local, cancellable load; retain source bfloat16 on CPU and CUDA."""
     if should_stop_check and should_stop_check():
@@ -91,7 +135,7 @@ def _load_churro3b_model_and_processor(should_stop_check=None, *, force_cpu=Fals
         )
         if should_stop_check and should_stop_check():
             return None
-        processor = AutoProcessor.from_pretrained(
+        processor = _load_churro3b_processor(
             repo, local_files_only=True, trust_remote_code=False,
             max_pixels=2048 * 28 * 28,
         )

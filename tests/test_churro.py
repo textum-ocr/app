@@ -39,7 +39,7 @@ class ChurroTests(unittest.TestCase):
             cls.churro = importlib.import_module("app.modules.churro3b")
             cls.jobs = importlib.import_module("app.controller.job")
             cls.real_model_load = cls.churro.AutoModelForImageTextToText.from_pretrained
-            cls.real_processor_load = cls.churro.AutoProcessor.from_pretrained
+            cls.real_processor_load = staticmethod(cls.churro._load_churro3b_processor)
 
     def setUp(self):
         self.directory = self.enterContext(tempfile.TemporaryDirectory(prefix="textum-churro-"))
@@ -63,8 +63,8 @@ class ChurroTests(unittest.TestCase):
         self.processor.batch_decode.side_effect = lambda *a, **kw: [self.prediction]
         self.construct = self.enterContext(patch.object(self.churro.AutoModelForImageTextToText,
                                                       "from_pretrained", return_value=self.model))
-        self.processor_load = self.enterContext(patch.object(self.churro.AutoProcessor,
-                                                           "from_pretrained", return_value=self.processor))
+        self.processor_load = self.enterContext(patch.object(self.churro,
+                                                           "_load_churro3b_processor", return_value=self.processor))
         self.segment = self.enterContext(patch.object(self.churro, "segment_lines_from_path_yolo",
                                                      return_value=[{"bbox": (1, 2, 20, 7)}, {"bbox": (1, 8, 20, 15)}]))
         self.cuda_query = self.enterContext(patch.object(self.churro, "cuda_is_available", return_value=True))
@@ -406,7 +406,7 @@ class ChurroTests(unittest.TestCase):
         processor.save_pretrained(checkpoint)
         # Replace setUp mocks with original Auto methods; exercise the real app loader.
         with patch.object(self.churro.AutoModelForImageTextToText, "from_pretrained", new=self.real_model_load), \
-             patch.object(self.churro.AutoProcessor, "from_pretrained", new=self.real_processor_load), \
+             patch.object(self.churro, "_load_churro3b_processor", new=self.real_processor_load), \
              patch.object(self.churro, "get_model_dir", return_value=checkpoint):
             restored_model, restored_processor, device, dtype = self.churro._load_churro3b_model_and_processor()
         self.assertEqual((device, dtype), ("cpu", torch.bfloat16))
@@ -503,7 +503,7 @@ class ChurroPageLifetimeTests(unittest.TestCase):
             self.events.append("cache")
 
         self.enterContext(patch.object(self.churro.AutoModelForImageTextToText, "from_pretrained", new=make_model))
-        self.enterContext(patch.object(self.churro.AutoProcessor, "from_pretrained", new=make_processor))
+        self.enterContext(patch.object(self.churro, "_load_churro3b_processor", new=make_processor))
         self.enterContext(patch.object(self.churro, "segment_lines_from_path_yolo", new=segment))
         self.enterContext(patch.object(self.churro, "cuda_empty_cache", new=cleanup))
         self.enterContext(patch.object(self.churro, "select_model_device", new=lambda *a, **kw:
@@ -597,7 +597,7 @@ class ChurroPageLifetimeTests(unittest.TestCase):
     def test_partial_processor_load_failure_releases_model_after_unwind(self):
         def fail(*args, **kwargs):
             raise ValueError("partial processor load failed")
-        with patch.object(self.churro.AutoProcessor, "from_pretrained", new=fail):
+        with patch.object(self.churro, "_load_churro3b_processor", new=fail):
             with self.assertRaisesRegex(RuntimeError, "partial processor load failed"):
                 self.process()
         gc.collect()
@@ -851,6 +851,73 @@ class ChurroRetryTests(unittest.TestCase):
             self.assertEqual(len(failed), 1)
             self.assertIn("CPU retry failed", failed[0][1])
             save.assert_not_called()
+
+    def test_pil_only_processor_loads_directly_without_torchvision_or_excluded_packages(self):
+        import json
+        import tempfile
+        import transformers
+        from PIL import Image
+        from tokenizers import Tokenizer, models, pre_tokenizers
+        from transformers.models.auto import tokenization_auto
+
+        with tempfile.TemporaryDirectory(prefix="textum-churro-pil-") as repo_dir:
+            repo = Path(repo_dir)
+            vocab = {
+                "<|endoftext|>": 0, "<|im_start|>": 1, "<|im_end|>": 2,
+                "<|vision_start|>": 3, "<|vision_end|>": 4, "<|image_pad|>": 5,
+                "<|video_pad|>": 6, "hello": 7,
+            }
+            tok = Tokenizer(models.BPE(vocab=vocab, merges=[]))
+            tok.pre_tokenizer = pre_tokenizers.ByteLevel()
+            tok.save(str(repo / "tokenizer.json"))
+            (repo / "tokenizer_config.json").write_text(json.dumps({
+                "tokenizer_class": "Qwen2Tokenizer",
+                "eos_token": "<|im_end|>",
+                "pad_token": "<|endoftext|>",
+                "additional_special_tokens": [
+                    "<|im_start|>", "<|im_end|>", "<|vision_start|>",
+                    "<|vision_end|>", "<|image_pad|>", "<|video_pad|>",
+                ],
+            }), encoding="utf-8")
+            (repo / "processor_config.json").write_text(json.dumps({
+                "processor_class": "Qwen2_5_VLProcessor",
+                "image_processor": {
+                    "image_processor_type": "Qwen2VLImageProcessor",
+                    "patch_size": 14,
+                    "merge_size": 2,
+                    "temporal_patch_size": 2,
+                    "min_pixels": 3136,
+                    "max_pixels": 12845056,
+                },
+                "chat_template": (
+                    "{% for m in messages %}<|im_start|>{{ m.role }}\n"
+                    "{% if m.content is string %}{{ m.content }}{% else %}"
+                    "{% for c in m.content %}{% if c.type == 'image' %}"
+                    "<|vision_start|><|image_pad|><|vision_end|>{% else %}{{ c.text }}{% endif %}"
+                    "{% endfor %}{% endif %}<|im_end|>\n{% endfor %}"
+                    "{% if add_generation_prompt %}<|im_start|>assistant\n{% endif %}"
+                ),
+            }), encoding="utf-8")
+
+            class _DummyBaseVideoProcessor:
+                pass
+
+            def fail_auto_tokenizer_scan(*_args, **_kwargs):
+                raise ModuleNotFoundError("No module named 'transformers.models.audioflamingo3'")
+
+            with patch.object(transformers, "BaseVideoProcessor", _DummyBaseVideoProcessor), \
+                 patch.object(tokenization_auto, "tokenizer_class_from_name", side_effect=fail_auto_tokenizer_scan), \
+                 patch.object(self.churro, "get_model_dir", return_value=repo), \
+                 patch.object(self.churro, "_load_churro3b_processor", new=self.real_processor_load):
+                loaded = self.churro._load_churro3b_model_and_processor(force_cpu=True)
+
+            self.assertIsNotNone(loaded)
+            _model, processor, _device, _dtype = loaded
+            prompt = self.churro.build_prompt(processor)
+            self.assertIn("<|image_pad|>", prompt)
+            inputs = processor(text=[prompt], images=[Image.new("RGB", (280, 280), "white")], return_tensors="pt")
+            self.assertIn("pixel_values", inputs)
+            self.assertIn("image_grid_thw", inputs)
 
 
 if __name__ == "__main__":
