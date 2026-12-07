@@ -14,6 +14,7 @@ from qfluentwidgets import (
     ScrollArea,
 )
 from app.models.settings import Settings
+from app.utils.cuda_diagnostics import collect_cuda_diagnostics
 from app.utils.update_checker import ReleaseInfo
 from app.views.card_style import (
     CARD_HEADLINE_SPACING,
@@ -21,6 +22,7 @@ from app.views.card_style import (
     create_card_title,
     style_card,
 )
+from app.views.cuda_dialog import CudaDiagnosticsDialog
 from app.views.update_dialog import UpdateInfoDialog
 from pathlib import Path
 
@@ -57,6 +59,7 @@ class SettingsView(QWidget):
             "notification_sound",
             "check_for_updates",
             "max_concurrent_jobs",
+            "cuda_diagnostics",
             "application_log",
             "debug_logging",
             "divider_advanced",  # divider before advanced options
@@ -96,6 +99,9 @@ class SettingsView(QWidget):
         
         # application log card
         self.cards["application_log"] = self._create_log_card()
+
+        # CUDA diagnostics card
+        self.cards["cuda_diagnostics"] = self._create_cuda_diagnostics_card()
         
         # review help dialog card
         self.cards["review_help_dialog"] = self._create_help_dialog_card()
@@ -252,6 +258,41 @@ class SettingsView(QWidget):
         layout.addLayout(text_layout, 1)
         layout.addWidget(open_btn)
         return card
+
+    def _create_cuda_diagnostics_card(self) -> CardWidget:
+        """Create CUDA and GPU diagnostics card."""
+        card = CardWidget(self)
+        style_card(card)
+        card.setSizePolicy(QSizePolicy.Preferred, QSizePolicy.Fixed)
+        layout = QHBoxLayout(card)
+        layout.setContentsMargins(16, 14, 16, 14)
+        layout.setSpacing(12)
+
+        text_layout = QVBoxLayout()
+        text_layout.setContentsMargins(0, 0, 0, 0)
+        text_layout.setSpacing(CARD_HEADLINE_SPACING)
+
+        title = create_card_title("NVIDIA CUDA & GPU Diagnostics", self)
+        desc = create_card_description(
+            "Check whether NVIDIA CUDA is available and working, and inspect your detected GPU, VRAM, PyTorch, and driver versions.",
+            self,
+        )
+        text_layout.addWidget(title)
+        text_layout.addWidget(desc)
+
+        self.check_cuda_btn = PushButton("Check CUDA", self)
+        self.check_cuda_btn.setIcon(FluentIcon.SPEED_HIGH)
+        self.check_cuda_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.check_cuda_btn.clicked.connect(self._on_check_cuda_clicked)
+
+        layout.addLayout(text_layout, 1)
+        layout.addWidget(self.check_cuda_btn, 0, Qt.AlignmentFlag.AlignVCenter)
+        return card
+
+    def _on_check_cuda_clicked(self) -> None:
+        report = collect_cuda_diagnostics()
+        dialog = CudaDiagnosticsDialog(report, parent=self)
+        dialog.exec()
     
     def _create_help_dialog_card(self) -> CardWidget:
         """create review help dialog card"""
