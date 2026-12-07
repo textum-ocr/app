@@ -58,7 +58,7 @@ MODEL_CATALOG: tuple[ModelSpec, ...] = (
         description=(
             "Best choice for printed books, newspapers, and typed documents (historical or modern). "
             "Reads whole pages while preserving layout and reading order. "
-            "Recommended: ~6.5 GB GPU memory (also runs on CPU, slower)."
+            "Recommended: ~5 GB GPU memory (also runs on CPU, slower)."
         ),
         required_files=(
             "config.json",

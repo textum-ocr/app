@@ -29,18 +29,18 @@ class GPUResourcePolicyTests(unittest.TestCase):
 
     def test_model_estimates_and_margins(self):
         self.assertEqual(resources.MODEL_MEMORY_ESTIMATES, {
-            "kosmos-2.5": 5.2 * 1024**3,
+            "kosmos-2.5": 3.6 * 1024**3,
             "trocr": 0.7 * 1024**3,
             "yolo": 0.3 * 1024**3,
             "churro3b": 7 * 1024**3,
         })
-        self.assertEqual(resources.ACTIVATION_BUFFER_RATIO, 0.3)
-        self.assertEqual(resources.SAFETY_MARGIN_BYTES, 1024**3)
+        self.assertEqual(resources.ACTIVATION_BUFFER_RATIO, 0.15)
+        self.assertEqual(resources.SAFETY_MARGIN_BYTES, 512 * 1024**2)
         for name, estimate in resources.MODEL_MEMORY_ESTIMATES.items():
             with self.subTest(model=name):
                 self.assertAlmostEqual(
                     resources.required_memory_bytes(name),
-                    estimate * 1.3 + 1024**3, delta=1,
+                    estimate * 1.15 + 512 * 1024**2, delta=1,
                 )
 
     @patch.object(resources.torch.cuda, "mem_get_info")

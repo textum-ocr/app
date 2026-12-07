@@ -1,10 +1,10 @@
 """Per-load GPU memory preflight for OCR models.
 
-Estimates port Richard's resource policy: fp16 model footprint, 30% activation
-allowance, and 1 GiB allocator headroom. These are heuristics, not reservations
-or guarantees against OOM: memory can change after the snapshot. The compiled
-CUDA architecture check precedes memory queries. Known context faults
-latch process-wide CPU mode; engine-specific page retries are separate items.
+Estimates use fp16/bf16 model weight footprints plus a 15% activation allowance
+and 512 MiB allocator headroom. These are heuristics, not reservations or
+guarantees against OOM: memory can change after the snapshot. The compiled
+CUDA architecture check precedes memory queries. Known context faults latch
+process-wide CPU mode, and engine-specific page retries handle runtime OOMs.
 """
 
 import logging
@@ -21,15 +21,15 @@ logger = logging.getLogger("GPUResourceManager")
 NO_CUDA_REASON = "No CUDA available"
 CPU_RETRY_REASON = "Forced CPU mode for retry"
 
-# Bytes, retained from Richard's May implementation; validate on real hardware.
+# Runtime weight footprints in bytes (fp16/bf16 on CUDA).
 MODEL_MEMORY_ESTIMATES = {
-    "kosmos-2.5": 5.2 * 1024**3,
+    "kosmos-2.5": 3.6 * 1024**3,
     "trocr": 0.7 * 1024**3,
     "yolo": 0.3 * 1024**3,
-    "churro3b": 7 * 1024**3,  # Wilhelm's estimate; not a VRAM reservation.
+    "churro3b": 7 * 1024**3,
 }
-ACTIVATION_BUFFER_RATIO = 0.3
-SAFETY_MARGIN_BYTES = 1024**3
+ACTIVATION_BUFFER_RATIO = 0.15
+SAFETY_MARGIN_BYTES = 512 * 1024**2
 FallbackCallback = Callable[[str, str], None]
 _fallback_callback: ContextVar[FallbackCallback | None] = ContextVar("ocr_cpu_fallback", default=None)
 _fault_callback: ContextVar[Callable[[str], None] | None] = ContextVar("ocr_cuda_fault", default=None)
@@ -267,8 +267,7 @@ def _preflight_model_device(model_name: str) -> tuple[str, str | None]:
         return "cuda", None
     return "cpu", (
         f"Insufficient GPU memory: {model_name} needs "
-        f"{required / 1024**3:.2f} GiB but only {free / 1024**3:.2f} GiB "
-        "available (model + 30% activations + 1 GiB safety margin)"
+        f"{required / 1024**3:.2f} GiB but only {free / 1024**3:.2f} GiB available"
     )
 
 
