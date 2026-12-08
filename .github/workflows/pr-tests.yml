@@ -1,0 +1,106 @@
+name: PR Test Suite
+
+on:
+  pull_request:
+    branches:
+      - main
+    types:
+      - labeled
+
+concurrency:
+  group: pr-tests-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    name: Run full test suite
+    # Trigger only when the 'run-tests' label is applied to a PR from a branch in this repo (never forks).
+    if: >-
+      github.event.label.name == 'run-tests' &&
+      github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    permissions:
+      contents: read
+      pull-requests: write
+
+    steps:
+      - name: Checkout PR branch
+        uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+
+      - name: Install Qt offscreen system libraries
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends \
+            libgl1 \
+            libegl1 \
+            libxkbcommon0 \
+            libdbus-1-3 \
+            libfontconfig1
+
+      - name: Set up Python 3.12
+        id: setup-python
+        uses: actions/setup-python@v7
+        with:
+          python-version: '3.12'
+
+      - name: Set up uv with wheel cache
+        uses: astral-sh/setup-uv@2a39bcff78b189a5800d31cfcf0205c7a3e8381e # v10.4.1
+        with:
+          enable-cache: true
+          cache-dependency-glob: requirements.txt
+
+      - name: Install CPU-only test dependencies via uv
+        env:
+          PYTHON_PATH: ${{ steps.setup-python.outputs.python-path }}
+        run: |
+          python3 - <<'PY'
+          from pathlib import Path
+
+          skip_prefixes = (
+              "nvidia-",
+              "triton==",
+              "nuitka==",
+              "torch==",
+              "torchvision==",
+          )
+          lines = []
+          for raw in Path("requirements.txt").read_text(encoding="utf-8").splitlines():
+              stripped = raw.strip()
+              if not stripped or stripped.startswith("#"):
+                  continue
+              if stripped.lower().startswith(skip_prefixes):
+                  continue
+              lines.append(stripped)
+          Path("/tmp/requirements-ci-tests.txt").write_text("\n".join(lines) + "\n", encoding="utf-8")
+          PY
+          uv venv .venv-ci --python "$PYTHON_PATH"
+          uv pip install --python .venv-ci/bin/python -r /tmp/requirements-ci-tests.txt
+          uv pip install --python .venv-ci/bin/python \
+            --index-url https://download.pytorch.org/whl/cpu \
+            --extra-index-url https://pypi.org/simple \
+            torch==2.8.0+cpu
+
+      - name: Run full unit test suite
+        id: run-tests
+        env:
+          QT_QPA_PLATFORM: offscreen
+          HF_HUB_OFFLINE: '1'
+        run: |
+          set -o pipefail
+          .venv-ci/bin/python -m unittest discover -s tests -p "test_*.py" 2>&1 | tee test-output.log
+
+      - name: Post PR comment and clear trigger label
+        if: always() && !cancelled()
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GITHUB_REPOSITORY: ${{ github.repository }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          COMMIT_SHA: ${{ github.event.pull_request.head.sha }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+          TEST_OUTCOME: ${{ steps.run-tests.outcome }}
+          TRIGGER_LABEL: run-tests
+          TEST_LOG_PATH: test-output.log
+        run: python3 .github/workflows/scripts/post_pr_test_comment.py
