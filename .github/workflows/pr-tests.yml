@@ -94,7 +94,7 @@ jobs:
           PYTHONUNBUFFERED: '1'
         run: |
           set -o pipefail
-          .venv-ci/bin/python -m unittest discover -s tests -p "test_*.py" 2>&1 | tee test-output.log
+          .venv-ci/bin/python -m unittest discover -s tests -p "test_*.py" -v 2>&1 | tee test-output.log
 
       - name: Post PR comment and clear trigger label
         if: always() && !cancelled()
