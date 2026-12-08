@@ -63,7 +63,6 @@ jobs:
               "nvidia-",
               "triton==",
               "nuitka==",
-              "torch==",
               "torchvision==",
           )
           lines = []
@@ -71,23 +70,28 @@ jobs:
               stripped = raw.strip()
               if not stripped or stripped.startswith("#"):
                   continue
-              if stripped.lower().startswith(skip_prefixes):
+              lower = stripped.lower()
+              if lower.startswith(skip_prefixes):
+                  continue
+              if lower.startswith("torch=="):
+                  version = stripped.split(";", 1)[0].strip().split("==", 1)[1].strip()
+                  lines.append(f"torch=={version}+cpu")
                   continue
               lines.append(stripped)
           Path("/tmp/requirements-ci-tests.txt").write_text("\n".join(lines) + "\n", encoding="utf-8")
           PY
           uv venv .venv-ci --python "$PYTHON_PATH"
-          uv pip install --python .venv-ci/bin/python -r /tmp/requirements-ci-tests.txt
           uv pip install --python .venv-ci/bin/python \
-            --index-url https://download.pytorch.org/whl/cpu \
-            --extra-index-url https://pypi.org/simple \
-            torch==2.8.0+cpu
+            --extra-index-url https://download.pytorch.org/whl/cpu \
+            --index-strategy unsafe-best-match \
+            -r /tmp/requirements-ci-tests.txt
 
       - name: Run full unit test suite
         id: run-tests
         env:
           QT_QPA_PLATFORM: offscreen
           HF_HUB_OFFLINE: '1'
+          PYTHONUNBUFFERED: '1'
         run: |
           set -o pipefail
           .venv-ci/bin/python -m unittest discover -s tests -p "test_*.py" 2>&1 | tee test-output.log
