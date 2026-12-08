@@ -377,9 +377,13 @@ class ChurroTests(unittest.TestCase):
     @unittest.skipUnless(importlib.import_module("transformers").__version__.startswith("5."),
                          "Real tiny Qwen probe requires the W-02 candidate dependency stack")
     def test_actual_tiny_qwen_bfloat16_cpu_and_local_processor_generation(self):
+        import transformers
         from transformers import (Qwen2_5_VLConfig, Qwen2_5_VLForConditionalGeneration,
                                   Qwen2Tokenizer, Qwen2_5_VLProcessor)
-        from transformers.models.qwen2_vl import Qwen2VLImageProcessor, Qwen2VLVideoProcessor
+        from transformers.models.qwen2_vl import Qwen2VLImageProcessorPil
+        from transformers.video_processing_utils import BaseVideoProcessor
+        if getattr(transformers, "BaseVideoProcessor", None) is not BaseVideoProcessor:
+            setattr(transformers, "BaseVideoProcessor", BaseVideoProcessor)
         config = Qwen2_5_VLConfig(
             image_token_id=4, video_token_id=5, vision_start_token_id=6, vision_end_token_id=7,
             text_config=dict(vocab_size=12, hidden_size=16, intermediate_size=32,
@@ -398,8 +402,8 @@ class ChurroTests(unittest.TestCase):
         tokenizer = Qwen2Tokenizer(vocab=vocab, merges=[], eos_token="<eos>")
         tokenizer.add_special_tokens({"additional_special_tokens": list(vocab)[4:]})
         processor = Qwen2_5_VLProcessor(tokenizer=tokenizer,
-            image_processor=Qwen2VLImageProcessor(size={"shortest_edge": 784, "longest_edge": 3136}),
-            video_processor=Qwen2VLVideoProcessor(),
+            image_processor=Qwen2VLImageProcessorPil(size={"shortest_edge": 784, "longest_edge": 3136}),
+            video_processor=BaseVideoProcessor(),
             chat_template="<|vision_start|><|image_pad|><|vision_end|>a")
         checkpoint = Path(self.directory) / "tiny-model"
         model.save_pretrained(checkpoint)
