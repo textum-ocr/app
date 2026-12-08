@@ -109,7 +109,7 @@ class CudaDiagnosticsReport:
 
 def _is_arch_compatible(major: int, minor: int, supported: list[str]) -> bool:
     if not supported:
-        return True
+        return False
     return any(f"sm_{major}{compiled_minor}" in supported for compiled_minor in range(minor + 1))
 
 

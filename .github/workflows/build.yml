@@ -66,24 +66,29 @@ jobs:
 
       - name: Resolve target build version
         id: resolve-version
+        env:
+          INPUT_REF: ${{ inputs.ref }}
+          GITHUB_REF_VALUE: ${{ github.ref }}
+          GITHUB_REF_NAME_VALUE: ${{ github.ref_name }}
+          PUBLISH_TO_HF: ${{ inputs.publish_to_hf }}
+          TARGET_PLATFORM: ${{ inputs.platform }}
         run: |
           source packaging/linux/common.sh
           VERSION="$(read_default_version "$PWD")"
           GIT_COMMIT="$(read_git_commit_short "$PWD")"
-          INPUT_REF="${{ inputs.ref }}"
-          TARGET_REF="${INPUT_REF:-${{ github.ref_name }}}"
+          TARGET_REF="${INPUT_REF:-$GITHUB_REF_NAME_VALUE}"
           IS_MAIN="false"
-          if [[ -z "$INPUT_REF" && "${{ github.ref }}" == "refs/heads/main" ]]; then
+          if [[ -z "$INPUT_REF" && "$GITHUB_REF_VALUE" == "refs/heads/main" ]]; then
             IS_MAIN="true"
           elif [[ "$INPUT_REF" == "main" || "$INPUT_REF" == "refs/heads/main" ]]; then
             IS_MAIN="true"
           fi
-          if [[ "${{ inputs.publish_to_hf }}" == "true" && "$IS_MAIN" != "true" ]]; then
+          if [[ "$PUBLISH_TO_HF" == "true" && "$IS_MAIN" != "true" ]]; then
             echo "error: refusing to publish to Hugging Face from non-main ref ($TARGET_REF). Leave publish_to_hf unchecked for feature-branch test builds." >&2
             exit 1
           fi
           BUILD_MODE="Test build (GitHub artifacts only)"
-          if [[ "${{ inputs.publish_to_hf }}" == "true" ]]; then
+          if [[ "$PUBLISH_TO_HF" == "true" ]]; then
             BUILD_MODE="Release build (publish to Hugging Face)"
           fi
           echo "version=$VERSION" >> "$GITHUB_OUTPUT"
@@ -96,7 +101,7 @@ jobs:
             echo "- **Mode:** $BUILD_MODE"
             echo "- **Ref:** \`$TARGET_REF\` (commit \`$GIT_COMMIT\`)"
             echo "- **Version:** \`$VERSION\`"
-            echo "- **Platform:** \`${{ inputs.platform }}\`"
+            echo "- **Platform:** \`$TARGET_PLATFORM\`"
           } >> "$GITHUB_STEP_SUMMARY"
 
       - name: Set up Python 3.12
@@ -145,8 +150,14 @@ jobs:
       name: build-approval
     steps:
       - name: Confirm approved version
+        env:
+          TARGET_REF: ${{ needs.test.outputs.target-ref }}
+          BUILD_VERSION: ${{ needs.test.outputs.version }}
+          BUILD_COMMIT: ${{ needs.test.outputs.git-commit }}
+          TARGET_PLATFORM: ${{ inputs.platform }}
+          PUBLISH_TO_HF: ${{ inputs.publish_to_hf }}
         run: |
-          echo "Approved build for ref=${{ needs.test.outputs.target-ref }} version=${{ needs.test.outputs.version }} (commit ${{ needs.test.outputs.git-commit }}, platform=${{ inputs.platform }}, publish_to_hf=${{ inputs.publish_to_hf }})"
+          echo "Approved build for ref=$TARGET_REF version=$BUILD_VERSION (commit $BUILD_COMMIT, platform=$TARGET_PLATFORM, publish_to_hf=$PUBLISH_TO_HF)"
 
   build-windows:
     name: Build Windows standalone archive

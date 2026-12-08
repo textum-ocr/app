@@ -1,6 +1,5 @@
 import os
 import sys
-import time
 
 # disable pytorch jit to prevent source code introspection issues in nuitka builds
 os.environ.setdefault('PYTORCH_JIT', '0')
@@ -25,6 +24,7 @@ from app.views.settings_view import SettingsView
 from app.utils.resource_path import get_resource_path
 from app.utils.ui_fonts import configure_platform_fonts
 import logging
+import time
 from logging.handlers import RotatingFileHandler
 from app.controller.job import JobController
 from app.controller.model_downloader import ModelHubController

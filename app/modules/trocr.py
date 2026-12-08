@@ -190,11 +190,8 @@ def _run_trocr_on_lines(lines: List[Dict[str, Any]], language: str = "Unset", en
             for idx, line_data in enumerate(lines):
                 if should_stop_check and should_stop_check():
                     logger.info("trocr line processing cancelled")
-                    return None
+                    break
                 result = _run_trocr_on_line(line_data, model, processor, device, dtype, language, enhance_contrast, save_line_images, output_dir, idx)
-                if should_stop_check and should_stop_check():
-                    logger.info("trocr line processing cancelled")
-                    return None
                 result["line_id"] = idx
                 results.append(result)
 

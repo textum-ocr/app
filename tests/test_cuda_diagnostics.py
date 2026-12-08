@@ -116,6 +116,24 @@ class CudaDiagnosticsCollectorTests(unittest.TestCase):
         self.assertIn("Live CUDA kernel test: Passed", text)
         self.assertIn("CUDAExecutionProvider", text)
 
+    def test_empty_compiled_arch_list_reports_incompatible_like_gpu_preflight(self):
+        with (
+            patch("app.utils.cuda_diagnostics.cuda_fault_reason", return_value=None),
+            patch("app.utils.cuda_diagnostics._query_nvidia_driver_version", return_value="572.16"),
+            patch("app.utils.cuda_diagnostics._query_onnx_providers", return_value=["CPUExecutionProvider"]),
+            patch("torch.cuda.is_available", return_value=True),
+            patch("torch.cuda.get_arch_list", return_value=[]),
+            patch("torch.cuda.device_count", return_value=1),
+            patch("torch.cuda.get_device_name", return_value="NVIDIA GeForce RTX 4070"),
+            patch("torch.cuda.get_device_capability", return_value=(8, 9)),
+            patch("torch.cuda.mem_get_info", return_value=(10 * 1024**3, 12 * 1024**3)),
+        ):
+            report = collect_cuda_diagnostics()
+
+        self.assertEqual(report.status, "incompatible")
+        self.assertFalse(report.devices[0].arch_compatible)
+        self.assertIsNone(report.kernel_test_passed)
+
     def test_incompatible_gpu_arch_skips_kernel_test(self):
         with (
             patch("app.utils.cuda_diagnostics.cuda_fault_reason", return_value=None),

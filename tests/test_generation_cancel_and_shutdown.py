@@ -313,6 +313,26 @@ class BoundedShutdownTests(unittest.TestCase):
         self.assertGreaterEqual(box.cancelButton.width(), box.cancelButton.sizeHint().width())
         box.close()
 
+    def test_get_resource_path_resolves_symlinked_executable_when_invoked_from_path(self):
+        from app.utils import resource_path
+
+        with tempfile.TemporaryDirectory(prefix="textum-respath-") as tmp:
+            dist_dir = Path(tmp) / "textum.dist"
+            bin_dir = Path(tmp) / "bin"
+            dist_dir.mkdir()
+            bin_dir.mkdir()
+            real_exe = dist_dir / "textum"
+            real_exe.write_text("#!/bin/sh\n", encoding="utf-8")
+            link_exe = bin_dir / "textum"
+            link_exe.symlink_to(real_exe)
+
+            with patch.object(resource_path.sys, "frozen", True, create=True), \
+                    patch.object(resource_path.sys, "argv", ["textum"]), \
+                    patch.object(resource_path.sys, "executable", str(link_exe)):
+                resolved = resource_path.get_resource_path("resources/check.txt")
+
+            self.assertEqual(Path(resolved), dist_dir.resolve() / "resources" / "check.txt")
+
 
 if __name__ == "__main__":
     unittest.main()
