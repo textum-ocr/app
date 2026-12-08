@@ -46,7 +46,7 @@ For headless runs, set `QT_QPA_PLATFORM=offscreen` before running Python.
 
 If you still need to build a standalone package locally (requires 16GB+ RAM, ~20GB disk space, and ~4 hours uncached, depending on your specs):
 
-- **Linux**: install `ccache` and GCC, then run `bash build.sh` (outputs `dist/textum.dist/` and `dist/textum-dist-linux.tar.gz`)
+- **Linux**: install `ccache` and GCC, then run `bash build.sh` (outputs `dist/textum.dist/` and `dist/textum-dist-linux.tar.gz`, pass `--appimage` with `appimagetool` installed to also build `dist/textum-dist-linux.AppImage`)
 - **Windows**: install Python 3.12 and Microsoft C++ Runtime, then run `.\build_and_run.ps1 -Build` (outputs `dist/textum.dist/` and `dist/textum-dist-windows-<VERSION>.zip`)
 
 ### Common Local Build Pitfalls

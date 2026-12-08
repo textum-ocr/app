@@ -9,6 +9,11 @@ from numbers import Integral
 from math import isfinite
 from contextlib import ExitStack
 from app.models.model_registry import get_model_dir
+from app.utils.generation_cancel import (
+    active_stop_check_context,
+    build_stopping_criteria,
+    current_stop_check,
+)
 from app.utils.model_lock import acquire_model_lock_with_cancellation
 from app.utils.gpu_resource_manager import (
     select_model_device, report_cuda_fault, ensure_device_usable, safe_cuda_cleanup,
@@ -161,6 +166,8 @@ def _run_ocr_on_image_path(image_path: str, model, processor, device: str, dtype
             image = source_image.convert("RGB")
         result = _run_ocr_on_pil_image(image, model, processor, device, dtype, language)
         return result
+    except _KosmosCancelled:
+        raise
     except Exception as e:
         report_cuda_fault(e)
         logger.error(f"Failed to process image {image_path}: {e}")
@@ -273,9 +280,16 @@ def _run_ocr_on_pil_image(image: PIL_Image.Image, model, processor, device: str,
             logger.debug(f"expanded position embedding table to {_required_size + _embed_pos.offset} entries")
 
         # disable gradient computation to prevent memory accumulation
+        effective_stop_check = current_stop_check()
+        _check_kosmos_cancellation(effective_stop_check)
+        generate_kwargs = {"max_new_tokens": max_new_tokens}
+        stopping_criteria = build_stopping_criteria(effective_stop_check)
+        if stopping_criteria is not None:
+            generate_kwargs["stopping_criteria"] = stopping_criteria
         with no_grad():
             ensure_device_usable(device)
-            generated_ids = model.generate(**inputs, max_new_tokens=max_new_tokens)
+            generated_ids = model.generate(**inputs, **generate_kwargs)
+        _check_kosmos_cancellation(effective_stop_check)
         # Support Hugging Face's optional structured generation return too.
         if hasattr(generated_ids, "sequences"):
             generated_ids = generated_ids.sequences
@@ -304,6 +318,8 @@ def _run_ocr_on_pil_image(image: PIL_Image.Image, model, processor, device: str,
         # Apply language-specific processing (unknown word marking)
         output = apply_language_processing(output, language)
         return output
+    except _KosmosCancelled:
+        raise
     except Exception as e:
         report_cuda_fault(e)
         logger.error(f"Failed to run OCR on image: {e}")
@@ -603,37 +619,38 @@ def _require_full_kosmos_result(result):
 
 def _run_kosmos_page(info, model, processor, device, dtype, language, page_index, total_pages,
                      should_stop_check=None):
-    """Keep unrecovered errors out of successful page results; retain causes."""
+    """Keep unrecovered errors out of successful page results and retain causes."""
     page_token = set_page_id(str(info["page_id"]))
     try:
-        logger.info(f"page OCR started: {info['image_path']}")
-        screening = info.get("skip_details")
-        if (_kosmos_flag("TEXTUM_PRINTED_TEXT_PREFLIGHT", "1") and info.get("should_skip") is True):
-            logger.info("Skipping printed page %s: %s", info["page_id"], (screening or {}).get("reason_code", "no_valid_text_sections"))
-            return {"page_id": info["page_id"], "image_path": info["image_path"],
-                    "lines": [], "original_annotated": [], "line_map": [],
-                    "ocr_diagnostics": {"engine": "kosmos-2.5", "status": "skipped",
-                        "skip_reason": "no_valid_text_sections", "skip_details": screening or {},
-                        "manual_override": False}}
-        try:
-            result = _run_ocr_on_image_path(info["image_path"], model, processor, device, dtype, language)
-        except RuntimeError as error:
-            enabled = _kosmos_flag("TEXTUM_KOSMOS_TRUNCATION_RECOVERY", "1")
-            if not enabled or not _is_kosmos_truncation_error(error):
-                raise
-            result = _run_ocr_on_image_path_with_truncation_recovery(
-                info["image_path"], model, processor, device, dtype, language,
-                str(error), should_stop_check)
-        if result.get("error"):
-            raise RuntimeError(str(result["error"]))
-        _require_full_kosmos_result(result)
-        if screening:
-            result.setdefault("ocr_diagnostics", {"engine": "kosmos-2.5", "status": "processed",
-                "output_kind": "full_transcription"})["skip_details"] = screening
-        result["page_id"] = info["page_id"]
-        result["image_path"] = info["image_path"]
-        logger.info(f"page OCR finished ({len(result.get('lines') or [])} line(s))")
-        return result
+        with active_stop_check_context(should_stop_check):
+            logger.info(f"page OCR started: {info['image_path']}")
+            screening = info.get("skip_details")
+            if (_kosmos_flag("TEXTUM_PRINTED_TEXT_PREFLIGHT", "1") and info.get("should_skip") is True):
+                logger.info("Skipping printed page %s: %s", info["page_id"], (screening or {}).get("reason_code", "no_valid_text_sections"))
+                return {"page_id": info["page_id"], "image_path": info["image_path"],
+                        "lines": [], "original_annotated": [], "line_map": [],
+                        "ocr_diagnostics": {"engine": "kosmos-2.5", "status": "skipped",
+                            "skip_reason": "no_valid_text_sections", "skip_details": screening or {},
+                            "manual_override": False}}
+            try:
+                result = _run_ocr_on_image_path(info["image_path"], model, processor, device, dtype, language)
+            except RuntimeError as error:
+                enabled = _kosmos_flag("TEXTUM_KOSMOS_TRUNCATION_RECOVERY", "1")
+                if not enabled or not _is_kosmos_truncation_error(error):
+                    raise
+                result = _run_ocr_on_image_path_with_truncation_recovery(
+                    info["image_path"], model, processor, device, dtype, language,
+                    str(error), should_stop_check)
+            if result.get("error"):
+                raise RuntimeError(str(result["error"]))
+            _require_full_kosmos_result(result)
+            if screening:
+                result.setdefault("ocr_diagnostics", {"engine": "kosmos-2.5", "status": "processed",
+                    "output_kind": "full_transcription"})["skip_details"] = screening
+            result["page_id"] = info["page_id"]
+            result["image_path"] = info["image_path"]
+            logger.info(f"page OCR finished ({len(result.get('lines') or [])} line(s))")
+            return result
     except _KosmosCancelled:
         return None
     except Exception as error:
@@ -727,7 +744,7 @@ def run_kosmos_processed_page(image_path: str, page_id: str, language: str = "Un
     Cancellation yields no replacement, even when inference just completed.
     """
     from app.utils.gpu_resource_manager import ocr_execution_slot
-    with ocr_execution_slot(should_stop_check, waiting_callback) as admitted:
+    with ocr_execution_slot(should_stop_check, waiting_callback, model_name="kosmos-2.5") as admitted:
         if not admitted:
             return None
         return _run_kosmos_processed_page(image_path, page_id, language, should_stop_check)

@@ -38,6 +38,7 @@ class Settings:
             "show_review_help_dialog": True,
             "enable_notification_sound": True,
             "enable_download_notification_sound": True,
+            "check_for_updates": True,
             "selected_handwritten_model": None,
             "selected_printed_model": None,
         }
@@ -145,6 +146,43 @@ class Settings:
     @debug_logging.setter
     def debug_logging(self, value: bool) -> None:
         self.settings["debug_logging"] = bool(value)
+        self.save()
+
+    @property
+    def check_for_updates(self) -> bool:
+        return bool(self.settings.get("check_for_updates", True))
+
+    @check_for_updates.setter
+    def check_for_updates(self, value: bool) -> None:
+        self.settings["check_for_updates"] = bool(value)
+        self.save()
+
+    @property
+    def last_update_check_ts(self) -> float:
+        try:
+            return float(self.settings.get("last_update_check_ts", 0.0))
+        except Exception:
+            return 0.0
+
+    @last_update_check_ts.setter
+    def last_update_check_ts(self, value: float) -> None:
+        try:
+            self.settings["last_update_check_ts"] = float(value)
+        except Exception:
+            self.settings["last_update_check_ts"] = 0.0
+        self.save()
+
+    @property
+    def cached_latest_release(self) -> dict | None:
+        value = self.settings.get("cached_latest_release")
+        return value if isinstance(value, dict) else None
+
+    @cached_latest_release.setter
+    def cached_latest_release(self, value: dict | None) -> None:
+        if isinstance(value, dict):
+            self.settings["cached_latest_release"] = value
+        else:
+            self.settings.pop("cached_latest_release", None)
         self.save()
 
     @property

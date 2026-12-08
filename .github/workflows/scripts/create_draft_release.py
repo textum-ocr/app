@@ -54,17 +54,31 @@ def _build_platform_block(
     sha_url: str,
     commit_sha: str,
     run_url: str,
+    primary_label: str = "",
+    secondary_archive_name: str = "",
+    secondary_size_gib: str = "",
+    secondary_sha256: str = "",
+    secondary_download_url: str = "",
+    secondary_sha_url: str = "",
+    secondary_label: str = "",
 ) -> str:
     start_marker = f"<!-- textum-release-asset:{platform}:start -->"
     end_marker = f"<!-- textum-release-asset:{platform}:end -->"
     title = "Windows" if platform == "windows" else "Linux"
+    download_prefix = f"**{primary_label}:**" if primary_label else "**Download:**"
     lines = [
         start_marker,
         f"### {title}",
         "",
-        f"- **Download:** [{archive_name}]({download_url}) ({size_gib} GiB)",
+        f"- {download_prefix} [{archive_name}]({download_url}) ({size_gib} GiB)",
         f"- **SHA-256:** `{sha256}` ([checksum file]({sha_url}))",
     ]
+    if secondary_archive_name and secondary_download_url:
+        sec_prefix = f"**{secondary_label}:**" if secondary_label else "**Alternative download:**"
+        size_part = f" ({secondary_size_gib} GiB)" if secondary_size_gib else ""
+        lines.append(f"- {sec_prefix} [{secondary_archive_name}]({secondary_download_url}){size_part}")
+        if secondary_sha256 and secondary_sha_url:
+            lines.append(f"- **SHA-256:** `{secondary_sha256}` ([checksum file]({secondary_sha_url}))")
     if commit_sha:
         lines.append(f"- **Commit:** `{commit_sha}`")
     if run_url:
@@ -112,6 +126,13 @@ def upsert_draft_release(
     token: str,
     api_base: str = "https://api.github.com",
     summary_file: str = "",
+    primary_label: str = "",
+    secondary_archive_name: str = "",
+    secondary_size_gib: str = "",
+    secondary_sha256: str = "",
+    secondary_download_url: str = "",
+    secondary_sha_url: str = "",
+    secondary_label: str = "",
 ) -> str:
     releases_url = f"{api_base}/repos/{repo}/releases?per_page=100"
     _status, releases = _github_request("GET", releases_url, token)
@@ -128,6 +149,13 @@ def upsert_draft_release(
         sha_url=sha_url,
         commit_sha=commit_sha,
         run_url=run_url,
+        primary_label=primary_label,
+        secondary_archive_name=secondary_archive_name,
+        secondary_size_gib=secondary_size_gib,
+        secondary_sha256=secondary_sha256,
+        secondary_download_url=secondary_download_url,
+        secondary_sha_url=secondary_sha_url,
+        secondary_label=secondary_label,
     )
 
     if existing is not None:
@@ -183,6 +211,13 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser.add_argument("--commit-sha", default=os.environ.get("GITHUB_SHA", ""), help="Target commit SHA")
     parser.add_argument("--run-url", default="", help="CI workflow run URL")
     parser.add_argument("--summary-file", default=os.environ.get("GITHUB_STEP_SUMMARY", ""), help="Step summary path")
+    parser.add_argument("--primary-label", default="", help="Optional label for the primary download")
+    parser.add_argument("--secondary-archive-name", default="", help="Optional secondary archive filename")
+    parser.add_argument("--secondary-size-gib", default="", help="Optional secondary archive size in GiB")
+    parser.add_argument("--secondary-sha256", default="", help="Optional secondary archive SHA-256 hex digest")
+    parser.add_argument("--secondary-download-url", default="", help="Optional secondary direct download URL")
+    parser.add_argument("--secondary-sha-url", default="", help="Optional secondary checksum URL")
+    parser.add_argument("--secondary-label", default="", help="Optional label for the secondary download")
     return parser.parse_args(argv)
 
 
@@ -213,6 +248,13 @@ def main(argv: list[str] | None = None) -> int:
         token=token,
         api_base=os.environ.get("GITHUB_API_URL", "https://api.github.com"),
         summary_file=args.summary_file,
+        primary_label=args.primary_label,
+        secondary_archive_name=args.secondary_archive_name,
+        secondary_size_gib=args.secondary_size_gib,
+        secondary_sha256=args.secondary_sha256,
+        secondary_download_url=args.secondary_download_url,
+        secondary_sha_url=args.secondary_sha_url,
+        secondary_label=args.secondary_label,
     )
     return 0
 

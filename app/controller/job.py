@@ -8,7 +8,13 @@ from app.modules.kosmos import run_kosmos_single_image, run_kosmos_image_folder,
 from app.modules.trocr import run_trocr_single_image, run_trocr_image_folder, run_trocr_pdf
 from app.modules.churro3b import run_churro3b_single_image, run_churro3b_image_folder, run_churro3b_pdf
 from app.utils.log_context import set_job_id, reset_job_id
-from app.utils.gpu_resource_manager import cpu_fallback_notifications, cuda_fault_reason, report_cuda_fault, ocr_execution_slot
+from app.utils.gpu_resource_manager import (
+    cpu_fallback_notifications,
+    cuda_fault_reason,
+    model_can_use_cuda,
+    ocr_execution_slot,
+    report_cuda_fault,
+)
 from app.utils.sound import play_notification_sound
 from app.models.job_result import save_job, build_fresh_page_result, normalize_ocr_diagnostics
 from app.utils.ocr_integrity import count_input_pages, count_generated_pages
@@ -67,23 +73,14 @@ def _clear_job_outputs(data_root, job_id, input_path, *, recreate=False):
     except OSError as error:
         raise RuntimeError(f"Cannot clear previous outputs for job {job_id}: {error}") from error
 
-def _effective_max_concurrent_jobs(configured_max: int) -> int:
-    """Richard's process-wide CUDA cap; do not mutate the saved setting.
+def _job_uses_cuda(model_id: str | None) -> bool:
+    """Return True when *model_id* should reserve the process-wide CUDA GPU slot."""
+    return model_can_use_cuda(model_id, availability_query=cuda_is_available, log=logger)
 
-    Conservatively serialize jobs on CUDA hosts, even if a model's preflight
-    later selects CPU. A poisoned context uses configured CPU concurrency.
-    """
-    if cuda_fault_reason() is not None:
-        return configured_max
-    try:
-        if cuda_is_available():
-            return 1
-    except Exception as error:
-        report_cuda_fault(error)
-        if cuda_fault_reason() is not None:
-            return configured_max
-        # Unknown device state must not permit overlapping GPU-capable jobs.
-        logger.warning("Cannot query CUDA availability; serializing jobs", exc_info=True)
+
+def _effective_max_concurrent_jobs(configured_max: int) -> int:
+    """Legacy helper returning the CUDA-serialized limit when CUDA is available."""
+    if _job_uses_cuda(None):
         return 1
     return configured_max
 
@@ -116,6 +113,7 @@ class JobWorker(QThread):
         self.use_churro3b = self.model_id == "churro3b"
         self._should_stop = False
         self._cpu_fallback_history = []
+        self.uses_gpu = False
 
     def stop(self):
         self._should_stop = True
@@ -125,7 +123,7 @@ class JobWorker(QThread):
         try:
             with cpu_fallback_notifications(self._on_cpu_fallback, self._on_cuda_fault):
                 try:
-                    with ocr_execution_slot(lambda: self._should_stop) as admitted:
+                    with ocr_execution_slot(lambda: self._should_stop, model_name=self.model_id) as admitted:
                         if admitted:
                             self._run()
                         else:
@@ -338,6 +336,7 @@ class JobController(QObject):
                     "end_time": None,
                     "error_message": None,
                     "json_path": None,
+                    "device": None,
                 })
             except Exception as e:
                 logger.warning(f"Failed to recover orphaned running job {getattr(job, 'id', '?')}: {e}")
@@ -348,9 +347,14 @@ class JobController(QObject):
     def begin_shutdown(self):
         """Stop dispatch before asking running jobs to cancel."""
         self._shutting_down = True
+        stopped_ids = set()
         for job in self.job_db.list_jobs():
             if job.status == "running":
                 self.stop_job(job.id)
+                stopped_ids.add(job.id)
+        for job_id, worker in list(self.workers.items()):
+            if job_id not in stopped_ids:
+                worker.stop()
 
     def try_start_pending_jobs(self) -> int:
         """fill free worker slots with pending jobs"""
@@ -365,20 +369,19 @@ class JobController(QObject):
             return 0
 
         jobs = self.job_db.list_jobs()
+        configured_max = max(1, int(self.settings.max_concurrent_jobs))
         running_count = self._active_job_count(jobs)
-        max_allowed = _effective_max_concurrent_jobs(self.settings.max_concurrent_jobs)
         self._publish_cuda_fault()
-        available_slots = max(0, max_allowed - running_count)
-        if available_slots <= 0:
+        if running_count >= configured_max:
             return 0
 
         pending_jobs = [j for j in jobs if getattr(j, 'status', None) == 'pending']
-        # list_jobs() is newest-first; reverse to process oldest pending jobs first
+        # list_jobs() is newest-first, so reverse to process oldest pending jobs first
         pending_jobs.reverse()
 
         started_count = 0
         for job in pending_jobs:
-            if started_count >= available_slots:
+            if self._active_job_count(self.job_db.list_jobs()) >= configured_max:
                 break
             if self.start_job(job.id):
                 started_count += 1
@@ -396,6 +399,19 @@ class JobController(QObject):
         """
         running_ids = {j.id for j in jobs if getattr(j, 'status', None) == 'running'}
         return len(running_ids | self.workers.keys())
+
+    def _active_gpu_job_count(self, jobs) -> int:
+        """Count active workers and untracked running rows that reserve the GPU slot."""
+        count = sum(1 for worker in self.workers.values() if getattr(worker, "uses_gpu", True))
+        for job in jobs:
+            if getattr(job, "status", None) != "running" or job.id in self.workers:
+                continue
+            recorded_device = getattr(job, "device", None)
+            if recorded_device == "cpu":
+                continue
+            if recorded_device == "cuda" or _job_uses_cuda(getattr(job, "model_id", None)):
+                count += 1
+        return count
 
     def cpu_fallback_notices(self):
         """Replay transient state to newly shown/paginated views, not OCR data."""
@@ -428,6 +444,10 @@ class JobController(QObject):
         if job is None or job.status != "running":
             return
         notices = self._cpu_fallback_notices.setdefault(job_id, {})
+        if getattr(worker, "model_id", None) == model_name:
+            if getattr(job, "device", None) != "cpu":
+                self.job_db.update_job(job_id, {"device": "cpu"})
+                self.refresh_requested.emit()
         if notices.get(model_name) == reason:
             return
         notices[model_name] = reason
@@ -449,9 +469,9 @@ class JobController(QObject):
             return getattr(self.settings, "selected_printed_model", "kosmos-2.5")
         return None
 
-    def check_job_model_readiness(self, job_type: str) -> tuple[bool, str | None, str | None]:
-        """Validate that the selected model for *job_type* and YOLO are installed."""
-        selected = self.resolve_selected_model(job_type)
+    def check_job_model_readiness(self, job_type: str, model_id: str | None = None) -> tuple[bool, str | None, str | None]:
+        """Validate that the target model for *job_type* and YOLO are installed."""
+        selected = model_id if model_id is not None else self.resolve_selected_model(job_type)
         return validate_job_models(job_type, selected)
 
     def active_model_ids(self) -> set[str]:
@@ -484,32 +504,47 @@ class JobController(QObject):
         except Exception:
             pass
         job_type = getattr(job, 'job_type', 'printed') or 'printed'
-        ready, fail_title, fail_msg = self.check_job_model_readiness(job_type)
+        stored_model = getattr(job, 'model_id', None) or None
+        selected_model = stored_model or self.resolve_selected_model(job_type)
+        ready, fail_title, fail_msg = self.check_job_model_readiness(job_type, model_id=selected_model)
         if not ready:
             self.last_start_failure_reason = (fail_title or "Model Unavailable", fail_msg or "Model is not available.")
             logger.warning("Cannot start job %s (%s): %s - %s", job_id, job_type, fail_title, fail_msg)
             return False
-        running_count = self._active_job_count(self.job_db.list_jobs())
-        max_allowed = _effective_max_concurrent_jobs(self.settings.max_concurrent_jobs)
+        jobs = self.job_db.list_jobs()
+        running_count = self._active_job_count(jobs)
+        configured_max = max(1, int(self.settings.max_concurrent_jobs))
+        job_uses_gpu = _job_uses_cuda(selected_model)
+        active_gpu_count = self._active_gpu_job_count(jobs)
         self._publish_cuda_fault()
-        if running_count >= max_allowed:
-            self.last_start_failure_reason = ("concurrency_limit", f"Concurrency limit reached ({running_count}/{max_allowed}).")
-            logger.info(f"concurrency limit reached ({running_count}/{max_allowed}). Not starting job {job_id}.")
+        if running_count >= configured_max:
+            self.last_start_failure_reason = ("concurrency_limit", f"Concurrency limit reached ({running_count}/{configured_max}).")
+            logger.info(f"concurrency limit reached ({running_count}/{configured_max}). Not starting job {job_id}.")
+            return False
+        if job_uses_gpu and active_gpu_count >= 1:
+            self.last_start_failure_reason = (
+                "gpu_concurrency_limit",
+                "Another job is already using the GPU. Only 1 GPU job can run at a time.",
+            )
+            logger.info(f"GPU slot busy ({active_gpu_count}/1). Not starting GPU job {job_id}.")
             return False
         self._clear_cpu_fallback(job_id)
-        self.job_db.update_job(job_id, {
+        start_updates = {
             "status": "running",
             "start_time": datetime.now().isoformat(),
             "end_time": None,
             "error_message": None,
             "json_path": None,
-        })
+            "device": "cuda" if job_uses_gpu else "cpu",
+        }
+        if stored_model is None and selected_model is not None:
+            start_updates["model_id"] = selected_model
+        self.job_db.update_job(job_id, start_updates)
         cache_dir = os.path.join(self.settings.working_directory, "jobs")
         images_out_dir = os.path.join(self.settings.working_directory, "processed_images", job_id)
         main_language = getattr(job, 'main_language', 'Unset') or 'Unset'
         double_pages = getattr(job, 'double_pages', False) or False
         selected_rotation = int(getattr(job, 'selected_rotation', 0) or 0)
-        selected_model = self.resolve_selected_model(job_type)
         worker = JobWorker(
             job_id,
             job.input_type,
@@ -522,6 +557,7 @@ class JobController(QObject):
             job_type,
             model_id=selected_model,
         )
+        worker.uses_gpu = job_uses_gpu
         self.workers[job_id] = worker
         worker.completed.connect(self._on_job_finished)
         worker.failed.connect(self._on_job_failed)
@@ -550,7 +586,7 @@ class JobController(QObject):
         self._clear_cpu_fallback(job_id)
         self.job_db.update_job(job_id, {
             "status": "pending", "start_time": None, "end_time": None,
-            "error_message": None, "json_path": None,
+            "error_message": None, "json_path": None, "device": None,
         })
         self.start_job(job_id)
         self.refresh_requested.emit()

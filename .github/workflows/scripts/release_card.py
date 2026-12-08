@@ -9,9 +9,9 @@ import re
 from huggingface_hub import HfApi, hf_hub_url
 
 
-_PLATFORMS = {"windows": "zip", "linux": "tar.gz"}
+_ALLOWED_EXTENSIONS = {"windows": ("zip",), "linux": ("AppImage", "tar.gz")}
 _ARCHIVE_PATH = re.compile(
-    r"(windows|linux)/textum-dist-\1-(\d+\.\d+\.\d+(?:\.\d+)?)(?:-\d{8}-\d{6})?\.(zip|tar\.gz)"
+    r"(windows|linux)/textum-dist-\1-(\d+\.\d+\.\d+(?:\.\d+)?)(?:-\d{8}-\d{6})?\.(zip|tar\.gz|AppImage)"
 )
 _HEADER = """---
 pretty_name: Textum Downloads
@@ -45,8 +45,8 @@ handwritten text. Once your recognition models are downloaded, Textum can run of
 """
 _FOOTER = """## Getting started
 
-1. Download and extract the archive for your platform.
-2. From the extracted folder, open `textum.exe` on Windows or run `./textum.bin` on Linux.
+1. Download Textum for your platform (`.zip` on Windows, `.AppImage` recommended on Linux, or `.tar.gz` for a portable Linux folder).
+2. On Windows, extract the archive and open `textum.exe`. On Linux, make the `.AppImage` executable (`chmod +x`) and run it, or extract the `.tar.gz` and run `./textum` (plus optional `./install-desktop.sh`).
 3. Use **Model Hub** in Textum to download the OCR models you need.
 
 - [Installation guide](https://textum-ocr.github.io/getting-started/installation/)
@@ -68,49 +68,77 @@ def release_snapshot(api: HfApi, repo_id: str) -> tuple[str, dict[str, int | Non
 
 
 def render_release_card(repo_id: str, files: dict[str, int | None]) -> str:
-    releases: dict[str, dict[str, str]] = {}
+    # Map version -> (platform, extension) -> path
+    releases: dict[str, dict[tuple[str, str], str]] = {}
     # The canonical name sorts after timestamped rebuilds of the same version.
     for path in sorted(files):
         match = _ARCHIVE_PATH.fullmatch(path)
         if match:
             platform, version, extension = match.groups()
-            if extension == _PLATFORMS[platform]:
-                releases.setdefault(version, {})[platform] = path
+            if extension in _ALLOWED_EXTENSIONS[platform]:
+                releases.setdefault(version, {})[(platform, extension)] = path
 
     def links(path: str) -> tuple[str, str | None]:
         archive = hf_hub_url(repo_id, path, repo_type="dataset", revision="main")
         checksum = f"[SHA-256]({archive}.sha256)" if f"{path}.sha256" in files else None
         return f"{archive}?download=true", checksum
 
+    def format_latest_row(platform_label: str, path: str, extension: str, *, bold: bool = True) -> str:
+        download, checksum = links(path)
+        size = files[path]
+        label = f".{extension}, {size / 1024**3:.2f} GiB" if size is not None else f".{extension}"
+        link_text = f"**[Download ({label})]({download})**" if bold else f"[Download ({label})]({download})"
+        return f"| {platform_label} | {link_text} | {checksum or '—'} |"
+
     versions = sorted(releases, key=lambda version: tuple(map(int, version.split("."))), reverse=True)
     lines = [_HEADER]
     if versions:
         latest, *older = versions
+        latest_assets = releases[latest]
         lines.extend([f"## Latest release (v{latest})", "",
                       "| Platform | Download | Verify |", "| --- | --- | --- |"])
-        for platform, extension in _PLATFORMS.items():
-            path = releases[latest].get(platform)
-            if path:
-                download, checksum = links(path)
-                size = files[path]
-                label = f".{extension}, {size / 1024**3:.2f} GiB" if size is not None else f".{extension}"
-                lines.append(f"| {platform.capitalize()} | **[Download ({label})]({download})** | {checksum or '—'} |")
-            else:
-                lines.append(f"| {platform.capitalize()} | No build for v{latest} | — |")
+
+        win_path = latest_assets.get(("windows", "zip"))
+        if win_path:
+            lines.append(format_latest_row("Windows", win_path, "zip"))
+        else:
+            lines.append(f"| Windows | No build for v{latest} | — |")
+
+        linux_appimage = latest_assets.get(("linux", "AppImage"))
+        linux_tar = latest_assets.get(("linux", "tar.gz"))
+        if linux_appimage:
+            lines.append(format_latest_row("Linux (AppImage, recommended)", linux_appimage, "AppImage", bold=True))
+            if linux_tar:
+                lines.append(format_latest_row("Linux (Portable archive)", linux_tar, "tar.gz", bold=False))
+        elif linux_tar:
+            lines.append(format_latest_row("Linux", linux_tar, "tar.gz", bold=True))
+        else:
+            lines.append(f"| Linux | No build for v{latest} | — |")
         lines.append("")
 
         if older:
             lines.extend(["## Older releases", "", "| Version | Windows | Linux |", "| --- | --- | --- |"])
             for version in older:
+                ver_assets = releases[version]
                 cells = [f"v{version}"]
-                for platform, extension in _PLATFORMS.items():
-                    path = releases[version].get(platform)
-                    if path:
-                        download, checksum = links(path)
-                        cell = f"[Download .{extension}]({download})"
-                        cells.append(f"{cell} ({checksum})" if checksum else cell)
-                    else:
-                        cells.append("—")
+
+                w_path = ver_assets.get(("windows", "zip"))
+                if w_path:
+                    download, checksum = links(w_path)
+                    cell = f"[Download .zip]({download})"
+                    cells.append(f"{cell} ({checksum})" if checksum else cell)
+                else:
+                    cells.append("—")
+
+                linux_parts: list[str] = []
+                for ext in ("AppImage", "tar.gz"):
+                    l_path = ver_assets.get(("linux", ext))
+                    if l_path:
+                        download, checksum = links(l_path)
+                        part = f"[Download .{ext}]({download})"
+                        linux_parts.append(f"{part} ({checksum})" if checksum else part)
+                cells.append("<br>".join(linux_parts) if linux_parts else "—")
+
                 lines.append("| " + " | ".join(cells) + " |")
             lines.append("")
     else:

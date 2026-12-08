@@ -9,7 +9,7 @@ Handwritten and printed text recognition desktop application built with PySide6,
 
 ## Try It Out
 
-Download the pre-built **Windows** (`.zip`) or **Linux** (`.tar.gz`) archive from [Hugging Face](https://huggingface.co/datasets/textum-org/releases) (also linked from [GitHub Releases](https://github.com/textum-ocr/app/releases)), extract it, and run `textum` from inside the extracted folder.
+Download the pre-built **Windows** (`.zip`) or **Linux** (`.AppImage` recommended, or portable `.tar.gz`) package from [Hugging Face](https://huggingface.co/datasets/textum-org/releases) (also linked from [GitHub Releases](https://github.com/textum-ocr/app/releases)). On Windows, extract the `.zip` and run `textum.exe`. On Linux, make the `.AppImage` executable (`chmod +x`) and run it, or extract the `.tar.gz` and run `./textum` (plus optional `./install-desktop.sh`).
 
 Model weights are not bundled in the archive. After launching Textum, open **Model Hub** in the sidebar to download only the models you need. Once downloaded, Textum runs completely offline and sends no document data anywhere.
 
@@ -76,7 +76,7 @@ Local developer builds are no longer necessary. Standalone Windows and Linux exe
 
 If you still want to build locally (16 GB+ RAM recommended), see [Development & Building](https://textum-ocr.github.io/development/building/):
 
-- Linux: `bash build.sh` (creates `dist/textum.dist/` and `dist/textum-dist-linux.tar.gz`)
+- Linux: `bash build.sh` (creates `dist/textum.dist/` and `dist/textum-dist-linux.tar.gz`, pass `--appimage` with `appimagetool` installed to also build `dist/textum-dist-linux.AppImage`)
 - Windows: `.\build_and_run.ps1 -Build` (creates `dist/textum.dist/` and `dist/textum-dist-windows-<VERSION>.zip`)
 
 ## Project Structure

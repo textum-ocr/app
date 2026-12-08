@@ -114,10 +114,11 @@ class JobListModel(QAbstractListModel):
     @classmethod
     def _build_accessible_label(cls, job: JobSummary) -> str:
         """Build a readable accessibility label for screen readers."""
+        model_part = f", model {job.model_id}" if getattr(job, "model_id", None) else ""
         return (
             f"{job.name or 'Unnamed Job'}, status {job.status or 'N/A'}, "
-            f"job type {job.job_type or 'N/A'}, input type {job.input_type or 'N/A'}, "
-            f"added {cls._format_time(job.added_time)}"
+            f"job type {job.job_type or 'N/A'}, input type {job.input_type or 'N/A'}"
+            f"{model_part}, added {cls._format_time(job.added_time)}"
         )
 
     @staticmethod

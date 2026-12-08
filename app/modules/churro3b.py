@@ -14,7 +14,7 @@ from threading import Lock
 from PIL import Image
 from torch import bfloat16, no_grad
 from torch.cuda import empty_cache as cuda_empty_cache, is_available as cuda_is_available
-from transformers import AutoModelForImageTextToText, AutoProcessor
+from transformers import AutoModelForImageTextToText
 
 from app.utils.gpu_resource_manager import (
     select_model_device, ensure_device_usable, report_cuda_fault, safe_cuda_cleanup,
@@ -22,6 +22,7 @@ from app.utils.gpu_resource_manager import (
 )
 from app.utils.log_context import set_page_id, reset_page_id
 from app.models.model_registry import get_model_dir
+from app.utils.generation_cancel import build_stopping_criteria, current_stop_check
 from app.utils.model_lock import acquire_model_lock_with_cancellation
 from .postprocessing import apply_language_processing
 from .preprocessing import (
@@ -67,6 +68,61 @@ USER_PROMPT = (
 )
 
 
+def _load_churro3b_processor(
+    repo: str,
+    *,
+    local_files_only: bool = True,
+    trust_remote_code: bool = False,
+    max_pixels: int = 2048 * 28 * 28,
+):
+    """Load Qwen2.5-VL processor directly with pure PIL image handling (no torchvision or AutoTokenizer scan)."""
+    import transformers
+    from transformers.models.qwen2 import Qwen2Tokenizer
+    from transformers.models.qwen2_5_vl import Qwen2_5_VLProcessor
+    from transformers.models.qwen2_vl import Qwen2VLImageProcessorPil
+    from transformers.video_processing_utils import BaseVideoProcessor
+
+    # When torchvision is excluded (e.g. Nuitka standalone builds), transformers exposes
+    # a DummyObject for transformers.BaseVideoProcessor, which causes ProcessorMixin's
+    # isinstance check to reject the real BaseVideoProcessor class.
+    if getattr(transformers, "BaseVideoProcessor", None) is not BaseVideoProcessor:
+        setattr(transformers, "BaseVideoProcessor", BaseVideoProcessor)
+
+    processor_dict, instantiation_kwargs = Qwen2_5_VLProcessor.get_processor_dict(
+        repo,
+        local_files_only=local_files_only,
+        trust_remote_code=trust_remote_code,
+        max_pixels=max_pixels,
+    )
+    image_processor = Qwen2VLImageProcessorPil.from_pretrained(
+        repo,
+        local_files_only=local_files_only,
+        trust_remote_code=trust_remote_code,
+        max_pixels=max_pixels,
+    )
+    # Explicitly enforce max_pixels on image_processor.size after from_pretrained so
+    # standalone Nuitka builds cannot silently fall back to processor_config.json's
+    # 4,014,080-pixel default (5,120 image tokens -> >3.6 GB CPU attention matrices).
+    if max_pixels is not None:
+        size = getattr(image_processor, "size", None)
+        if isinstance(size, dict):
+            size["longest_edge"] = max_pixels
+            if "shortest_edge" in size and size["shortest_edge"] > max_pixels:
+                size["shortest_edge"] = max_pixels
+        if hasattr(image_processor, "max_pixels"):
+            image_processor.max_pixels = max_pixels
+    tokenizer = Qwen2Tokenizer.from_pretrained(
+        repo,
+        local_files_only=local_files_only,
+        trust_remote_code=trust_remote_code,
+    )
+    return Qwen2_5_VLProcessor.from_args_and_dict(
+        [image_processor, tokenizer, BaseVideoProcessor()],
+        processor_dict,
+        **instantiation_kwargs,
+    )
+
+
 def _load_churro3b_model_and_processor(should_stop_check=None, *, force_cpu=False):
     """Local, cancellable load; retain source bfloat16 on CPU and CUDA."""
     if should_stop_check and should_stop_check():
@@ -91,7 +147,7 @@ def _load_churro3b_model_and_processor(should_stop_check=None, *, force_cpu=Fals
         )
         if should_stop_check and should_stop_check():
             return None
-        processor = AutoProcessor.from_pretrained(
+        processor = _load_churro3b_processor(
             repo, local_files_only=True, trust_remote_code=False,
             max_pixels=2048 * 28 * 28,
         )
@@ -196,8 +252,9 @@ def extract_lines_from_churro_output(prediction: str) -> str:
 
 def _run_churro3b_on_image(image_path, model, processor, prompt, device, dtype,
                           should_stop_check=None):
-    """Recognize a whole page; return raw, unmarked lines, never error text."""
-    if should_stop_check and should_stop_check():
+    """Recognize a whole page and return raw unmarked lines, never error text."""
+    effective_stop_check = should_stop_check or current_stop_check()
+    if effective_stop_check and effective_stop_check():
         return None
     try:
         ensure_device_usable(device)
@@ -208,19 +265,36 @@ def _run_churro3b_on_image(image_path, model, processor, prompt, device, dtype,
             owned.callback(image.close)
             with no_grad():
                 inputs = processor(text=prompt, images=image, return_tensors="pt")
-                if should_stop_check and should_stop_check():
+                if effective_stop_check and effective_stop_check():
                     return None
+                try:
+                    input_ids_tensor = inputs["input_ids"]
+                    if hasattr(input_ids_tensor, "shape"):
+                        logger.info(
+                            "Churro3B prepared inputs on %s: seq_len=%s",
+                            device,
+                            input_ids_tensor.shape[-1],
+                        )
+                except Exception:
+                    pass
                 ensure_device_usable(device)
                 inputs = inputs.to(device)
                 ensure_device_usable(device)
                 eos_token_id = processor.tokenizer.eos_token_id
-                generated = model.generate(
-                    **inputs, max_new_tokens=_MAX_NEW_TOKENS, do_sample=False, num_beams=2,
-                    repetition_penalty=1.05, no_repeat_ngram_size=16,
-                    eos_token_id=eos_token_id,
-                    pad_token_id=processor.tokenizer.pad_token_id,
-                )
-                if should_stop_check and should_stop_check():
+                generate_kwargs = {
+                    "max_new_tokens": _MAX_NEW_TOKENS,
+                    "do_sample": False,
+                    "num_beams": 2,
+                    "repetition_penalty": 1.05,
+                    "no_repeat_ngram_size": 16,
+                    "eos_token_id": eos_token_id,
+                    "pad_token_id": processor.tokenizer.pad_token_id,
+                }
+                stopping_criteria = build_stopping_criteria(effective_stop_check)
+                if stopping_criteria is not None:
+                    generate_kwargs["stopping_criteria"] = stopping_criteria
+                generated = model.generate(**inputs, **generate_kwargs)
+                if effective_stop_check and effective_stop_check():
                     return None
                 new_tokens = generated[:, inputs["input_ids"].shape[1]:]
                 if (new_tokens.shape[1] >= _MAX_NEW_TOKENS

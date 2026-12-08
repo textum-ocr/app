@@ -1,12 +1,14 @@
 import os
+import shutil
 import sys
 
 
 def get_resource_path(relative_path):
     """Get absolute path to resource, works for both dev and compiled versions"""
     if getattr(sys, 'frozen', False):
-        # For compiled executables, use the directory containing the executable
-        base_path = os.path.dirname(os.path.abspath(sys.argv[0]))
+        # Resolve executable symlinks and PATH invocations (e.g. ~/.local/bin/textum)
+        exe_path = getattr(sys, "executable", None) or shutil.which(sys.argv[0]) or sys.argv[0]
+        base_path = os.path.dirname(os.path.realpath(exe_path))
     else:
         # For development, use the directory containing textum.py (go up two levels from app/utils/)
         base_path = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))

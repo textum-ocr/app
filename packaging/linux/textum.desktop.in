@@ -1,0 +1,14 @@
+[Desktop Entry]
+Version=1.5
+Type=Application
+Name=Textum
+GenericName=OCR & Text Recognition
+Comment=Offline handwritten and printed text recognition
+Exec=@EXEC_PATH@
+Path=@APP_DIR@
+Icon=textum
+Terminal=false
+Categories=Office;Graphics;OCR;Utility;
+Keywords=OCR;HTR;Text;Recognition;Handwriting;PDF;Transcription;
+StartupWMClass=textum
+StartupNotify=true

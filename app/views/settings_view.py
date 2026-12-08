@@ -14,22 +14,28 @@ from qfluentwidgets import (
     ScrollArea,
 )
 from app.models.settings import Settings
+from app.utils.cuda_diagnostics import collect_cuda_diagnostics
+from app.utils.update_checker import ReleaseInfo
 from app.views.card_style import (
     CARD_HEADLINE_SPACING,
     create_card_description,
     create_card_title,
     style_card,
 )
+from app.views.cuda_dialog import CudaDiagnosticsDialog
+from app.views.update_dialog import UpdateInfoDialog
 from pathlib import Path
 
 
 class SettingsView(QWidget):
-    def __init__(self) -> None:
+    def __init__(self, update_controller=None, on_update_checks_toggled=None) -> None:
         super().__init__()
         self.setObjectName("settings")
         self.setStyleSheet("#settings { background-color: transparent; }")
         
         self.settings = Settings()
+        self.update_controller = update_controller
+        self._on_update_checks_toggled = on_update_checks_toggled
         
         outer_layout = QVBoxLayout(self)
         outer_layout.setContentsMargins(0, 0, 0, 0)
@@ -51,7 +57,9 @@ class SettingsView(QWidget):
     
             "auto_start_jobs", 
             "notification_sound",
+            "check_for_updates",
             "max_concurrent_jobs",
+            "cuda_diagnostics",
             "application_log",
             "debug_logging",
             "divider_advanced",  # divider before advanced options
@@ -61,6 +69,12 @@ class SettingsView(QWidget):
         
         # create all cards
         self._create_cards()
+
+        if self.update_controller is not None:
+            self.update_controller.manual_check_busy_changed.connect(self._on_manual_update_check_busy)
+            self.update_controller.manual_update_available.connect(self._on_manual_update_available)
+            self.update_controller.manual_up_to_date.connect(self._on_manual_up_to_date)
+            self.update_controller.manual_check_unavailable.connect(self._on_manual_check_unavailable)
         
         # add cards to layout in specified order
         for card_name in card_order:
@@ -85,12 +99,18 @@ class SettingsView(QWidget):
         
         # application log card
         self.cards["application_log"] = self._create_log_card()
+
+        # CUDA diagnostics card
+        self.cards["cuda_diagnostics"] = self._create_cuda_diagnostics_card()
         
         # review help dialog card
         self.cards["review_help_dialog"] = self._create_help_dialog_card()
         
         # notification sound card
         self.cards["notification_sound"] = self._create_notification_sound_card()
+
+        # check for updates card
+        self.cards["check_for_updates"] = self._create_check_for_updates_card()
 
         # debug logging card
         self.cards["debug_logging"] = self._create_debug_logging_card()
@@ -167,7 +187,11 @@ class SettingsView(QWidget):
         text_layout.setSpacing(CARD_HEADLINE_SPACING)
 
         title = create_card_title("Maximum number of concurrent jobs", self)
-        desc = create_card_description("Maximum number of jobs allowed to run at the same time. Default is 3.", self)
+        desc = create_card_description(
+            "Maximum number of jobs allowed to run at the same time (default is 3). "
+            "At most 1 job uses the CUDA GPU at a time.",
+            self,
+        )
         text_layout.addWidget(title)
         text_layout.addWidget(desc)
 
@@ -238,6 +262,41 @@ class SettingsView(QWidget):
         layout.addLayout(text_layout, 1)
         layout.addWidget(open_btn)
         return card
+
+    def _create_cuda_diagnostics_card(self) -> CardWidget:
+        """Create CUDA and GPU diagnostics card."""
+        card = CardWidget(self)
+        style_card(card)
+        card.setSizePolicy(QSizePolicy.Preferred, QSizePolicy.Fixed)
+        layout = QHBoxLayout(card)
+        layout.setContentsMargins(16, 14, 16, 14)
+        layout.setSpacing(12)
+
+        text_layout = QVBoxLayout()
+        text_layout.setContentsMargins(0, 0, 0, 0)
+        text_layout.setSpacing(CARD_HEADLINE_SPACING)
+
+        title = create_card_title("NVIDIA CUDA & GPU Diagnostics", self)
+        desc = create_card_description(
+            "Check whether NVIDIA CUDA is available and working, and inspect your detected GPU, VRAM, PyTorch, and driver versions.",
+            self,
+        )
+        text_layout.addWidget(title)
+        text_layout.addWidget(desc)
+
+        self.check_cuda_btn = PushButton("Check CUDA", self)
+        self.check_cuda_btn.setIcon(FluentIcon.SPEED_HIGH)
+        self.check_cuda_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.check_cuda_btn.clicked.connect(self._on_check_cuda_clicked)
+
+        layout.addLayout(text_layout, 1)
+        layout.addWidget(self.check_cuda_btn, 0, Qt.AlignmentFlag.AlignVCenter)
+        return card
+
+    def _on_check_cuda_clicked(self) -> None:
+        report = collect_cuda_diagnostics()
+        dialog = CudaDiagnosticsDialog(report, parent=self)
+        dialog.exec()
     
     def _create_help_dialog_card(self) -> CardWidget:
         """create review help dialog card"""
@@ -301,6 +360,58 @@ class SettingsView(QWidget):
         layout.addLayout(text_layout, 1)
         layout.addWidget(self.notification_sound_switch, 0, Qt.AlignVCenter)
         return card
+
+    def _create_check_for_updates_card(self) -> CardWidget:
+        """Create check for updates card with manual check button and startup toggle."""
+        card = CardWidget(self)
+        style_card(card)
+        card.setSizePolicy(QSizePolicy.Preferred, QSizePolicy.Fixed)
+        layout = QHBoxLayout(card)
+        layout.setContentsMargins(16, 14, 16, 14)
+        layout.setSpacing(12)
+
+        text_layout = QVBoxLayout()
+        text_layout.setContentsMargins(0, 0, 0, 0)
+        text_layout.setSpacing(CARD_HEADLINE_SPACING)
+
+        title = create_card_title("Check for updates", self)
+        desc = create_card_description(
+            "Check GitHub Releases on startup and show a quiet notice on the Home screen when a newer version is available.",
+            self,
+        )
+        text_layout.addWidget(title)
+        text_layout.addWidget(desc)
+
+        self.check_updates_now_btn = PushButton("Check now", self)
+        self.check_updates_now_btn.setIcon(FluentIcon.SYNC)
+        self.check_updates_now_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.check_updates_now_btn.clicked.connect(self._on_check_updates_now_clicked)
+
+        self.check_for_updates_switch = SwitchButton(self)
+        self.check_for_updates_switch.setToolTip("Automatically check for updates on startup")
+        self.check_for_updates_switch.setChecked(self.settings.check_for_updates)
+        self.check_for_updates_switch.checkedChanged.connect(self._on_check_for_updates_changed)
+
+        layout.addLayout(text_layout, 1)
+        layout.addWidget(self.check_updates_now_btn, 0, Qt.AlignmentFlag.AlignVCenter)
+        layout.addWidget(self.check_for_updates_switch, 0, Qt.AlignmentFlag.AlignVCenter)
+        return card
+
+    def sync_update_check_switch(self) -> None:
+        """Reload and sync the update-check toggle without emitting a redundant toast."""
+        try:
+            self.settings.reload()
+        except Exception:
+            pass
+        was_blocked = self.check_for_updates_switch.blockSignals(True)
+        try:
+            self.check_for_updates_switch.setChecked(self.settings.check_for_updates)
+        finally:
+            self.check_for_updates_switch.blockSignals(was_blocked)
+
+    def showEvent(self, event) -> None:
+        super().showEvent(event)
+        self.sync_update_check_switch()
 
     def _create_debug_logging_card(self) -> CardWidget:
         """create debug logging card"""
@@ -396,4 +507,51 @@ class SettingsView(QWidget):
             position=InfoBarPosition.TOP,
             parent=self,
             duration=5000
+        )
+
+    def _on_check_for_updates_changed(self, is_checked: bool) -> None:
+        try:
+            self.settings.reload()
+        except Exception:
+            pass
+        self.settings.check_for_updates = is_checked
+        if self._on_update_checks_toggled is not None:
+            self._on_update_checks_toggled(is_checked)
+        InfoBar.success(
+            title="Settings Updated",
+            content=f"{'Enabled' if is_checked else 'Disabled'} automatic update checks on startup.",
+            position=InfoBarPosition.TOP,
+            parent=self,
+            duration=5000,
+        )
+
+    def _on_check_updates_now_clicked(self) -> None:
+        if self.update_controller is None:
+            return
+        self.update_controller.check_now()
+
+    def _on_manual_update_check_busy(self, busy: bool) -> None:
+        self.check_updates_now_btn.setEnabled(not busy)
+        self.check_updates_now_btn.setText("Checking..." if busy else "Check now")
+
+    def _on_manual_update_available(self, release: ReleaseInfo) -> None:
+        dialog = UpdateInfoDialog(release, parent=self)
+        dialog.exec()
+
+    def _on_manual_up_to_date(self, current_version: str) -> None:
+        InfoBar.success(
+            title="Up to Date",
+            content=f"You are running the latest version (v{current_version}).",
+            position=InfoBarPosition.TOP,
+            parent=self,
+            duration=5000,
+        )
+
+    def _on_manual_check_unavailable(self, _detail: str) -> None:
+        InfoBar.info(
+            title="Update Check",
+            content="Could not reach GitHub right now.",
+            position=InfoBarPosition.TOP,
+            parent=self,
+            duration=5000,
         )

@@ -15,7 +15,7 @@ from PySide6.QtWidgets import QApplication
 from PySide6.QtCore import QTimer
 from PySide6.QtGui import QIcon
 from qfluentwidgets import FluentWindow, FluentIcon, setTheme, Theme, MessageBox
-from app.views.card_style import place_primary_button_right
+from app.views.card_style import install_frameless_window_border, place_primary_button_right
 from app.views.home_view import HomeView
 from app.views.job_control_view import JobControlView
 from app.views.migration_dialog import run_legacy_migration_if_needed
@@ -24,25 +24,38 @@ from app.views.settings_view import SettingsView
 from app.utils.resource_path import get_resource_path
 from app.utils.ui_fonts import configure_platform_fonts
 import logging
+import time
 from logging.handlers import RotatingFileHandler
 from app.controller.job import JobController
 from app.controller.model_downloader import ModelHubController
+from app.controller.update_controller import UpdateController
 from app.utils.log_context import JobIdFilter
 from app.models.settings import Settings
 from app.models.job_db import JobDB
 
 
 class MainWindow(FluentWindow):
-    def __init__(self, job_controller: JobController, settings: Settings, model_hub_controller: ModelHubController | None = None):
+    _SHUTDOWN_GRACE_MS = 3000
+
+    def __init__(
+        self,
+        job_controller: JobController,
+        settings: Settings,
+        model_hub_controller: ModelHubController | None = None,
+        update_controller: UpdateController | None = None,
+    ):
         super().__init__()
         self.job_controller = job_controller
         self.model_hub_controller = model_hub_controller
+        self.update_controller = update_controller
         self.job_db = JobDB(settings)
         self.job_control_view = None
         self._shutdown_timer = QTimer(self)
         self._shutdown_timer.setInterval(100)
         self._shutdown_timer.timeout.connect(self._finish_shutdown)
         self._shutdown_requested = False
+        self._shutdown_deadline: float | None = None
+        install_frameless_window_border(self)
 
     def active_model_ids(self) -> set[str]:
         """Return model IDs currently used by running jobs or active review reruns."""
@@ -65,10 +78,22 @@ class MainWindow(FluentWindow):
     def _has_active_background_work(self):
         return self._has_active_ocr() or self._has_active_downloads()
 
+    def _force_exit_process(self):
+        logging.getLogger("main").warning(
+            "Background workers did not exit within %.1fs, forcing process exit.",
+            self._SHUTDOWN_GRACE_MS / 1000.0,
+        )
+        logging.shutdown()
+        os._exit(0)
+
     def _finish_shutdown(self):
         if not self._has_active_background_work():
             self._shutdown_timer.stop()
             self.close()
+            return
+        if self._shutdown_deadline is not None and time.monotonic() >= self._shutdown_deadline:
+            self._shutdown_timer.stop()
+            self._force_exit_process()
 
     def closeEvent(self, event):
         if not self._shutdown_requested:
@@ -76,13 +101,16 @@ class MainWindow(FluentWindow):
             has_downloads = self._has_active_downloads()
             if has_ocr or has_downloads:
                 if has_ocr and has_downloads:
-                    prompt = "Cancel active OCR and model downloads, then exit once workers have stopped?"
+                    prompt = (
+                        "Cancel running recognition jobs and model downloads, then exit Textum? "
+                        "Running jobs will be marked cancelled and partial downloads can be resumed next time."
+                    )
                     yes_text = "Cancel all and exit"
                 elif has_downloads:
-                    prompt = "Cancel active model download(s) and exit? Partial downloads can be resumed next time."
+                    prompt = "Cancel active model download(s) and exit Textum? Partial downloads can be resumed next time."
                     yes_text = "Cancel downloads and exit"
                 else:
-                    prompt = "Cancel active OCR and exit once the workers have stopped?"
+                    prompt = "Cancel running recognition jobs and exit Textum? Running jobs will be marked cancelled."
                     yes_text = "Cancel OCR and exit"
                 box = MessageBox("Confirm App Exit", prompt, self)
                 box.yesButton.setText(yes_text)
@@ -93,6 +121,8 @@ class MainWindow(FluentWindow):
                     event.ignore()
                     return
             self._shutdown_requested = True
+            if self.update_controller is not None:
+                self.update_controller.shutdown()
             self.job_controller.begin_shutdown()
             if self.model_hub_controller is not None:
                 self.model_hub_controller.cancel_all_downloads()
@@ -101,7 +131,11 @@ class MainWindow(FluentWindow):
         if self._has_active_background_work():
             event.ignore()
             self.setEnabled(False)
-            self._shutdown_timer.start()
+            self.setWindowTitle("Textum - Stopping...")
+            if self._shutdown_deadline is None:
+                self._shutdown_deadline = time.monotonic() + (self._SHUTDOWN_GRACE_MS / 1000.0)
+            if not self._shutdown_timer.isActive():
+                self._shutdown_timer.start()
             return
         super().closeEvent(event)
 
@@ -121,6 +155,11 @@ if __name__ == "__main__":
         root_logger.addHandler(stdout_handler)
 
     app = QApplication(sys.argv)
+    app.setApplicationName("Textum")
+    app.setApplicationDisplayName("Textum")
+    app.setOrganizationName("Textum")
+    app.setDesktopFileName("textum")
+    app.setWindowIcon(QIcon(get_resource_path("resources/branding/textum-T-icon.png")))
     configure_platform_fonts(app)
     # Force light theme to match Textum's light UI palette and custom card styling.
     setTheme(Theme.LIGHT)
@@ -170,7 +209,13 @@ if __name__ == "__main__":
     # create interfaces and controller
     job_controller = JobController(settings)
     model_hub_controller = ModelHubController(settings=settings)
-    window = MainWindow(job_controller, settings, model_hub_controller=model_hub_controller)
+    update_controller = UpdateController(settings=settings)
+    window = MainWindow(
+        job_controller,
+        settings,
+        model_hub_controller=model_hub_controller,
+        update_controller=update_controller,
+    )
     model_hub_controller.set_active_models_provider(window.active_model_ids)
     window.setWindowTitle("Textum")
     window.setWindowIcon(QIcon(get_resource_path("resources/branding/textum-T-icon.png")))
@@ -192,13 +237,24 @@ if __name__ == "__main__":
     job_control_view = JobControlView(job_controller=job_controller)
     window.job_control_view = job_control_view
     model_hub_view = ModelHubView(model_hub_controller=model_hub_controller, settings=settings)
+    settings_view: SettingsView | None = None
     home_view = HomeView(
         job_control_view=job_control_view,
         job_controller=job_controller,
         model_hub_controller=model_hub_controller,
         open_model_hub=lambda: window.switchTo(model_hub_view),
+        on_update_checks_disabled=lambda: settings_view.sync_update_check_switch() if settings_view is not None else None,
     )
-    settings_view = SettingsView()
+    settings_view = SettingsView(
+        update_controller=update_controller,
+        on_update_checks_toggled=lambda enabled: (
+            update_controller.check_on_startup() if enabled else home_view.hide_update_notice()
+        ),
+    )
+    update_controller.update_available.connect(home_view.show_update_notice)
+    update_controller.manual_update_available.connect(
+        lambda release: home_view.show_update_notice(release, force=True)
+    )
 
     window.addSubInterface(home_view, FluentIcon.HOME, "Home")
     window.addSubInterface(job_control_view, FluentIcon.APPLICATION, "Job Control")
@@ -206,4 +262,5 @@ if __name__ == "__main__":
     window.addSubInterface(settings_view, FluentIcon.SETTING, "Settings")
 
     window.show()
+    QTimer.singleShot(1500, update_controller.check_on_startup)
     sys.exit(app.exec())

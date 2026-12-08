@@ -159,6 +159,87 @@ deduplicate_linux_nvidia_libs() {
   fi
 }
 
+build_linux_appimage() {
+  local stage_dist="$1"
+  local stage_dir="$2"
+  local output_appimage="$3"
+
+  local appimagetool_bin=""
+  if [[ -n "${APPIMAGETOOL_BIN:-}" ]]; then
+    appimagetool_bin="$APPIMAGETOOL_BIN"
+  elif command -v appimagetool >/dev/null 2>&1; then
+    appimagetool_bin="$(command -v appimagetool)"
+  else
+    echo "error: appimagetool not found in PATH (set APPIMAGETOOL_BIN or install appimagetool)" >&2
+    return 1
+  fi
+
+  if [[ ! -f "$stage_dist/textum.desktop.in" ]]; then
+    echo "error: desktop entry template missing in staged dist: $stage_dist/textum.desktop.in" >&2
+    return 1
+  fi
+  if [[ ! -f "$stage_dist/resources/branding/textum-T-icon.png" ]]; then
+    echo "error: app icon missing in staged dist: $stage_dist/resources/branding/textum-T-icon.png" >&2
+    return 1
+  fi
+
+  local appdir="$stage_dir/Textum.AppDir"
+  rm -rf "$appdir"
+  mkdir -p "$appdir/usr/lib"
+
+  # Move staged dist into AppDir (zero extra disk copy) and restore it after packing
+  mv "$stage_dist" "$appdir/usr/lib/textum"
+  restore_stage_dist() {
+    if [[ -d "$appdir/usr/lib/textum" && ! -d "$stage_dist" ]]; then
+      mv "$appdir/usr/lib/textum" "$stage_dist"
+    fi
+  }
+
+  local app_bin_rel="usr/lib/textum/textum"
+  if [[ ! -x "$appdir/$app_bin_rel" && -x "$appdir/usr/lib/textum/textum.bin" ]]; then
+    app_bin_rel="usr/lib/textum/textum.bin"
+  fi
+
+  cat > "$appdir/AppRun" <<EOF
+#!/bin/sh
+set -eu
+HERE="\$(dirname "\$(readlink -f "\$0")")"
+exec "\$HERE/$app_bin_rel" "\$@"
+EOF
+  chmod 0755 "$appdir/AppRun"
+
+  # Render AppDir desktop file without Path= (AppImage runs from a dynamic mount dir)
+  while IFS= read -r line || [[ -n "$line" ]]; do
+    if [[ "$line" == Path=* ]]; then
+      continue
+    fi
+    line="${line//@EXEC_PATH@/textum}"
+    printf '%s\n' "$line"
+  done < "$appdir/usr/lib/textum/textum.desktop.in" > "$appdir/textum.desktop"
+  chmod 0644 "$appdir/textum.desktop"
+
+  cp -f "$appdir/usr/lib/textum/resources/branding/textum-T-icon.png" "$appdir/textum.png"
+  ln -sfn "textum.png" "$appdir/.DirIcon"
+
+  local appimage_arch="${APPIMAGE_ARCH:-x86_64}"
+  echo "building Linux AppImage ($appimage_arch): $output_appimage"
+  local rc=0
+  ARCH="$appimage_arch" APPIMAGE_EXTRACT_AND_RUN=1 "$appimagetool_bin" --no-appstream "$appdir" "$output_appimage" || rc=$?
+  restore_stage_dist
+  rm -rf "$appdir"
+
+  if [[ "$rc" -ne 0 ]]; then
+    echo "error: appimagetool failed with exit code $rc" >&2
+    return "$rc"
+  fi
+  if [[ ! -f "$output_appimage" ]]; then
+    echo "error: expected AppImage output not found at: $output_appimage" >&2
+    return 1
+  fi
+  chmod 0755 "$output_appimage"
+  echo "AppImage created successfully: $output_appimage"
+}
+
 run_linux_nuitka_build() {
   local root_dir
   root_dir="$(textum_repo_root)"
@@ -172,6 +253,7 @@ run_linux_nuitka_build() {
   local clean_build_dir=0
   local clean_venv_after_build=0
   local versioned_archive=0
+  local build_appimage=0
 
   while [[ $# -gt 0 ]]; do
     case "$1" in
@@ -213,6 +295,10 @@ run_linux_nuitka_build() {
         ;;
       --versioned-archive)
         versioned_archive=1
+        shift
+        ;;
+      --appimage)
+        build_appimage=1
         shift
         ;;
       *)
@@ -287,6 +373,7 @@ run_linux_nuitka_build() {
   local nuitka_args=(
     "textum.py"
     "--jobs=$jobs"
+    "--output-filename=textum"
     "--linux-icon=resources/branding/textum-T-icon.png"
     "--file-version=$version"
     "--product-version=$version"
@@ -379,6 +466,18 @@ run_linux_nuitka_build() {
 
   deduplicate_linux_nvidia_libs "$stage_dist"
 
+  # Stage Linux desktop integration files (desktop entry template + user install/uninstall helpers)
+  local linux_pkg_dir="$root_dir/packaging/linux"
+  for desktop_asset in "textum.desktop.in" "install-desktop.sh" "uninstall-desktop.sh"; do
+    if [[ ! -f "$linux_pkg_dir/$desktop_asset" ]]; then
+      echo "error: required Linux desktop integration file missing: $linux_pkg_dir/$desktop_asset" >&2
+      return 1
+    fi
+    cp -f "$linux_pkg_dir/$desktop_asset" "$stage_dist/$desktop_asset"
+  done
+  chmod 0644 "$stage_dist/textum.desktop.in"
+  chmod 0755 "$stage_dist/install-desktop.sh" "$stage_dist/uninstall-desktop.sh"
+
   # create tar.gz archive in staging dir and publish only after verification succeeds
   local platform_name="linux"
   local tar_name="textum-dist-$platform_name.tar.gz"
@@ -405,8 +504,24 @@ run_linux_nuitka_build() {
   fi
   echo "verified archived torch_shm_manager mode: $shm_tar_mode"
 
+  local tmp_appimage=""
+  local final_appimage=""
+  if [[ "$build_appimage" -eq 1 ]]; then
+    local appimage_name="textum-dist-$platform_name.AppImage"
+    if [[ "$versioned_archive" -eq 1 ]]; then
+      appimage_name="textum-dist-$platform_name-$version.AppImage"
+    fi
+    tmp_appimage="$STAGE_DIR/$appimage_name"
+    final_appimage="$dist_dir/$appimage_name"
+    build_linux_appimage "$stage_dist" "$STAGE_DIR" "$tmp_appimage"
+  fi
+
   rm -rf "$final_dist"
   mv "$stage_dist" "$final_dist"
   mv -f "$tmp_tar" "$final_tar"
   echo "tar.gz archive created successfully: $final_tar"
+  if [[ -n "$tmp_appimage" ]]; then
+    mv -f "$tmp_appimage" "$final_appimage"
+    echo "AppImage published successfully: $final_appimage"
+  fi
 }
