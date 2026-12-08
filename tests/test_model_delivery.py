@@ -25,12 +25,19 @@ from scripts import fetch_models
 
 ROOT = Path(__file__).resolve().parents[1]
 REQUIRED_QWEN = {"qwen2", "qwen2_vl", "qwen2_5_vl"}
+_ISOLATED_GH_ENV = {
+    "GITHUB_STEP_SUMMARY": "",
+    "GITHUB_OUTPUT": "",
+    "GITHUB_ENV": "",
+    "GITHUB_PATH": "",
+}
 
 
 class HuggingFaceReleaseCardTests(unittest.TestCase):
     repo_id = "textum-org/releases"
 
     def setUp(self):
+        self.enterContext(patch.dict(os.environ, _ISOLATED_GH_ENV))
         with patch.object(sys, "path", [str(ROOT / ".github/workflows/scripts"), *sys.path]):
             import upload_hf_release
         self.uploader = upload_hf_release
@@ -172,6 +179,7 @@ class HuggingFaceReleaseCardTests(unittest.TestCase):
 
 class ReleaseWorkflowScriptsTests(unittest.TestCase):
     def setUp(self):
+        self.enterContext(patch.dict(os.environ, _ISOLATED_GH_ENV))
         with patch.object(sys, "path", [str(ROOT / ".github/workflows/scripts"), *sys.path]):
             import check_release_version
             import create_draft_release
