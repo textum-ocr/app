@@ -187,7 +187,11 @@ class SettingsView(QWidget):
         text_layout.setSpacing(CARD_HEADLINE_SPACING)
 
         title = create_card_title("Maximum number of concurrent jobs", self)
-        desc = create_card_description("Maximum number of jobs allowed to run at the same time. Default is 3.", self)
+        desc = create_card_description(
+            "Maximum number of jobs allowed to run at the same time (default is 3). "
+            "At most 1 job uses the CUDA GPU at a time.",
+            self,
+        )
         text_layout.addWidget(title)
         text_layout.addWidget(desc)
 

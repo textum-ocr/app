@@ -26,6 +26,7 @@ class JobSummary:
     double_pages: bool | None
     selected_rotation: int | None
     model_id: str | None = None
+    device: str | None = None
 
 class Job(Base):
     # Persistent ORM entity used for writes and full record lifecycle.
@@ -45,6 +46,7 @@ class Job(Base):
     double_pages = Column(Boolean, nullable=True, default=False) # whether input is double pages
     selected_rotation = Column(Integer, nullable=True, default=0) # degrees: 0, 90, 180, 270
     model_id = Column(String, nullable=True) # kosmos-2.5, churro3b, trocr
+    device = Column(String, nullable=True) # cuda or cpu
 
 
 def _to_job_summary(job: Job) -> JobSummary:
@@ -65,6 +67,7 @@ def _to_job_summary(job: Job) -> JobSummary:
         double_pages=job.double_pages,
         selected_rotation=job.selected_rotation,
         model_id=getattr(job, "model_id", None),
+        device=getattr(job, "device", None),
     )
 
 class JobDB:
@@ -79,9 +82,15 @@ class JobDB:
     def _ensure_schema_columns(self) -> None:
         """Add nullable columns introduced after initial table creation without losing data."""
         columns = {col["name"] for col in inspect(self.engine).get_columns("jobs")}
-        if "model_id" not in columns:
+        migrations = (
+            ("model_id", "ALTER TABLE jobs ADD COLUMN model_id VARCHAR"),
+            ("device", "ALTER TABLE jobs ADD COLUMN device VARCHAR"),
+        )
+        missing = [sql for name, sql in migrations if name not in columns]
+        if missing:
             with self.engine.begin() as conn:
-                conn.execute(text("ALTER TABLE jobs ADD COLUMN model_id VARCHAR"))
+                for sql in missing:
+                    conn.execute(text(sql))
 
     def add_job(self, job: Job) -> None:
         with self.Session() as session:

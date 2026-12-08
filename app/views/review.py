@@ -53,7 +53,11 @@ class _PageReprocessWorker(QThread):
             from app.modules.churro3b import run_churro3b_processed_page as recognize
         else:
             from app.modules.trocr import run_trocr_processed_page as recognize
-        with ocr_execution_slot(self.isInterruptionRequested, self.waiting_for_slot.emit) as admitted:
+        with ocr_execution_slot(
+            self.isInterruptionRequested,
+            self.waiting_for_slot.emit,
+            model_name=self.engine,
+        ) as admitted:
             if admitted:
                 return recognize(*args)
             return None

@@ -40,24 +40,66 @@ _ocr_slot_waiters = deque()
 _ocr_slot_active = None
 
 
+def model_can_use_cuda(
+    model_name: str | None = None,
+    *,
+    availability_query=None,
+    log=None,
+) -> bool:
+    """Return True when CUDA is usable and the device can fit *model_name*.
+
+    Uses total GPU VRAM rather than transient free VRAM so a GPU-eligible model
+    still serializes behind another running GPU job instead of bypassing the
+    GPU slot. Models whose total requirement exceeds the card's total VRAM (or
+    whose GPU architecture is unsupported) return False so they run on CPU
+    without blocking the GPU slot.
+    """
+    if cuda_fault_reason() is not None:
+        return False
+    active_logger = log or logger
+    query_available = availability_query or torch.cuda.is_available
+    try:
+        has_cuda = bool(query_available())
+    except Exception as error:
+        report_cuda_fault(error)
+        if cuda_fault_reason() is not None:
+            return False
+        active_logger.warning("Cannot query CUDA availability, conservatively reserving GPU slot", exc_info=True)
+        return True
+    if not has_cuda:
+        return False
+    if model_name is None or model_name not in MODEL_MEMORY_ESTIMATES:
+        return True
+
+    try:
+        major, minor = torch.cuda.get_device_capability()
+        supported = torch.cuda.get_arch_list()
+        if not any(f"sm_{major}{compiled_minor}" in supported for compiled_minor in range(minor + 1)):
+            return False
+        free, total = torch.cuda.mem_get_info()
+        if not (isfinite(free) and isfinite(total) and 0 <= free <= total and total > 0):
+            raise ValueError("invalid free/total memory snapshot")
+        return total >= required_memory_bytes(model_name)
+    except Exception as error:
+        report_cuda_fault(error)
+        if cuda_fault_reason() is not None:
+            return False
+        # Conservative fallback when CUDA metadata queries fail or are unmocked in tests.
+        return True
+
+
 @contextmanager
-def ocr_execution_slot(should_stop_check=None, waiting_callback=None):
+def ocr_execution_slot(should_stop_check=None, waiting_callback=None, *, model_name: str | None = None):
     """Serialize GPU-capable OCR runs, including review, until cleanup finishes.
 
-    FIFO admission is process-local, not a VRAM reservation. CPU hosts and a
-    latched CUDA fault bypass serialization; loaders still choose the device.
+    FIFO admission is process-local, not a VRAM reservation. CPU-only hosts,
+    models that cannot fit on the installed GPU, and a latched CUDA fault
+    bypass GPU serialization while loaders still choose the device.
     Unknown CUDA availability serializes conservatively, like job scheduling.
     Waiting is cancellable, has no model-load timeout, and never holds models.
     """
     global _ocr_slot_active
-    needs_slot = cuda_fault_reason() is None
-    if needs_slot:
-        try:
-            needs_slot = bool(torch.cuda.is_available())
-        except Exception as error:
-            report_cuda_fault(error)
-            needs_slot = cuda_fault_reason() is None
-            logger.warning("Cannot query CUDA availability for OCR admission", exc_info=True)
+    needs_slot = model_can_use_cuda(model_name)
     if not needs_slot:
         yield not (should_stop_check and should_stop_check())
         return

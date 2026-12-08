@@ -744,7 +744,7 @@ def run_kosmos_processed_page(image_path: str, page_id: str, language: str = "Un
     Cancellation yields no replacement, even when inference just completed.
     """
     from app.utils.gpu_resource_manager import ocr_execution_slot
-    with ocr_execution_slot(should_stop_check, waiting_callback) as admitted:
+    with ocr_execution_slot(should_stop_check, waiting_callback, model_name="kosmos-2.5") as admitted:
         if not admitted:
             return None
         return _run_kosmos_processed_page(image_path, page_id, language, should_stop_check)

@@ -793,6 +793,15 @@ class JobControlView(QWidget):
             InfoBar.success(title="Job Started", content=f"Job '{job.name}' started.", position=InfoBarPosition.TOP, parent=self, duration=5000)
         else:
             failure = getattr(self.job_controller, "last_start_failure_reason", None)
+            if failure and failure[0] == "gpu_concurrency_limit":
+                InfoBar.info(
+                    title="GPU Busy",
+                    content=failure[1],
+                    position=InfoBarPosition.TOP,
+                    duration=5000,
+                    parent=self,
+                )
+                return
             if failure and failure[0] != "concurrency_limit":
                 InfoBar.warning(title=failure[0], content=failure[1], position=InfoBarPosition.TOP, duration=7000, parent=self)
                 return
@@ -833,7 +842,7 @@ class JobControlView(QWidget):
             InfoBar.success(title="Job Restarted", content=f"Job '{job.name}' restarted. Previous generated results and edits were discarded.", position=InfoBarPosition.TOP, parent=self, duration=5000)
         else:
             failure = getattr(self.job_controller, "last_start_failure_reason", None)
-            if failure and failure[0] != "concurrency_limit":
+            if failure and failure[0] not in {"concurrency_limit", "gpu_concurrency_limit"}:
                 InfoBar.warning(title=failure[0], content=failure[1], position=InfoBarPosition.TOP, duration=7000, parent=self)
             else:
                 InfoBar.info(title="Job Pending", content="Previous generated results and edits were discarded. Start the job when a slot is available, or enable automatic starting.", position=InfoBarPosition.TOP, duration=5000, parent=self)

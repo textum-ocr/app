@@ -746,7 +746,15 @@ class HomeView(QWidget):
             return
 
         failure = getattr(self.job_controller, "last_start_failure_reason", None)
-        if failure and failure[0] != "concurrency_limit":
+        if failure and failure[0] == "gpu_concurrency_limit":
+            InfoBar.info(
+                title="GPU Busy",
+                content="Another job is already using the GPU. Your job is queued and can start once the GPU is free.",
+                position=InfoBarPosition.TOP,
+                parent=self,
+                duration=5000,
+            )
+        elif failure and failure[0] != "concurrency_limit":
             InfoBar.warning(
                 title=failure[0],
                 content=failure[1],

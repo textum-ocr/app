@@ -53,14 +53,18 @@ class JobCardDelegate(ListItemDelegate):
         sized_option = QStyleOptionViewItem(option)
         sized_option.rect = QRect(0, 0, max(width, 100), 200)
         title_width = self._title_rect(sized_option, job).width()
+        meta_parts = [
+            f"Job Type: {job.job_type or 'N/A'}",
+            f"Input: {job.input_type or 'N/A'}",
+            f"Language: {job.main_language or 'N/A'}",
+            f"Model: {self._format_model(job)}",
+        ]
+        device_label = self._format_device(job)
+        if device_label:
+            meta_parts.append(f"Device: {device_label}")
         fields = [
             (job.name or "Unnamed Job", title_font, self._primary_text_color(), max(1, title_width)),
-            ("  |  ".join([
-                f"Job Type: {job.job_type or 'N/A'}",
-                f"Input: {job.input_type or 'N/A'}",
-                f"Language: {job.main_language or 'N/A'}",
-                f"Model: {self._format_model(job)}",
-            ]), meta_font, self._secondary_text_color(), right - left),
+            ("  |  ".join(meta_parts), meta_font, self._secondary_text_color(), right - left),
             ("  |  ".join([f"Added: {self._format_time(job.added_time)}", f"Started: {self._format_time(job.start_time)}",
                            f"Ended: {self._format_time(job.end_time)}"]), meta_font, self._secondary_text_color(), right - left),
             (f"Input Path: {job.input_path or 'N/A'}", meta_font, self._secondary_text_color(), right - left),
@@ -446,6 +450,16 @@ class JobCardDelegate(ListItemDelegate):
             spec = MODEL_BY_ID.get("kosmos-2.5")
             return spec.display_name if spec is not None else "Kosmos-2.5"
         return "N/A"
+
+    @staticmethod
+    def _format_device(job: JobSummary) -> str | None:
+        """Return a human-readable execution device label when recorded."""
+        device = (getattr(job, "device", None) or "").strip().lower()
+        if device == "cuda":
+            return "GPU (CUDA)"
+        if device == "cpu":
+            return "CPU"
+        return None
 
     @staticmethod
     def _format_time(timestamp: str | None) -> str:
