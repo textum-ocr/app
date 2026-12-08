@@ -37,3 +37,15 @@ tracks remaining open verification gates and benchmark/revisit decisions.
   by default, and clearly labeled, without relaxing full-result enforcement or
   changing defaults without a decision. See the
   [accepted behavior](richard-wilhelm-integration.md#decisions-and-adaptations).
+
+- [ ] **Subprocess OCR workers for instant Stop-job termination.**
+  OCR jobs currently run in in-process `QThread` workers (`JobWorker`).
+  Cooperative per-token `StoppingCriteria` cancels `model.generate()` quickly
+  once decoding begins, and app exit enforces a 3-second grace period before
+  `os._exit(0)`. However, clicking **Stop** on a running job cannot safely
+  force-kill an in-process Python/PyTorch thread if it is blocked inside a long
+  native call such as `from_pretrained()` or CPU vision prefill. Moving OCR
+  execution into a dedicated worker subprocess (with a Nuitka-compatible worker
+  entrypoint and lightweight IPC for status/fallback notices) would allow
+  **Stop** to wait for a short grace period and then terminate the child process
+  cleanly without affecting the GUI process.
