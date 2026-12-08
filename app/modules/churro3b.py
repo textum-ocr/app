@@ -100,6 +100,17 @@ def _load_churro3b_processor(
         trust_remote_code=trust_remote_code,
         max_pixels=max_pixels,
     )
+    # Explicitly enforce max_pixels on image_processor.size after from_pretrained so
+    # standalone Nuitka builds cannot silently fall back to processor_config.json's
+    # 4,014,080-pixel default (5,120 image tokens -> >3.6 GB CPU attention matrices).
+    if max_pixels is not None:
+        size = getattr(image_processor, "size", None)
+        if isinstance(size, dict):
+            size["longest_edge"] = max_pixels
+            if "shortest_edge" in size and size["shortest_edge"] > max_pixels:
+                size["shortest_edge"] = max_pixels
+        if hasattr(image_processor, "max_pixels"):
+            image_processor.max_pixels = max_pixels
     tokenizer = Qwen2Tokenizer.from_pretrained(
         repo,
         local_files_only=local_files_only,
@@ -256,6 +267,16 @@ def _run_churro3b_on_image(image_path, model, processor, prompt, device, dtype,
                 inputs = processor(text=prompt, images=image, return_tensors="pt")
                 if effective_stop_check and effective_stop_check():
                     return None
+                try:
+                    input_ids_tensor = inputs["input_ids"]
+                    if hasattr(input_ids_tensor, "shape"):
+                        logger.info(
+                            "Churro3B prepared inputs on %s: seq_len=%s",
+                            device,
+                            input_ids_tensor.shape[-1],
+                        )
+                except Exception:
+                    pass
                 ensure_device_usable(device)
                 inputs = inputs.to(device)
                 ensure_device_usable(device)
