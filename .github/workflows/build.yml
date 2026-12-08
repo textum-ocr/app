@@ -121,6 +121,11 @@ jobs:
           done
 
       - name: Run build and delivery contract tests
+        env:
+          GITHUB_STEP_SUMMARY: ''
+          GITHUB_OUTPUT: ''
+          GITHUB_ENV: ''
+          GITHUB_PATH: ''
         run: |
           uv run --no-project \
             --with "huggingface-hub>=1.0.0" \
